@@ -657,12 +657,18 @@ float ValueNoise(vec2 p) {
                f.y);
 }
 
-// Where puddles collect on flat ground, fixed in the world
-float PuddleMask(vec2 xz) {
+// How much water stands on the ground here, fixed in the world: broad pools with finer patches through them
+float StandingWater(vec2 xz) {
     vec2 p = xz / 320.0;
-    float n = ValueNoise(p) * 0.6 + ValueNoise(p * 2.3 + 17.0) * 0.3 + ValueNoise(p * 5.1 + 3.0) * 0.1;
-    float threshold = mix(0.85, 0.42, uPuddleAmount);
-    return smoothstep(threshold, threshold + 0.05, n);
+    float broad = ValueNoise(p) * 0.6 + ValueNoise(p * 2.3 + 17.0) * 0.3 + ValueNoise(p * 5.1 + 3.0) * 0.1;
+    return broad * 0.8 + ValueNoise(xz / 45.0 + 9.0) * 0.2;
+}
+
+// Uneven ground under a thin film of water, so its reflection breaks up instead of mirroring
+vec2 FilmSlope(vec2 xz) {
+    vec2 p = xz / 14.0;
+    float h = ValueNoise(p);
+    return vec2(ValueNoise(p + vec2(0.1, 0.0)) - h, ValueNoise(p + vec2(0.0, 0.1)) - h) * 10.0;
 }
 
 // Rings spreading from raindrops: each grid cell holds one drop at a time, at its own phase, more often in heavier rain
@@ -692,7 +698,8 @@ vec2 RippleSlope(vec2 xz) {
     return slope;
 }
 
-// Rain soaks surfaces open to the sky: they darken, reflect a little, and flat ground collects rippling puddles
+// Rain soaks surfaces open to the sky and darkens them. Where water stands on the ground it reflects: a thin, uneven film
+// around the edges and rippling puddles in the deepest spots. Fewer puddles shrink both into scattered patches.
 vec3 ApplyWet(vec3 color, ivec2 p, vec3 dir, float noise) {
     float depth = texelFetch(uOpaqueDepth, p, 0).r;
     if (IsSky(depth) > 0.5) {
@@ -708,26 +715,31 @@ vec3 ApplyWet(vec3 color, ivec2 p, vec3 dir, float noise) {
     vec3 n = ReconstructNormal(uOpaqueDepth, p, pos);
     float exposure = uRainMapValid > 0.5 ? SkyVisibility(0, pos + n * 6.0, 2.5, noise) : 1.0;
     float wet = uWetness * exposure * mix(0.25, 1.0, smoothstep(-0.2, 0.9, n.y));
-    float puddle = PuddleMask(pos.xz) * smoothstep(0.96, 0.995, n.y) * exposure * smoothstep(0.4, 1.0, uWetness);
+    float water = StandingWater(pos.xz);
+    float puddleStart = mix(0.85, 0.45, uPuddleAmount);
+    float filmStart = puddleStart - mix(0.06, 0.22, uPuddleAmount);
+    float soak = exposure * smoothstep(0.4, 1.0, uWetness);
+    float puddle = smoothstep(puddleStart, puddleStart + 0.04, water) * smoothstep(0.96, 0.995, n.y) * soak;
+    float film = smoothstep(filmStart, puddleStart, water) * smoothstep(0.6, 0.95, n.y) * soak;
     if (uDebugView == 9) {
-        return vec3(wet, puddle, exposure * 0.3);
+        return vec3(wet, puddle, film);
     }
     if (wet <= 0.002) {
         return color;
     }
 
     // Soaked surfaces are darker and a little richer, standing water darker still
-    vec3 result = color * mix(1.0, 0.6, wet) * mix(1.0, 0.75, puddle);
+    vec3 result = color * mix(1.0, 0.6, wet) * mix(1.0, 0.85, film) * mix(1.0, 0.75, puddle);
     result = max(mix(vec3(Luma(result)), result, 1.0 + 0.2 * wet), 0.0);
 
-    vec3 rn = n;
-    if (puddle > 0.0) {
-        vec2 slope = RippleSlope(pos.xz) * 0.35;
-        rn = normalize(mix(n, normalize(vec3(-slope.x, 1.0, -slope.y)), puddle));
-    }
+    // Puddles lie level and ripple; the film follows the bumps of the ground beneath it
+    vec2 slope = puddle > 0.0 ? RippleSlope(pos.xz) * 0.35 * puddle : vec2(0.0);
+    slope += FilmSlope(pos.xz) * 0.12 * (1.0 - puddle);
+    vec3 rn = normalize(mix(n, vec3(0.0, 1.0, 0.0), puddle) + vec3(-slope.x, 0.0, -slope.y));
     float cosTheta = clamp(dot(-dir, rn), 0.0, 1.0);
     float fresnel = 0.02 + 0.98 * pow(1.0 - cosTheta, 5.0);
-    float amount = mix(fresnel * 0.6 * wet, mix(0.4, 1.0, fresnel) * 0.9, puddle);
+    // Merely damp surfaces keep only a faint glancing sheen
+    float amount = max(fresnel * 0.08 * wet, max(mix(0.05, 0.55, fresnel) * film, mix(0.4, 1.0, fresnel) * 0.9 * puddle));
 
     // Faint sheens only show the sky; tracing the scene is kept for reflections strong enough to see
     vec3 r = reflect(dir, rn);
