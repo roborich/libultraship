@@ -3624,7 +3624,7 @@ void Interpreter::RunPostFx(int stage, const PostFxParams* params) {
         mPostFxCasters.clear();
         mPostFxCutoutVerts.clear();
         mPostFxCutoutBatches.clear();
-        mPostFxCapture = params->settings.shadows || params->settings.godRays;
+        mPostFxCapture = mRapi->SupportsPostFx() && (params->settings.shadows || params->settings.godRays);
         return;
     }
     if (stage == POSTFX_STAGE_OPAQUE_END) {
@@ -3664,10 +3664,11 @@ void Interpreter::RunPostFx(int stage, const PostFxParams* params) {
         frame.eye[i] = frame.clipToWorld[2][i] / frame.clipToWorld[2][3];
     }
 
-    frame.viewport[0] = mRenderingState.viewport.x;
-    frame.viewport[1] = mRenderingState.viewport.y;
-    frame.viewport[2] = mRenderingState.viewport.width;
-    frame.viewport[3] = mRenderingState.viewport.height;
+    // The RDP viewport, since rectangles drawn just before the marker leave a full-screen GL viewport behind
+    frame.viewport[0] = mRdp->viewport.x;
+    frame.viewport[1] = mRdp->viewport.y;
+    frame.viewport[2] = mRdp->viewport.width;
+    frame.viewport[3] = mRdp->viewport.height;
     frame.fogMul = mRsp->fog_mul;
     frame.fogOffset = mRsp->fog_offset;
     frame.fogColor[0] = mRdp->fog_color.r / 255.0f;

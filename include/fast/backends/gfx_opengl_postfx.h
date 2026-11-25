@@ -101,6 +101,7 @@ class PostFxOGL {
     GLuint mShadowFbo = 0;
     Texture mShadowMap;
     bool mShadowsValid = false;
+    bool mShadowFboComplete = false;
     float mLightViewProj[2][16] = {};
     float mShadowTexelWorld[2] = { 1.0f, 1.0f };
 

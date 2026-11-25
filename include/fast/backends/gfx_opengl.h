@@ -108,6 +108,7 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
     FilteringMode GetTextureFilter() override;
     void SetSrgbMode() override;
     ImTextureID GetTextureById(int id) override;
+    bool SupportsPostFx() override;
     void ApplyPostFx(int fbId, const PostFxFrame& frame) override;
 
   private:

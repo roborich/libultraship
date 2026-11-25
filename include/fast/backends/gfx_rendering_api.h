@@ -105,6 +105,9 @@ class GfxRenderingAPI {
     virtual void SetSrgbMode() = 0;
     virtual ImTextureID GetTextureById(int id) = 0;
     virtual void SetCurrentPrimDepth(float depth) = 0;
+    virtual bool SupportsPostFx() {
+        return false;
+    }
     virtual void ApplyPostFx(int fbId, const PostFxFrame& frame) {
     }
 

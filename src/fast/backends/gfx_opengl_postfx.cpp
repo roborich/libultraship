@@ -347,7 +347,10 @@ void PostFxOGL::EnsureResources(int width, int height, int shadowMapSize) {
     mWidth = width;
     mHeight = height;
 
-    shadowMapSize = std::clamp(shadowMapSize, 512, 8192);
+    // Both cascades sit side by side, so the atlas is twice as wide as one cascade
+    GLint maxSize = 4096;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxSize);
+    shadowMapSize = std::clamp(shadowMapSize, 512, std::min(8192, (int)maxSize / kCascades));
     if (mShadowMap.height != shadowMapSize) {
         if (mShadowFbo == 0) {
             glGenFramebuffers(1, &mShadowFbo);
@@ -363,6 +366,10 @@ void PostFxOGL::EnsureResources(int width, int height, int shadowMapSize) {
         const GLenum none = GL_NONE;
         glDrawBuffers(1, &none);
         glReadBuffer(GL_NONE);
+        mShadowFboComplete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        if (!mShadowFboComplete) {
+            SPDLOG_ERROR("PostFx: shadow map {}x{} could not be allocated", mShadowMap.width, mShadowMap.height);
+        }
     }
 }
 
@@ -415,7 +422,7 @@ float PostFxOGL::ComputeLightMatrix(const PostFxFrame& frame, float radius, floa
 
 void PostFxOGL::RenderShadowMap(const PostFxFrame& frame) {
     mShadowsValid = false;
-    if ((frame.casterVertCount == 0 && frame.cutoutBatchCount == 0) || mShadowProgram.id == 0) {
+    if ((frame.casterVertCount == 0 && frame.cutoutBatchCount == 0) || mShadowProgram.id == 0 || !mShadowFboComplete) {
         return;
     }
     float farRadius = std::max(frame.params->settings.shadowDistance * 0.5f, 400.0f);
@@ -753,6 +760,9 @@ void PostFxOGL::Apply(const FramebufferOGL& target, const PostFxFrame& frame) {
     if (frame.params == nullptr) {
         return;
     }
+
+    // Drop errors raised earlier in the frame so the check below only reports our own
+    while (glGetError() != GL_NO_ERROR) {}
 
     SavedState saved = SaveState();
     bool profiling = std::getenv("LUS_POSTFX_CAPTURE_DIR") != nullptr;

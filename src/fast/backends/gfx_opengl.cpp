@@ -1107,6 +1107,10 @@ ImTextureID GfxRenderingAPIOGL::GetTextureById(int id) {
     return reinterpret_cast<ImTextureID>(id);
 }
 
+bool GfxRenderingAPIOGL::SupportsPostFx() {
+    return true;
+}
+
 void GfxRenderingAPIOGL::ApplyPostFx(int fbId, const PostFxFrame& frame) {
     if (fbId >= (int)mFrameBuffers.size()) {
         return;
