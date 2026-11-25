@@ -37,15 +37,16 @@ class PostFxOGL {
     struct Target {
         GLuint fbo = 0;
         Texture color;
-        Texture color2; // Optional second MRT attachment
-        Texture depth;  // Optional depth-stencil attachment
+        Texture color2; // Optional second and third MRT attachments
+        Texture color3;
+        Texture depth; // Optional depth-stencil attachment
     };
 
     struct SavedState {
         GLint readFbo, drawFbo, program, vao, arrayBuffer, activeTexture, depthFunc;
         GLfloat polygonOffsetFactor, polygonOffsetUnits;
         GLint viewport[4], scissorBox[4];
-        GLint boundTextures[8];
+        GLint boundTextures[16];
         GLboolean blend, depthTest, scissorTest, cullFace, polygonOffset, depthMask;
     };
 
@@ -53,14 +54,21 @@ class PostFxOGL {
     static void RestoreState(const SavedState& s);
 
     void EnsureResources(int width, int height, int shadowMapSize);
-    void EnsureTarget(Target& t, int width, int height, GLenum colorFormat, bool withColor2, bool withDepth);
+    void EnsureTarget(Target& t, int width, int height, GLenum colorFormat, int colorCount, bool withDepth);
+    void EnsurePointShadowMap();
     void EnsurePrograms();
     void CompileProgram(Program& p);
     std::string LoadOverride(const std::string& name, int64_t* mtime) const;
 
     void CaptureScene(const FramebufferOGL& source, Target& dest);
     float ComputeLightMatrix(const PostFxFrame& frame, float radius, float m[16]) const;
+    void BeginDepthPass();
+    void EndDepthPass();
+    void UploadCasters(const PostFxFrame& frame);
+    void DrawCasters(const PostFxFrame& frame, const float viewProj[16]);
     void RenderShadowMap(const PostFxFrame& frame);
+    void RenderPointShadowMaps(const PostFxFrame& frame);
+    void SetPointLightUniforms(Program& p, const PostFxFrame& frame);
     void RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& frame);
     void RunWorldStage(const FramebufferOGL& target, const PostFxFrame& frame);
     GLuint RunBloom(GLuint source, const PostFxSettings& settings);
@@ -94,7 +102,7 @@ class PostFxOGL {
     int mWidth = 0, mHeight = 0;
     Target mOpaqueScene; // color + depth copy at the opaque stage
     Target mWorldScene;  // color + depth copy at the world stage
-    Target mLighting;    // MRT: AO/bounce and shadow terms
+    Target mLighting;    // MRT: AO/bounce, shadow terms and point light
     Target mPingA, mPingB;
     std::array<Target, 5> mBloomChain;
 
@@ -104,6 +112,14 @@ class PostFxOGL {
     bool mShadowFboComplete = false;
     float mLightViewProj[2][16] = {};
     float mShadowTexelWorld[2] = { 1.0f, 1.0f };
+    size_t mCutoutVertCount = 0;
+
+    // Cube faces of up to POSTFX_MAX_POINT_SHADOWS lights in one atlas: a column per face, a row per light
+    GLuint mPointShadowFbo = 0;
+    Texture mPointShadowMap;
+    bool mPointShadowFboComplete = false;
+    float mPointFaceViewProj[POSTFX_MAX_POINT_SHADOWS * 6][16] = {};
+    int mPointShadowSlot[POSTFX_MAX_POINT_LIGHTS] = {}; // Atlas row per light, -1 without a shadow
 
     uint32_t mFrame = 0;
 

@@ -203,8 +203,9 @@ float SampleShadow(sampler2DShadow shadowMap, vec3 world, vec3 normal, float noi
 }
 )";
 
-// Opaque stage, pass 1: shadow, ambient occlusion and bounce light at half resolution.
-// Out0: rgb = bounce light, a = AO (1 = open). Out1: r = sun visibility (1 = lit), g = n.l, b = view depth
+// Opaque stage, pass 1: shadow, ambient occlusion, bounce and point light at half resolution.
+// Out0: rgb = bounce light, a = AO (1 = open). Out1: r = sun visibility (1 = lit), g = n.l, b = view depth.
+// Out2: rgb = point light.
 static const char* kLightingFs = R"(
 uniform sampler2D uSceneColor;
 uniform sampler2D uSceneDepth;
@@ -214,8 +215,19 @@ uniform float uAoOn;
 uniform float uBounceOn;
 uniform float uAoRadius;
 
+const int MAX_POINT_LIGHTS = 8;
+const int MAX_POINT_SHADOWS = 4;
+uniform int uPointCount;
+uniform vec3 uPointPos[MAX_POINT_LIGHTS];
+uniform vec3 uPointColor[MAX_POINT_LIGHTS];
+uniform float uPointRadius[MAX_POINT_LIGHTS];
+uniform int uPointSlot[MAX_POINT_LIGHTS]; // Shadow atlas row, -1 without a shadow
+uniform mat4 uPointFaceViewProj[MAX_POINT_SHADOWS * 6];
+uniform sampler2DShadow uPointShadowMap;
+
 layout(location = 0) out vec4 outAo;
 layout(location = 1) out vec4 outShadow;
+layout(location = 2) out vec4 outPoint;
 
 float DepthAt(ivec2 p) {
     return texelFetch(uSceneDepth, clamp(p, ivec2(0), ivec2(uTexSize) - 1), 0).r;
@@ -237,12 +249,71 @@ vec3 ReconstructNormal(ivec2 p, vec3 center) {
     return dot(n, uEye - center) < 0.0 ? -n : n;
 }
 
+// The cube face looking along the major axis of the light-to-point direction
+int CubeFace(vec3 d) {
+    vec3 a = abs(d);
+    if (a.x >= a.y && a.x >= a.z) {
+        return d.x > 0.0 ? 0 : 1;
+    }
+    if (a.y >= a.z) {
+        return d.y > 0.0 ? 2 : 3;
+    }
+    return d.z > 0.0 ? 4 : 5;
+}
+
+// PCF in one light's row of the cube face atlas. Returns 1 when fully lit.
+float SamplePointShadow(int light, vec3 pos, vec3 n, float noise) {
+    int slot = uPointSlot[light];
+    vec3 lightPos = uPointPos[light];
+    float faceTexels = float(textureSize(uPointShadowMap, 0).y) / float(MAX_POINT_SHADOWS);
+    // A face texel covers about 2.2 * distance / faceTexels world units; offset along the normal by a couple of them
+    float texelWorld = 2.2 * length(pos - lightPos) / faceTexels;
+    vec3 p = pos + n * texelWorld * 2.0;
+    int face = CubeFace(p - lightPos);
+    vec4 clip = uPointFaceViewProj[slot * 6 + face] * vec4(p, 1.0);
+    vec3 uvz = clip.xyz / clip.w * 0.5 + 0.5;
+
+    const vec2 disk[8] = vec2[](vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.203, 0.621), vec2(0.962, -0.195),
+                                vec2(0.519, 0.767), vec2(0.185, -0.893), vec2(0.896, 0.412), vec2(-0.792, -0.598));
+    vec2 tile = vec2(1.0 / 6.0, 1.0 / float(MAX_POINT_SHADOWS));
+    float faceTexel = 1.0 / faceTexels;
+    float angle = noise * 2.0 * PI;
+    float lit = 0.0;
+    for (int i = 0; i < 8; i++) {
+        vec2 uv = clamp(uvz.xy + Rotate(disk[i], angle) * 1.5 * faceTexel, faceTexel, 1.0 - faceTexel);
+        vec2 atlasUv = (vec2(float(face), float(slot)) + uv) * tile;
+        lit += texture(uPointShadowMap, vec3(atlasUv, uvz.z - 0.0002));
+    }
+    return lit / 8.0;
+}
+
+// Local lights with the game's falloff, color * (1 - (d / r)^2), lighting faces turned toward them
+vec3 PointLight(vec3 pos, vec3 n, float noise) {
+    vec3 total = vec3(0.0);
+    for (int i = 0; i < uPointCount; i++) {
+        vec3 toLight = uPointPos[i] - pos;
+        float dist = length(toLight);
+        float falloff = 1.0 - (dist * dist) / (uPointRadius[i] * uPointRadius[i]);
+        if (falloff <= 0.0) {
+            continue;
+        }
+        float nDotL = clamp(dot(n, toLight / max(dist, 1e-3)), 0.0, 1.0);
+        if (nDotL <= 0.0) {
+            continue;
+        }
+        float visibility = uPointSlot[i] >= 0 ? SamplePointShadow(i, pos, n, noise) : 1.0;
+        total += uPointColor[i] * falloff * nDotL * visibility;
+    }
+    return total;
+}
+
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy) * 2;
     float depth = DepthAt(p);
     if (IsSky(depth) > 0.5 || OutsideViewport(vec2(p) + 0.5)) {
         outAo = vec4(0.0, 0.0, 0.0, 1.0);
         outShadow = vec4(1.0, 1.0, 60000.0, 1.0);
+        outPoint = vec4(0.0);
         return;
     }
 
@@ -301,6 +372,7 @@ void main() {
 
     outAo = vec4(bounce, ao);
     outShadow = vec4(visibility, nDotL * 0.5 + 0.5, min(ViewDepth(pos), 60000.0), 1.0);
+    outPoint = vec4(PointLight(pos, n, noise), 1.0);
 }
 )";
 
@@ -310,6 +382,8 @@ uniform sampler2D uSceneColor;
 uniform sampler2D uSceneDepth;
 uniform sampler2D uAoTex;
 uniform sampler2D uShadowTex;
+uniform sampler2D uPointTex;
+uniform float uPointStrength;
 uniform float uShadowStrength;
 uniform float uAoStrength;
 uniform float uBounceStrength;
@@ -332,6 +406,7 @@ void main() {
     ivec2 halfSize = textureSize(uShadowTex, 0);
     ivec2 base = ivec2(floor((vec2(p) + 0.5) * 0.5 - 0.5));
     vec4 aoSum = vec4(0.0);
+    vec3 pointSum = vec3(0.0);
     float shadowSum = 0.0;
     float wSum = 1e-4;
     for (int y = -1; y < 3; y++) {
@@ -340,6 +415,7 @@ void main() {
             vec4 sh = texelFetch(uShadowTex, q, 0);
             float w = exp(-abs(sh.b - viewZ) / max(viewZ * 0.02, 1.0));
             aoSum += texelFetch(uAoTex, q, 0) * w;
+            pointSum += texelFetch(uPointTex, q, 0).rgb * w;
             shadowSum += sh.r * w;
             wSum += w;
         }
@@ -348,6 +424,7 @@ void main() {
         // No neighbor at this depth (thin silhouettes): fall back to the nearest texel
         ivec2 q = clamp(ivec2(vec2(p) * 0.5), ivec2(0), halfSize - 1);
         aoSum = texelFetch(uAoTex, q, 0);
+        pointSum = texelFetch(uPointTex, q, 0).rgb;
         shadowSum = texelFetch(uShadowTex, q, 0).r;
         wSum = 1.0;
     }
@@ -366,8 +443,14 @@ void main() {
     vec3 lit = mix(shadowTint, vec3(1.0), visibility);
     lit = mix(vec3(1.0), lit, fogKeep);
 
+    // Local lights add to the light a surface already has, so they stand out more where the scene is dim: night,
+    // shade, or indoors without a sun
+    vec3 envLight = uAmbientColor + uLightColor * visibility * uHasSun;
+    float pointGain = clamp(0.5 / max(Luma(envLight), 1e-3), 1.0, 4.0);
+    vec3 point = pointSum / wSum * uPointStrength * pointGain * fogKeep;
+
     float aoTerm = mix(1.0, ao, uAoStrength * fogKeep);
-    vec3 result = color * lit * aoTerm + bounce * (color + 0.05) * uBounceStrength * fogKeep;
+    vec3 result = color * (lit + point) * aoTerm + bounce * (color + 0.05) * uBounceStrength * fogKeep;
 
     if (uDebugView == 1) {
         result = vec3(visibility);
@@ -379,6 +462,8 @@ void main() {
         result = texelFetch(uShadowTex, ivec2(vec2(p) * 0.5), 0).ggg;
     } else if (uDebugView == 5) {
         result = fract(pos / 100.0);
+    } else if (uDebugView == 8) {
+        result = point;
     }
     fragColor = vec4(result, 1.0);
 }

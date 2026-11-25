@@ -10,6 +10,8 @@
 #define POSTFX_STAGE_WORLD_END 2   // After translucent world geometry, before the HUD: water, fog, DoF, bloom, grading
 
 #define POSTFX_MAX_WATER_PLANES 16
+#define POSTFX_MAX_POINT_LIGHTS 8
+#define POSTFX_MAX_POINT_SHADOWS 4
 
 typedef enum PostFxDebugView {
     POSTFX_DEBUG_NONE,
@@ -20,12 +22,21 @@ typedef enum PostFxDebugView {
     POSTFX_DEBUG_WORLD_POS,
     POSTFX_DEBUG_WATER,
     POSTFX_DEBUG_SHADOW_MAP,
+    POSTFX_DEBUG_POINT_LIGHTS,
 } PostFxDebugView;
 
 typedef struct PostFxWaterPlane {
     float minX, minZ, maxX, maxZ;
     float y;
 } PostFxWaterPlane;
+
+// A local light (torch, flame) using the game's falloff: color * (1 - (distance / radius)^2)
+typedef struct PostFxPointLight {
+    float pos[3];
+    float color[3];
+    float radius;
+    uint8_t castsShadow; // At most POSTFX_MAX_POINT_SHADOWS lights per frame
+} PostFxPointLight;
 
 typedef struct PostFxSettings {
     uint8_t shadows;
@@ -37,6 +48,8 @@ typedef struct PostFxSettings {
     uint8_t bloom;
     uint8_t grading;
     uint8_t vignette;
+    uint8_t pointLights;
+    uint8_t pointShadows;
     uint8_t debugView; // PostFxDebugView
 
     int32_t shadowMapSize;
@@ -58,6 +71,7 @@ typedef struct PostFxSettings {
     float saturation;
     float warmth;
     float vignetteStrength;
+    float pointLightStrength;
 } PostFxSettings;
 
 typedef struct PostFxParams {
@@ -75,6 +89,9 @@ typedef struct PostFxParams {
 
     int32_t numWaterPlanes;
     PostFxWaterPlane waterPlanes[POSTFX_MAX_WATER_PLANES];
+
+    int32_t numPointLights;
+    PostFxPointLight pointLights[POSTFX_MAX_POINT_LIGHTS];
 
     PostFxSettings settings;
 } PostFxParams;

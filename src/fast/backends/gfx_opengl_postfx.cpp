@@ -32,8 +32,16 @@ constexpr int kUnitAux0 = 3;
 constexpr int kUnitAux1 = 4;
 constexpr int kUnitBloom = 5;
 constexpr int kUnitShadowRaw = 6;
-constexpr int kSavedUnits = 8;
+constexpr int kUnitPointShadowMap = 7;
+constexpr int kUnitAux2 = 8;
+constexpr int kSavedUnits = 9;
 constexpr int kCascades = 2;
+constexpr int kCubeFaces = 6;
+constexpr int kPointFaceSize = 512;
+// Faces are slightly wider than 90 degrees so filtering near a face's edge stays inside it
+constexpr float kPointFaceTanHalfFov = 1.1f;
+// Geometry this close to a light (a torch's own bowl or bracket) doesn't shadow it
+constexpr float kPointShadowNear = 30.0f;
 
 struct Vec3 {
     float x, y, z;
@@ -273,7 +281,7 @@ void PostFxOGL::EnsurePrograms() {
     }
 }
 
-void PostFxOGL::EnsureTarget(Target& t, int width, int height, GLenum colorFormat, bool withColor2, bool withDepth) {
+void PostFxOGL::EnsureTarget(Target& t, int width, int height, GLenum colorFormat, int colorCount, bool withDepth) {
     if (t.fbo != 0 && t.color.width == width && t.color.height == height) {
         return;
     }
@@ -290,13 +298,17 @@ void PostFxOGL::EnsureTarget(Target& t, int width, int height, GLenum colorForma
     glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.color.id, 0);
 
-    if (withColor2) {
-        CreateTexture(t.color2.id, colorFormat, format, type, width, height, GL_NEAREST);
-        t.color2.width = width;
-        t.color2.height = height;
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, t.color2.id, 0);
-        const GLenum buffers[2] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
-        glDrawBuffers(2, buffers);
+    Texture* extra[] = { &t.color2, &t.color3 };
+    for (int i = 1; i < colorCount; i++) {
+        Texture& tex = *extra[i - 1];
+        CreateTexture(tex.id, colorFormat, format, type, width, height, GL_NEAREST);
+        tex.width = width;
+        tex.height = height;
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, GL_TEXTURE_2D, tex.id, 0);
+    }
+    if (colorCount > 1) {
+        const GLenum buffers[3] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 };
+        glDrawBuffers(colorCount, buffers);
     }
 
     if (withDepth) {
@@ -337,16 +349,16 @@ void PostFxOGL::EnsureResources(int width, int height, int shadowMapSize) {
     }
 
     // Scene copies match the game framebuffer's RGB8 so multisampled framebuffers can resolve into them
-    EnsureTarget(mOpaqueScene, width, height, GL_RGB8, false, true);
-    EnsureTarget(mWorldScene, width, height, GL_RGB8, false, true);
-    EnsureTarget(mLighting, std::max(width / 2, 1), std::max(height / 2, 1), GL_RGBA16F, true, false);
-    EnsureTarget(mPingA, width, height, GL_RGBA16F, false, false);
-    EnsureTarget(mPingB, width, height, GL_RGBA16F, false, false);
+    EnsureTarget(mOpaqueScene, width, height, GL_RGB8, 1, true);
+    EnsureTarget(mWorldScene, width, height, GL_RGB8, 1, true);
+    EnsureTarget(mLighting, std::max(width / 2, 1), std::max(height / 2, 1), GL_RGBA16F, 3, false);
+    EnsureTarget(mPingA, width, height, GL_RGBA16F, 1, false);
+    EnsureTarget(mPingB, width, height, GL_RGBA16F, 1, false);
     int bw = width, bh = height;
     for (Target& t : mBloomChain) {
         bw = std::max(bw / 2, 1);
         bh = std::max(bh / 2, 1);
-        EnsureTarget(t, bw, bh, GL_RGBA16F, false, false);
+        EnsureTarget(t, bw, bh, GL_RGBA16F, 1, false);
     }
     mWidth = width;
     mHeight = height;
@@ -424,6 +436,44 @@ float PostFxOGL::ComputeLightMatrix(const PostFxFrame& frame, float radius, floa
     return texel;
 }
 
+// Perspective view from a point light down one cube face axis (+X, -X, +Y, -Y, +Z, -Z), column-major for GLSL
+static void CubeFaceViewProj(Vec3 eye, int face, float tanHalfFov, float zNear, float zFar, float m[16]) {
+    static const Vec3 kForward[6] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+    static const Vec3 kUp[6] = { { 0, -1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 }, { 0, -1, 0 }, { 0, -1, 0 } };
+    Vec3 f = kForward[face];
+    Vec3 r = Normalize(Cross(f, kUp[face]));
+    Vec3 u = Cross(r, f);
+
+    // Rows of the view matrix, then the projection applied to them
+    const float view[3][4] = { { r.x, r.y, r.z, -Dot(r, eye) },
+                               { u.x, u.y, u.z, -Dot(u, eye) },
+                               { -f.x, -f.y, -f.z, Dot(f, eye) } };
+    float a = (zFar + zNear) / (zNear - zFar);
+    float b = 2.0f * zFar * zNear / (zNear - zFar);
+    for (int col = 0; col < 4; col++) {
+        float w = col == 3 ? 1.0f : 0.0f;
+        m[col * 4 + 0] = view[0][col] / tanHalfFov;
+        m[col * 4 + 1] = view[1][col] / tanHalfFov;
+        m[col * 4 + 2] = a * view[2][col] + b * w;
+        m[col * 4 + 3] = -view[2][col];
+    }
+}
+
+void PostFxOGL::BeginDepthPass() {
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glClear(GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(1.5f, 4.0f);
+}
+
+void PostFxOGL::EndDepthPass() {
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+}
+
 void PostFxOGL::RenderShadowMap(const PostFxFrame& frame) {
     mShadowsValid = false;
     if ((frame.casterVertCount == 0 && frame.cutoutBatchCount == 0) || mShadowProgram.id == 0 || !mShadowFboComplete) {
@@ -437,51 +487,128 @@ void PostFxOGL::RenderShadowMap(const PostFxFrame& frame) {
 
     glBindFramebuffer(GL_FRAMEBUFFER, mShadowFbo);
     glViewport(0, 0, mShadowMap.width, mShadowMap.height);
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LESS);
-    glDepthMask(GL_TRUE);
-    glClear(GL_DEPTH_BUFFER_BIT);
-    glEnable(GL_POLYGON_OFFSET_FILL);
-    glPolygonOffset(1.5f, 4.0f);
-
-    glBindBuffer(GL_ARRAY_BUFFER, mCasterVbo);
-    glBufferData(GL_ARRAY_BUFFER, frame.casterVertCount * 3 * sizeof(float), frame.casterTris, GL_STREAM_DRAW);
-    size_t cutoutVerts = 0;
-    if (frame.cutoutBatchCount > 0) {
-        const PostFxCutoutBatch& last = frame.cutoutBatches[frame.cutoutBatchCount - 1];
-        cutoutVerts = last.firstVert + last.vertCount;
-        glBindBuffer(GL_ARRAY_BUFFER, mCutoutVbo);
-        glBufferData(GL_ARRAY_BUFFER, cutoutVerts * kPostFxCutoutVertexFloats * sizeof(float), frame.cutoutVerts,
-                     GL_STREAM_DRAW);
-    }
+    BeginDepthPass();
 
     int size = mShadowMap.height;
     for (int c = 0; c < kCascades; c++) {
         glViewport(c * size, 0, size, size);
-
-        glUseProgram(mShadowProgram.id);
-        glUniformMatrix4fv(mShadowProgram.Loc("uLightViewProj"), 1, GL_FALSE, mLightViewProj[c]);
-        glBindVertexArray(mCasterVao);
-        glDrawArrays(GL_TRIANGLES, 0, (GLsizei)frame.casterVertCount);
-
-        if (cutoutVerts > 0 && mShadowCutoutProgram.id != 0) {
-            glUseProgram(mShadowCutoutProgram.id);
-            glUniformMatrix4fv(mShadowCutoutProgram.Loc("uLightViewProj"), 1, GL_FALSE, mLightViewProj[c]);
-            glUniform1i(mShadowCutoutProgram.Loc("uTex"), kUnitScene);
-            glBindVertexArray(mCutoutVao);
-            for (size_t i = 0; i < frame.cutoutBatchCount; i++) {
-                const PostFxCutoutBatch& batch = frame.cutoutBatches[i];
-                BindTexture(kUnitScene, batch.textureId);
-                glDrawArrays(GL_TRIANGLES, (GLint)batch.firstVert, (GLsizei)batch.vertCount);
-            }
-        }
+        DrawCasters(frame, mLightViewProj[c]);
     }
 
-    glDisable(GL_POLYGON_OFFSET_FILL);
-    glDisable(GL_DEPTH_TEST);
-    glDepthMask(GL_FALSE);
+    EndDepthPass();
     glBindVertexArray(mVao);
     mShadowsValid = true;
+}
+
+// Uploads this frame's captured casters once for every shadow pass that draws them
+void PostFxOGL::UploadCasters(const PostFxFrame& frame) {
+    glBindBuffer(GL_ARRAY_BUFFER, mCasterVbo);
+    glBufferData(GL_ARRAY_BUFFER, frame.casterVertCount * 3 * sizeof(float), frame.casterTris, GL_STREAM_DRAW);
+    mCutoutVertCount = 0;
+    if (frame.cutoutBatchCount > 0) {
+        const PostFxCutoutBatch& last = frame.cutoutBatches[frame.cutoutBatchCount - 1];
+        mCutoutVertCount = last.firstVert + last.vertCount;
+        glBindBuffer(GL_ARRAY_BUFFER, mCutoutVbo);
+        glBufferData(GL_ARRAY_BUFFER, mCutoutVertCount * kPostFxCutoutVertexFloats * sizeof(float), frame.cutoutVerts,
+                     GL_STREAM_DRAW);
+    }
+}
+
+// Solid casters, then alpha-tested ones texture by texture, into the current depth viewport
+void PostFxOGL::DrawCasters(const PostFxFrame& frame, const float viewProj[16]) {
+    glUseProgram(mShadowProgram.id);
+    glUniformMatrix4fv(mShadowProgram.Loc("uLightViewProj"), 1, GL_FALSE, viewProj);
+    glBindVertexArray(mCasterVao);
+    glDrawArrays(GL_TRIANGLES, 0, (GLsizei)frame.casterVertCount);
+
+    if (mCutoutVertCount == 0 || mShadowCutoutProgram.id == 0) {
+        return;
+    }
+    glUseProgram(mShadowCutoutProgram.id);
+    glUniformMatrix4fv(mShadowCutoutProgram.Loc("uLightViewProj"), 1, GL_FALSE, viewProj);
+    glUniform1i(mShadowCutoutProgram.Loc("uTex"), kUnitScene);
+    glBindVertexArray(mCutoutVao);
+    for (size_t i = 0; i < frame.cutoutBatchCount; i++) {
+        const PostFxCutoutBatch& batch = frame.cutoutBatches[i];
+        BindTexture(kUnitScene, batch.textureId);
+        glDrawArrays(GL_TRIANGLES, (GLint)batch.firstVert, (GLsizei)batch.vertCount);
+    }
+}
+
+void PostFxOGL::EnsurePointShadowMap() {
+    if (mPointShadowFbo != 0) {
+        return;
+    }
+    glGenFramebuffers(1, &mPointShadowFbo);
+    mPointShadowMap.width = kPointFaceSize * kCubeFaces;
+    mPointShadowMap.height = kPointFaceSize * POSTFX_MAX_POINT_SHADOWS;
+    CreateTexture(mPointShadowMap.id, GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, mPointShadowMap.width,
+                  mPointShadowMap.height, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+    glBindFramebuffer(GL_FRAMEBUFFER, mPointShadowFbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, mPointShadowMap.id, 0);
+    const GLenum none = GL_NONE;
+    glDrawBuffers(1, &none);
+    glReadBuffer(GL_NONE);
+    mPointShadowFboComplete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    if (!mPointShadowFboComplete) {
+        SPDLOG_ERROR("PostFx: point shadow map could not be allocated");
+    }
+}
+
+// One perspective view per cube face for every shadowed light, rendered into its row of the atlas
+void PostFxOGL::RenderPointShadowMaps(const PostFxFrame& frame) {
+    std::fill(std::begin(mPointShadowSlot), std::end(mPointShadowSlot), -1);
+    EnsurePointShadowMap();
+    if (!mPointShadowFboComplete || mShadowProgram.id == 0) {
+        return;
+    }
+
+    glBindFramebuffer(GL_FRAMEBUFFER, mPointShadowFbo);
+    glViewport(0, 0, mPointShadowMap.width, mPointShadowMap.height);
+    BeginDepthPass();
+
+    int slot = 0;
+    for (int i = 0; i < frame.params->numPointLights && slot < POSTFX_MAX_POINT_SHADOWS; i++) {
+        const PostFxPointLight& light = frame.params->pointLights[i];
+        if (!light.castsShadow) {
+            continue;
+        }
+        Vec3 pos = { light.pos[0], light.pos[1], light.pos[2] };
+        for (int face = 0; face < kCubeFaces; face++) {
+            float* m = mPointFaceViewProj[slot * kCubeFaces + face];
+            CubeFaceViewProj(pos, face, kPointFaceTanHalfFov, kPointShadowNear, std::max(light.radius, 100.0f), m);
+            glViewport(face * kPointFaceSize, slot * kPointFaceSize, kPointFaceSize, kPointFaceSize);
+            DrawCasters(frame, m);
+        }
+        mPointShadowSlot[i] = slot++;
+    }
+
+    EndDepthPass();
+    glBindVertexArray(mVao);
+}
+
+void PostFxOGL::SetPointLightUniforms(Program& p, const PostFxFrame& frame) {
+    const PostFxParams* params = frame.params;
+    float pos[POSTFX_MAX_POINT_LIGHTS * 3], color[POSTFX_MAX_POINT_LIGHTS * 3], radius[POSTFX_MAX_POINT_LIGHTS];
+    int count = params->settings.pointLights ? std::min(params->numPointLights, POSTFX_MAX_POINT_LIGHTS) : 0;
+    for (int i = 0; i < count; i++) {
+        const PostFxPointLight& light = params->pointLights[i];
+        std::copy(light.pos, light.pos + 3, pos + i * 3);
+        std::copy(light.color, light.color + 3, color + i * 3);
+        radius[i] = light.radius;
+    }
+    glUniform1i(p.Loc("uPointCount"), count);
+    if (count == 0) {
+        return;
+    }
+    glUniform3fv(p.Loc("uPointPos"), count, pos);
+    glUniform3fv(p.Loc("uPointColor"), count, color);
+    glUniform1fv(p.Loc("uPointRadius"), count, radius);
+    glUniform1iv(p.Loc("uPointSlot"), count, mPointShadowSlot);
+    glUniformMatrix4fv(p.Loc("uPointFaceViewProj"), POSTFX_MAX_POINT_SHADOWS * kCubeFaces, GL_FALSE,
+                       &mPointFaceViewProj[0][0]);
 }
 
 void PostFxOGL::UseProgram(Program& p, const PostFxFrame& frame) {
@@ -521,6 +648,8 @@ void PostFxOGL::UseProgram(Program& p, const PostFxFrame& frame) {
     glUniform1i(p.Loc("uShadowTex"), kUnitAux1);
     glUniform1i(p.Loc("uBloom"), kUnitBloom);
     glUniform1i(p.Loc("uShadowRaw"), kUnitShadowRaw);
+    glUniform1i(p.Loc("uPointShadowMap"), kUnitPointShadowMap);
+    glUniform1i(p.Loc("uPointTex"), kUnitAux2);
 }
 
 void PostFxOGL::BindTexture(int unit, GLuint texture) {
@@ -539,23 +668,39 @@ void PostFxOGL::RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& 
     const PostFxSettings& s = frame.params->settings;
     CaptureScene(target, mOpaqueScene);
 
-    if ((s.shadows || s.godRays) && frame.params->hasSun) {
+    bool sunShadows = (s.shadows || s.godRays) && frame.params->hasSun;
+    bool pointLightsOn = s.pointLights && frame.params->numPointLights > 0;
+    bool pointShadows = pointLightsOn && s.pointShadows &&
+                        std::any_of(frame.params->pointLights, frame.params->pointLights + frame.params->numPointLights,
+                                    [](const PostFxPointLight& l) { return l.castsShadow != 0; });
+    if (sunShadows || pointShadows) {
+        UploadCasters(frame);
+    }
+    if (sunShadows) {
         RenderShadowMap(frame);
     } else {
         mShadowsValid = false;
     }
+    if (pointShadows) {
+        RenderPointShadowMaps(frame);
+    } else {
+        std::fill(std::begin(mPointShadowSlot), std::end(mPointShadowSlot), -1);
+    }
 
-    bool debugOpaque = s.debugView >= POSTFX_DEBUG_SHADOW && s.debugView <= POSTFX_DEBUG_WORLD_POS;
+    bool debugOpaque = (s.debugView >= POSTFX_DEBUG_SHADOW && s.debugView <= POSTFX_DEBUG_WORLD_POS) ||
+                       s.debugView == POSTFX_DEBUG_POINT_LIGHTS;
     bool shadowsOn = s.shadows && mShadowsValid;
-    if (!shadowsOn && !s.ssao && !s.bounceLight && !debugOpaque) {
+    if (!shadowsOn && !s.ssao && !s.bounceLight && !pointLightsOn && !debugOpaque) {
         return;
     }
 
     BindTexture(kUnitScene, mOpaqueScene.color.id);
     BindTexture(kUnitDepth, mOpaqueScene.depth.id);
     BindTexture(kUnitShadowMap, mShadowMap.id);
+    BindTexture(kUnitPointShadowMap, mPointShadowMap.id);
 
     UseProgram(mLightingProgram, frame);
+    SetPointLightUniforms(mLightingProgram, frame);
     glUniform1f(mLightingProgram.Loc("uShadowsOn"), shadowsOn ? 1.0f : 0.0f);
     glUniform1f(mLightingProgram.Loc("uAoOn"), s.ssao ? 1.0f : 0.0f);
     glUniform1f(mLightingProgram.Loc("uBounceOn"), s.bounceLight ? 1.0f : 0.0f);
@@ -564,7 +709,9 @@ void PostFxOGL::RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& 
 
     BindTexture(kUnitAux0, mLighting.color.id);
     BindTexture(kUnitAux1, mLighting.color2.id);
+    BindTexture(kUnitAux2, mLighting.color3.id);
     UseProgram(mOpaqueCompositeProgram, frame);
+    glUniform1f(mOpaqueCompositeProgram.Loc("uPointStrength"), pointLightsOn ? s.pointLightStrength : 0.0f);
     glUniform1f(mOpaqueCompositeProgram.Loc("uShadowStrength"), shadowsOn ? s.shadowStrength : 0.0f);
     glUniform1f(mOpaqueCompositeProgram.Loc("uAoStrength"), s.ssao ? s.aoStrength : 0.0f);
     glUniform1f(mOpaqueCompositeProgram.Loc("uBounceStrength"), s.bounceLight ? s.bounceStrength : 0.0f);

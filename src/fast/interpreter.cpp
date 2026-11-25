@@ -3634,7 +3634,8 @@ void Interpreter::RunPostFx(int stage, const PostFxParams* params) {
         mPostFxCasters.clear();
         mPostFxCutoutVerts.clear();
         mPostFxCutoutBatches.clear();
-        mPostFxCapture = mRapi->SupportsPostFx() && (params->settings.shadows || params->settings.godRays);
+        const PostFxSettings& s = params->settings;
+        mPostFxCapture = mRapi->SupportsPostFx() && (s.shadows || s.godRays || (s.pointLights && s.pointShadows));
         return;
     }
     if (stage == POSTFX_STAGE_OPAQUE_END) {
