@@ -31,6 +31,7 @@ struct hash_pair_ff {
 // A run of alpha-tested shadow caster triangles sharing one texture
 struct PostFxCutoutBatch {
     uint32_t textureId;
+    bool billboard; // Drawn with a camera-facing matrix
     size_t firstVert;
     size_t vertCount;
 };
@@ -51,7 +52,8 @@ struct PostFxFrame {
     float fogColor[3];
     const float* casterTris; // World-space shadow caster triangles, xyz per vertex
     size_t casterVertCount;
-    const float* cutoutVerts; // kPostFxCutoutVertexFloats per vertex
+    size_t pointCasterVertCount; // Leading casters that shadow point lights; camera-facing billboards follow
+    const float* cutoutVerts;    // kPostFxCutoutVertexFloats per vertex
     const PostFxCutoutBatch* cutoutBatches;
     size_t cutoutBatchCount;
     // params' point lights at this rendered frame's point between game ticks

@@ -217,6 +217,7 @@ struct RGBA {
 struct LoadedVertex {
     float x, y, z, w;
     float world[3]; // Only filled while capturing post-fx shadow casters
+    bool billboard; // Transformed by a camera-facing matrix, while capturing
     float u, v;
     struct RGBA color;
     uint8_t clip_rej;
@@ -234,6 +235,7 @@ struct RawTexMetadata {
 
 struct RSP {
     float modelview_matrix_stack[11][4][4];
+    bool modelview_billboard[11]; // That level includes a post-fx billboard matrix
     uint8_t modelview_matrix_stack_size;
 
     float MP_matrix[4][4];
@@ -570,6 +572,10 @@ class Interpreter {
 
     bool mPostFxCapture = false;
     std::vector<float> mPostFxCasters;
+    std::vector<float> mPostFxBillboardCasters; // Appended to mPostFxCasters when capture ends
+    size_t mPostFxPointCasterVertCount = 0;
+    const uint8_t* mPostFxBillboardMtx = nullptr;
+    size_t mPostFxBillboardMtxBytes = 0;
     std::vector<float> mPostFxCutoutVerts; // kPostFxCutoutVertexFloats per vertex
     std::vector<PostFxCutoutBatch> mPostFxCutoutBatches;
 };

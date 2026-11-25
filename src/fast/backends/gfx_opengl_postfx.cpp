@@ -514,16 +514,18 @@ void PostFxOGL::UploadCasters(const PostFxFrame& frame) {
     }
 }
 
-// Solid casters, then alpha-tested ones texture by texture, into the current depth viewport
-void PostFxOGL::DrawCasters(const PostFxFrame& frame, const float viewProj[16], bool cullSolidBackFaces) {
+// Solid casters, then alpha-tested ones texture by texture, into the current depth viewport. A point light skips
+// camera-facing billboards and only sees solid front faces, so a light set inside a model (a lamp post, a brazier)
+// isn't blocked by it.
+void PostFxOGL::DrawCasters(const PostFxFrame& frame, const float viewProj[16], bool pointLight) {
     glUseProgram(mShadowProgram.id);
     glUniformMatrix4fv(mShadowProgram.Loc("uLightViewProj"), 1, GL_FALSE, viewProj);
     glBindVertexArray(mCasterVao);
-    if (cullSolidBackFaces) {
+    if (pointLight) {
         glEnable(GL_CULL_FACE);
         glCullFace(GL_BACK);
     }
-    glDrawArrays(GL_TRIANGLES, 0, (GLsizei)frame.casterVertCount);
+    glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(pointLight ? frame.pointCasterVertCount : frame.casterVertCount));
     glDisable(GL_CULL_FACE);
 
     if (mCutoutVertCount == 0 || mShadowCutoutProgram.id == 0) {
@@ -535,6 +537,9 @@ void PostFxOGL::DrawCasters(const PostFxFrame& frame, const float viewProj[16], 
     glBindVertexArray(mCutoutVao);
     for (size_t i = 0; i < frame.cutoutBatchCount; i++) {
         const PostFxCutoutBatch& batch = frame.cutoutBatches[i];
+        if (pointLight && batch.billboard) {
+            continue;
+        }
         BindTexture(kUnitScene, batch.textureId);
         glDrawArrays(GL_TRIANGLES, (GLint)batch.firstVert, (GLsizei)batch.vertCount);
     }
@@ -585,7 +590,6 @@ void PostFxOGL::RenderPointShadowMaps(const PostFxFrame& frame) {
             float* m = mPointFaceViewProj[slot * kCubeFaces + face];
             CubeFaceViewProj(pos, face, kPointFaceTanHalfFov, kPointShadowNear, std::max(light.radius, 100.0f), m);
             glViewport(face * kPointFaceSize, slot * kPointFaceSize, kPointFaceSize, kPointFaceSize);
-            // A light set inside a model (a lamp post, a brazier) only sees that model's back faces
             DrawCasters(frame, m, true);
         }
         mPointShadowSlot[i] = slot++;

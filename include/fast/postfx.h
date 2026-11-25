@@ -82,6 +82,10 @@ typedef struct PostFxParams {
     // interpolation replacements so the post passes match the geometry exactly.
     const void* projectionMtx;
     const void* viewingMtx;
+    // The camera-facing billboard matrices. Geometry drawn with them turns with the camera, so it can't cast a
+    // stable point light shadow.
+    const void* billboardMtx;
+    uint32_t billboardMtxBytes;
 
     float lightDir[3]; // Unit vector pointing toward the sun/moon, world space
     float lightColor[3];

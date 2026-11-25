@@ -1517,6 +1517,10 @@ void Interpreter::GfxSpMatrix(uint8_t parameters, const int32_t* addr) {
     const int8_t mtx_load = get_attr(MTX_LOAD);
     const int8_t mtx_push = get_attr(MTX_PUSH);
 
+    const uint8_t* bytes = (const uint8_t*)addr;
+    bool billboard =
+        mPostFxCapture && bytes >= mPostFxBillboardMtx && bytes < mPostFxBillboardMtx + mPostFxBillboardMtxBytes;
+
     if (parameters & mtx_projection) {
         if (parameters & mtx_load) {
             memcpy(mRsp->P_matrix, matrix, sizeof(matrix));
@@ -1528,14 +1532,18 @@ void Interpreter::GfxSpMatrix(uint8_t parameters, const int32_t* addr) {
             ++mRsp->modelview_matrix_stack_size;
             memcpy(mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1],
                    mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 2], sizeof(matrix));
+            mRsp->modelview_billboard[mRsp->modelview_matrix_stack_size - 1] =
+                mRsp->modelview_billboard[mRsp->modelview_matrix_stack_size - 2];
         }
         if (parameters & mtx_load) {
             if (mRsp->modelview_matrix_stack_size == 0)
                 ++mRsp->modelview_matrix_stack_size;
             memcpy(mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1], matrix, sizeof(matrix));
+            mRsp->modelview_billboard[mRsp->modelview_matrix_stack_size - 1] = billboard;
         } else {
             MatrixMul(mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1], matrix,
                       mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1]);
+            mRsp->modelview_billboard[mRsp->modelview_matrix_stack_size - 1] |= billboard;
         }
         mRsp->lights_changed = 1;
     }
@@ -1612,6 +1620,7 @@ void Interpreter::GfxSpVertex(size_t n_vertices, size_t dest_index, const F3DVtx
             for (int j = 0; j < 3; j++) {
                 d->world[j] = v->ob[0] * mtx[0][j] + v->ob[1] * mtx[1][j] + v->ob[2] * mtx[2][j] + mtx[3][j];
             }
+            d->billboard = mRsp->modelview_billboard[mRsp->modelview_matrix_stack_size - 1];
         }
 
         x = AdjXForAspectRatio(x);
@@ -3599,8 +3608,9 @@ void Interpreter::CapturePostFxCaster(const LoadedVertex* v1, const LoadedVertex
     if (mFbActive || ClassifyCaster(mRsp->geometry_mode, mRdp->other_mode_l) != CasterKind::Solid) {
         return;
     }
+    std::vector<float>& casters = v1->billboard ? mPostFxBillboardCasters : mPostFxCasters;
     for (const LoadedVertex* v : { v1, v2, v3 }) {
-        mPostFxCasters.insert(mPostFxCasters.end(), v->world, v->world + 3);
+        casters.insert(casters.end(), v->world, v->world + 3);
     }
 }
 
@@ -3613,8 +3623,11 @@ void Interpreter::CapturePostFxCutout(LoadedVertex* const v_arr[3], const float*
         return;
     }
     uint32_t textureId = mRenderingState.mTextures[0]->second.texture_id;
-    if (mPostFxCutoutBatches.empty() || mPostFxCutoutBatches.back().textureId != textureId) {
-        mPostFxCutoutBatches.push_back({ textureId, mPostFxCutoutVerts.size() / kPostFxCutoutVertexFloats, 0 });
+    bool billboard = v_arr[0]->billboard;
+    if (mPostFxCutoutBatches.empty() || mPostFxCutoutBatches.back().textureId != textureId ||
+        mPostFxCutoutBatches.back().billboard != billboard) {
+        mPostFxCutoutBatches.push_back(
+            { textureId, billboard, mPostFxCutoutVerts.size() / kPostFxCutoutVertexFloats, 0 });
     }
     for (int i = 0; i < 3; i++) {
         // Texture 0's clamp bounds, when the shader emulates clamping, follow its coordinates
@@ -3645,14 +3658,19 @@ void Interpreter::RunPostFx(int stage, const PostFxParams* params) {
 
     if (stage == POSTFX_STAGE_WORLD_BEGIN) {
         mPostFxCasters.clear();
+        mPostFxBillboardCasters.clear();
         mPostFxCutoutVerts.clear();
         mPostFxCutoutBatches.clear();
+        mPostFxBillboardMtx = (const uint8_t*)params->billboardMtx;
+        mPostFxBillboardMtxBytes = params->billboardMtx != nullptr ? params->billboardMtxBytes : 0;
         const PostFxSettings& s = params->settings;
         mPostFxCapture = mRapi->SupportsPostFx() && (s.shadows || s.godRays || (s.pointLights && s.pointShadows));
         return;
     }
-    if (stage == POSTFX_STAGE_OPAQUE_END) {
+    if (stage == POSTFX_STAGE_OPAQUE_END && mPostFxCapture) {
         mPostFxCapture = false;
+        mPostFxPointCasterVertCount = mPostFxCasters.size() / 3;
+        mPostFxCasters.insert(mPostFxCasters.end(), mPostFxBillboardCasters.begin(), mPostFxBillboardCasters.end());
     }
     if (mFbActive || params->projectionMtx == nullptr || params->viewingMtx == nullptr) {
         return;
@@ -3700,6 +3718,7 @@ void Interpreter::RunPostFx(int stage, const PostFxParams* params) {
     frame.fogColor[2] = mRdp->fog_color.b / 255.0f;
     frame.casterTris = mPostFxCasters.data();
     frame.casterVertCount = mPostFxCasters.size() / 3;
+    frame.pointCasterVertCount = std::min(mPostFxPointCasterVertCount, frame.casterVertCount);
     frame.cutoutVerts = mPostFxCutoutVerts.data();
     frame.cutoutBatches = mPostFxCutoutBatches.data();
     frame.cutoutBatchCount = mPostFxCutoutBatches.size();
