@@ -73,6 +73,7 @@ class PostFxOGL {
     void RenderSkyMaps(const PostFxFrame& frame, bool rain, bool lightning);
     void SetPointLightUniforms(Program& p, const PostFxFrame& frame);
     void RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& frame);
+    bool RunFog(const PostFxFrame& frame);
     void RunWorldStage(const FramebufferOGL& target, const PostFxFrame& frame);
     GLuint RunBloom(GLuint source, const PostFxSettings& settings);
     void DumpCapture(const FramebufferOGL& target);
@@ -87,6 +88,7 @@ class PostFxOGL {
     Program mShadowCutoutProgram{ "shadow_cutout" };
     Program mLightingProgram{ "lighting" };
     Program mOpaqueCompositeProgram{ "opaque_composite" };
+    Program mFogProgram{ "fog" };
     Program mWorldProgram{ "world" };
     Program mDofProgram{ "dof" };
     Program mBloomPrefilterProgram{ "bloom_prefilter" };
@@ -106,6 +108,7 @@ class PostFxOGL {
     Target mOpaqueScene; // color + depth copy at the opaque stage
     Target mWorldScene;  // color + depth copy at the world stage
     Target mLighting;    // MRT: AO/bounce, shadow terms and point light
+    Target mFog;         // Half resolution: rgb = light scattered by mist and haze, a = transmittance
     Target mPingA, mPingB;
     std::array<Target, 5> mBloomChain;
 

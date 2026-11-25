@@ -246,9 +246,9 @@ void PostFxOGL::CompileProgram(Program& p) {
 }
 
 void PostFxOGL::EnsurePrograms() {
-    Program* programs[] = { &mShadowProgram,  &mShadowCutoutProgram, &mLightingProgram,       &mOpaqueCompositeProgram,
-                            &mWorldProgram,   &mDofProgram,          &mBloomPrefilterProgram, &mBloomDownProgram,
-                            &mBloomUpProgram, &mFinalProgram };
+    Program* programs[] = { &mShadowProgram,    &mShadowCutoutProgram, &mLightingProgram, &mOpaqueCompositeProgram,
+                            &mFogProgram,       &mWorldProgram,        &mDofProgram,      &mBloomPrefilterProgram,
+                            &mBloomDownProgram, &mBloomUpProgram,      &mFinalProgram };
 
     if (!mProgramsInitialized) {
         mShadowProgram.vsBody = PostFxShaders::kShadowVs;
@@ -259,6 +259,7 @@ void PostFxOGL::EnsurePrograms() {
         mShadowCutoutProgram.withCommon = false;
         mLightingProgram.fsBody = PostFxShaders::kLightingFs;
         mOpaqueCompositeProgram.fsBody = PostFxShaders::kOpaqueCompositeFs;
+        mFogProgram.fsBody = PostFxShaders::kFogFs;
         mWorldProgram.fsBody = PostFxShaders::kWorldFs;
         mDofProgram.fsBody = PostFxShaders::kDofFs;
         mBloomPrefilterProgram.fsBody = PostFxShaders::kBloomPrefilterFs;
@@ -360,6 +361,7 @@ void PostFxOGL::EnsureResources(int width, int height, int shadowMapSize) {
     EnsureTarget(mOpaqueScene, width, height, GL_RGB8, 1, true);
     EnsureTarget(mWorldScene, width, height, GL_RGB8, 1, true);
     EnsureTarget(mLighting, std::max(width / 2, 1), std::max(height / 2, 1), GL_RGBA16F, 3, false);
+    EnsureTarget(mFog, std::max(width / 2, 1), std::max(height / 2, 1), GL_RGBA16F, 1, false);
     EnsureTarget(mPingA, width, height, GL_RGBA16F, 1, false);
     EnsureTarget(mPingB, width, height, GL_RGBA16F, 1, false);
     int bw = width, bh = height;
@@ -730,6 +732,7 @@ void PostFxOGL::UseProgram(Program& p, const PostFxFrame& frame) {
     glUniform1i(p.Loc("uPointShadowMap"), kUnitPointShadowMap);
     glUniform1i(p.Loc("uPointTex"), kUnitAux2);
     glUniform1i(p.Loc("uSkyMap"), kUnitSkyMap);
+    glUniform1i(p.Loc("uFogTex"), kUnitAux2);
 }
 
 void PostFxOGL::BindTexture(int unit, GLuint texture) {
@@ -837,18 +840,41 @@ GLuint PostFxOGL::RunBloom(GLuint source, const PostFxSettings& settings) {
     return mBloomChain[0].color.id;
 }
 
+// Mist and the glow of local lights in the air, at half resolution into mFog. Returns false when there is none.
+bool PostFxOGL::RunFog(const PostFxFrame& frame) {
+    const PostFxSettings& s = frame.params->settings;
+    bool mist = s.groundMist && frame.params->mist > 0.0f && s.mistDensity > 0.0f;
+    bool halos =
+        s.lightHalos && s.pointLights && frame.numPointLights > 0 && frame.params->haze > 0.0f && s.haloStrength > 0.0f;
+    if (!mist && !halos && s.debugView != POSTFX_DEBUG_FOG) {
+        return false;
+    }
+
+    BindTexture(kUnitDepth, mWorldScene.depth.id);
+    BindTexture(kUnitShadowMap, mShadowMap.id);
+    UseProgram(mFogProgram, frame);
+    SetPointLightUniforms(mFogProgram, frame);
+    glUniform1f(mFogProgram.Loc("uMist"), mist ? frame.params->mist * s.mistDensity : 0.0f);
+    glUniform1f(mFogProgram.Loc("uMistGroundY"), frame.params->mistGroundY);
+    glUniform1f(mFogProgram.Loc("uHaze"), halos ? frame.params->haze * s.haloStrength : 0.0f);
+    DrawFullscreen(mFog.fbo, mFog.color.width, mFog.color.height);
+    return true;
+}
+
 void PostFxOGL::RunWorldStage(const FramebufferOGL& target, const PostFxFrame& frame) {
     const PostFxSettings& s = frame.params->settings;
     bool debugWorld = s.debugView == POSTFX_DEBUG_WATER || s.debugView == POSTFX_DEBUG_SHADOW_MAP;
     bool godRays = s.godRays && mShadowsValid && frame.params->hasSun;
     bool wet = s.wetSurfaces && frame.params->wetness > 0.0f;
     bool debugWet = s.debugView == POSTFX_DEBUG_WETNESS;
-    if (!s.water && !godRays && !wet && !s.depthOfField && !s.bloom && !s.grading && !s.vignette && !debugWorld &&
-        !debugWet) {
+    bool fogPossible = s.groundMist || s.lightHalos || s.debugView == POSTFX_DEBUG_FOG;
+    if (!s.water && !godRays && !wet && !fogPossible && !s.depthOfField && !s.bloom && !s.grading && !s.vignette &&
+        !debugWorld && !debugWet) {
         return;
     }
 
     CaptureScene(target, mWorldScene);
+    bool fog = RunFog(frame);
     GLuint current = mWorldScene.color.id;
     Target* next = &mPingA;
     auto swapPing = [&]() {
@@ -859,10 +885,11 @@ void PostFxOGL::RunWorldStage(const FramebufferOGL& target, const PostFxFrame& f
     BindTexture(kUnitShadowMap, mShadowMap.id);
     BindTexture(kUnitSkyMap, mSkyMap.id);
 
-    if (s.water || godRays || wet || s.debugView == POSTFX_DEBUG_WATER || debugWet) {
+    if (s.water || godRays || wet || fog || s.debugView == POSTFX_DEBUG_WATER || debugWet) {
         BindTexture(kUnitScene, current);
         BindTexture(kUnitDepth, mWorldScene.depth.id);
         BindTexture(kUnitAux0, mOpaqueScene.depth.id);
+        BindTexture(kUnitAux2, mFog.color.id);
         UseProgram(mWorldProgram, frame);
         glUniform1f(mWorldProgram.Loc("uWaterOn"), s.water || s.debugView == POSTFX_DEBUG_WATER ? 1.0f : 0.0f);
         glUniform1f(mWorldProgram.Loc("uGodRaysOn"), godRays ? 1.0f : 0.0f);
@@ -871,6 +898,7 @@ void PostFxOGL::RunWorldStage(const FramebufferOGL& target, const PostFxFrame& f
         glUniform1f(mWorldProgram.Loc("uGodRayStrength"), s.godRayStrength);
         glUniform1f(mWorldProgram.Loc("uShadowDistance"), s.shadowDistance);
         glUniform1f(mWorldProgram.Loc("uWetOn"), wet || debugWet ? 1.0f : 0.0f);
+        glUniform1f(mWorldProgram.Loc("uFogOn"), fog ? 1.0f : 0.0f);
         glUniform1f(mWorldProgram.Loc("uWetness"), s.wetSurfaces ? frame.params->wetness : 0.0f);
         glUniform1f(mWorldProgram.Loc("uRain"), frame.params->rain);
         glUniform1f(mWorldProgram.Loc("uPuddleAmount"), s.puddleAmount);

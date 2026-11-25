@@ -137,6 +137,14 @@ float Hash12(vec2 p) {
     return fract((p3.x + p3.y) * p3.z);
 }
 
+float ValueNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(Hash12(i), Hash12(i + vec2(1.0, 0.0)), f.x), mix(Hash12(i + vec2(0.0, 1.0)), Hash12(i + 1.0), f.x),
+               f.y);
+}
+
 float InterleavedGradientNoise(vec2 fragCoord) {
     return fract(52.9829189 * fract(dot(fragCoord, vec2(0.06711056, 0.00583715))));
 }
@@ -515,7 +523,121 @@ void main() {
 }
 )";
 
-// World stage, pass 1: wet surfaces, water reflections and volumetric sun light
+// World stage, pass 0: ground mist and the glow of local lights in the air, at half resolution.
+// rgb = light scattered toward the eye, a = transmittance (how much of the scene still shows through).
+static const char* kFogFs = R"(
+uniform sampler2D uSceneDepth;
+uniform sampler2DShadow uShadowMap;
+uniform float uShadowsValid;
+uniform float uMist;        // Scene mist times the density setting
+uniform float uMistGroundY; // Where the mist settles
+uniform float uHaze;        // Glow around local lights
+
+const int MAX_POINT_LIGHTS = 8;
+uniform int uPointCount;
+uniform vec3 uPointPos[MAX_POINT_LIGHTS];
+uniform vec3 uPointColor[MAX_POINT_LIGHTS];
+uniform float uPointRadius[MAX_POINT_LIGHTS];
+
+out vec4 fragColor;
+
+const float MIST_RANGE = 5000.0;            // Farther away the game's own fog takes over
+const float MIST_HEIGHT = 70.0;              // How quickly the mist thins above the ground
+const float MIST_EXTINCTION = 1.0 / 1800.0;  // At full density, at the ground
+
+// A layer hugging the ground that drifts and thins in patches
+float MistDensity(vec3 p) {
+    float layer = exp(-max(p.y - uMistGroundY, 0.0) / MIST_HEIGHT);
+    if (layer < 0.01) {
+        return 0.0;
+    }
+    vec2 drift = uTime * vec2(9.0, 4.0);
+    float n = ValueNoise((p.xz + drift) / 420.0) * 0.65 + ValueNoise((p.xz - drift * 1.7) / 130.0 + p.y / 200.0) * 0.35;
+    return uMist * MIST_EXTINCTION * layer * mix(0.15, 1.85, n);
+}
+
+// Henyey-Greenstein, relative to scattering evenly in every direction
+float Phase(float g, float cosTheta) {
+    return (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * cosTheta, 1.5);
+}
+
+// Mist lit like the surfaces around it: ambient light from all around, and the sun through its shadow map
+vec4 MarchMist(vec3 dir, float sceneDist, float noise) {
+    float dist = min(sceneDist, MIST_RANGE);
+    const int STEPS = 12;
+    float stepLen = dist / float(STEPS);
+    vec3 ambient = mix(uAmbientColor, uFogColor, 0.5);
+    bool sun = uHasSun > 0.5 && uLightDir.y > 0.0;
+    vec3 sunLight = uLightColor * Phase(0.45, dot(dir, uLightDir));
+    vec3 scatter = vec3(0.0);
+    float trans = 1.0;
+    for (int i = 0; i < STEPS; i++) {
+        vec3 p = uEye + dir * (stepLen * (float(i) + noise));
+        float density = MistDensity(p);
+        if (density < 1e-7) {
+            continue;
+        }
+        vec3 light = ambient;
+        if (sun) {
+            float visible = 1.0;
+            if (uShadowsValid > 0.5) {
+                vec3 uvz = ShadowCoord(1, p);
+                visible = CascadeEdge(uvz) > 0.0 ? ShadowTap(uShadowMap, 1, uvz.xy, uvz.z - 0.001) : 1.0;
+            }
+            light += sunLight * visible * 0.5;
+        }
+        float absorbed = 1.0 - exp(-density * stepLen);
+        scatter += trans * absorbed * light;
+        trans *= 1.0 - absorbed;
+    }
+    return vec4(scatter, trans);
+}
+
+// Glow in the air around each local light: the light scattered along the view ray up to the first surface, with a
+// soft core so it stays bright near the light and fades over its range. Integrated exactly, so it never flickers.
+vec3 Halos(vec3 dir, float sceneDist) {
+    vec3 total = vec3(0.0);
+    for (int i = 0; i < uPointCount; i++) {
+        float r = uPointRadius[i];
+        vec3 toLight = uPointPos[i] - uEye;
+        float along = dot(toLight, dir);
+        float h2 = max(dot(toLight, toLight) - along * along, 0.0);
+        if (h2 >= r * r) {
+            continue;
+        }
+        float halfChord = sqrt(r * r - h2);
+        float s0 = max(-along, -halfChord);
+        float s1 = min(sceneDist - along, halfChord);
+        if (s1 <= s0) {
+            continue;
+        }
+        float core = clamp(r * 0.06, 8.0, 60.0);
+        float k = sqrt(h2 + core * core);
+        float glow = core * (atan(s1 / k) - atan(s0 / k)) / k;
+        total += uPointColor[i] * glow * (1.0 - h2 / (r * r));
+    }
+    return total * 0.25;
+}
+
+void main() {
+    ivec2 p = ivec2(gl_FragCoord.xy) * 2;
+    if (OutsideViewport(vec2(p) + 0.5)) {
+        fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+    float depth = texelFetch(uSceneDepth, clamp(p, ivec2(0), ivec2(uTexSize) - 1), 0).r;
+    vec3 far = Unproject(vec2(p) + 0.5, min(depth, 0.9999));
+    vec3 dir = normalize(far - uEye);
+    float sceneDist = IsSky(depth) > 0.5 ? 1e9 : length(far - uEye);
+    float noise = InterleavedGradientNoise(gl_FragCoord.xy + float(uFrame % 64) * 5.588238);
+
+    vec4 mist = uMist > 0.0 ? MarchMist(dir, sceneDist, noise) : vec4(0.0, 0.0, 0.0, 1.0);
+    vec3 halos = uHaze > 0.0 ? Halos(dir, sceneDist) * uHaze : vec3(0.0);
+    fragColor = vec4(mist.rgb + halos, mist.a);
+}
+)";
+
+// World stage, pass 1: wet surfaces, water reflections, mist and volumetric sun light
 static const char* kWorldFs = R"(
 uniform sampler2D uSceneColor;
 uniform sampler2D uSceneDepth;
@@ -531,6 +653,8 @@ uniform float uShadowDistance;
 uniform int uNumWater;
 uniform vec4 uWaterRect[16];
 uniform float uWaterY[16];
+uniform sampler2D uFogTex;
+uniform float uFogOn;
 uniform float uWetOn;
 uniform float uWetness;
 uniform float uRain;
@@ -649,14 +773,6 @@ vec3 ApplyWater(vec3 color, vec3 dir, float sceneDist, float noise) {
     return uDebugView == 6 ? vec3(amount, hit, 0.0) : result;
 }
 
-float ValueNoise(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(Hash12(i), Hash12(i + vec2(1.0, 0.0)), f.x), mix(Hash12(i + vec2(0.0, 1.0)), Hash12(i + 1.0), f.x),
-               f.y);
-}
-
 // How much water stands on the ground here, fixed in the world: broad pools with finer patches through them
 float StandingWater(vec2 xz) {
     vec2 p = xz / 320.0;
@@ -759,6 +875,28 @@ vec3 ApplyWet(vec3 color, ivec2 p, vec3 dir, float noise) {
     return mix(color, result, fogKeep);
 }
 
+// Depth-aware upsample of the half resolution mist, so it doesn't bleed across silhouettes
+vec4 FogAt(ivec2 p) {
+    float z = ViewDepth(PosFromDepth(uSceneDepth, p));
+    ivec2 halfSize = textureSize(uFogTex, 0);
+    vec2 f = (vec2(p) + 0.5) * 0.5 - 0.5;
+    ivec2 base = ivec2(floor(f));
+    vec2 t = fract(f);
+    vec4 sum = vec4(0.0);
+    float wSum = 0.0;
+    for (int y = 0; y < 2; y++) {
+        for (int x = 0; x < 2; x++) {
+            ivec2 q = clamp(base + ivec2(x, y), ivec2(0), halfSize - 1);
+            float zq = ViewDepth(PosFromDepth(uSceneDepth, q * 2));
+            float bilinear = (x == 0 ? 1.0 - t.x : t.x) * (y == 0 ? 1.0 - t.y : t.y);
+            float w = bilinear * exp(-abs(zq - z) / max(z * 0.03, 1.0)) + 1e-5;
+            sum += texelFetch(uFogTex, q, 0) * w;
+            wSum += w;
+        }
+    }
+    return sum / wSum;
+}
+
 vec3 ApplyGodRays(vec3 color, vec3 dir, float sceneDist, float noise) {
     const int STEPS = 20;
     float maxDist = min(sceneDist, uShadowDistance);
@@ -797,6 +935,10 @@ void main() {
     }
     if (uWaterOn > 0.5) {
         color = ApplyWater(color, dir, sceneDist, noise);
+    }
+    if (uFogOn > 0.5) {
+        vec4 fog = FogAt(p);
+        color = uDebugView == 10 ? fog.rgb + vec3(0.0, 0.0, 1.0 - fog.a) : color * fog.a + fog.rgb;
     }
     if (uGodRaysOn > 0.5 && uHasSun > 0.5 && uShadowsValid > 0.5) {
         color = ApplyGodRays(color, dir, sceneDist, noise);
