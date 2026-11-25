@@ -2104,6 +2104,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
     mRapi->ShaderGetInfo(prg, &numInputs, usedTextures);
 
     struct GfxClipParameters clip_parameters = mRapi->GetClipParameters();
+    size_t triVboStart = mBufVboLen;
 
     for (int i = 0; i < 3; i++) {
         float z = v_arr[i]->z, w = v_arr[i]->w;
@@ -2283,6 +2284,10 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
         // mBufVbo[mBufVboLen++] = color->g / 255.0f;
         // mBufVbo[mBufVboLen++] = color->b / 255.0f;
         // mBufVbo[mBufVboLen++] = color->a / 255.0f;
+    }
+
+    if (mPostFxCapture && !is_rect && usedTextures[0]) {
+        CapturePostFxCutout(v_arr, &mBufVbo[triVboStart], (mBufVboLen - triVboStart) / 3);
     }
 
     if (++mBufVboNumTris == MAX_TRI_BUFFER) {
@@ -3568,18 +3573,24 @@ static bool InvertMatrix(const float in[4][4], float out[4][4]) {
     return true;
 }
 
-static bool IsSolidOpaqueMode(uint32_t geometryMode, uint32_t otherModeL) {
+enum class CasterKind { None, Solid, Cutout };
+
+// Depth-writing, unblended geometry casts shadows. Alpha-tested (cutout) geometry needs its texture to do so.
+static CasterKind ClassifyCaster(uint32_t geometryMode, uint32_t otherModeL) {
     bool depthWrite = (geometryMode & G_ZBUFFER) && (otherModeL & Z_CMP) && (otherModeL & Z_UPD);
     bool decal = (otherModeL & ZMODE_DEC) == ZMODE_DEC;
     bool blended = ((otherModeL & (3 << 20)) == (G_BL_CLR_MEM << 20) && (otherModeL & (3 << 16)) == (G_BL_1MA << 16)) ||
                    ((otherModeL & (3 << 22)) == (G_BL_CLR_MEM << 22) && (otherModeL & (3 << 18)) == (G_BL_1MA << 18));
     bool cutout =
         (otherModeL & CVG_X_ALPHA) == CVG_X_ALPHA || (otherModeL & (3U << G_MDSFT_ALPHACOMPARE)) == G_AC_THRESHOLD;
-    return depthWrite && !decal && !blended && !cutout;
+    if (!depthWrite || decal || blended) {
+        return CasterKind::None;
+    }
+    return cutout ? CasterKind::Cutout : CasterKind::Solid;
 }
 
 void Interpreter::CapturePostFxCaster(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3) {
-    if (mFbActive || !IsSolidOpaqueMode(mRsp->geometry_mode, mRdp->other_mode_l)) {
+    if (mFbActive || ClassifyCaster(mRsp->geometry_mode, mRdp->other_mode_l) != CasterKind::Solid) {
         return;
     }
     for (const LoadedVertex* v : { v1, v2, v3 }) {
@@ -3587,11 +3598,32 @@ void Interpreter::CapturePostFxCaster(const LoadedVertex* v1, const LoadedVertex
     }
 }
 
+// Cutouts are captured as drawn (after view culling), since their texture coordinates are only known here.
+// Each vertex record in the VBO starts with the clip position followed by texture 0's coordinates.
+void Interpreter::CapturePostFxCutout(LoadedVertex* const v_arr[3], const float* triVbo, size_t vertexStride) {
+    if (mFbActive || mRenderingState.mTextures[0] == nullptr ||
+        ClassifyCaster(mRsp->geometry_mode, mRdp->other_mode_l) != CasterKind::Cutout) {
+        return;
+    }
+    uint32_t textureId = mRenderingState.mTextures[0]->second.texture_id;
+    if (mPostFxCutoutBatches.empty() || mPostFxCutoutBatches.back().textureId != textureId) {
+        mPostFxCutoutBatches.push_back({ textureId, mPostFxCutoutVerts.size() / 5, 0 });
+    }
+    for (int i = 0; i < 3; i++) {
+        const float* uv = &triVbo[i * vertexStride + 4];
+        mPostFxCutoutVerts.insert(mPostFxCutoutVerts.end(), v_arr[i]->world, v_arr[i]->world + 3);
+        mPostFxCutoutVerts.insert(mPostFxCutoutVerts.end(), uv, uv + 2);
+    }
+    mPostFxCutoutBatches.back().vertCount += 3;
+}
+
 void Interpreter::RunPostFx(int stage, const PostFxParams* params) {
     Flush();
 
     if (stage == POSTFX_STAGE_WORLD_BEGIN) {
         mPostFxCasters.clear();
+        mPostFxCutoutVerts.clear();
+        mPostFxCutoutBatches.clear();
         mPostFxCapture = params->settings.shadows || params->settings.godRays;
         return;
     }
@@ -3643,6 +3675,9 @@ void Interpreter::RunPostFx(int stage, const PostFxParams* params) {
     frame.fogColor[2] = mRdp->fog_color.b / 255.0f;
     frame.casterTris = mPostFxCasters.data();
     frame.casterVertCount = mPostFxCasters.size() / 3;
+    frame.cutoutVerts = mPostFxCutoutVerts.data();
+    frame.cutoutBatches = mPostFxCutoutBatches.data();
+    frame.cutoutBatchCount = mPostFxCutoutBatches.size();
 
     mRapi->ApplyPostFx(mRendersToFb ? mGameFb : 0, frame);
 }

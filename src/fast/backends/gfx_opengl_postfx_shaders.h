@@ -29,6 +29,30 @@ void main() {
 }
 )";
 
+// Alpha-tested casters (foliage, fences) keep their holes in the shadow map
+static const char* kShadowCutoutVs = R"(
+in vec3 aPos;
+in vec2 aUv;
+uniform mat4 uLightViewProj;
+out vec2 vUv;
+void main() {
+    vUv = aUv;
+    gl_Position = uLightViewProj * vec4(aPos, 1.0);
+}
+)";
+
+static const char* kShadowCutoutFs = R"(
+in vec2 vUv;
+uniform sampler2D uTex;
+out vec4 fragColor;
+void main() {
+    if (texture(uTex, vUv).a < 0.5) {
+        discard;
+    }
+    fragColor = vec4(1.0);
+}
+)";
+
 static const char* kPostFxCommon = R"(
 in vec2 vUv;
 
@@ -44,13 +68,14 @@ uniform float uTime;
 uniform int uFrame;
 uniform int uDebugView;
 
-uniform mat4 uLightViewProj;
+// Two shadow cascades side by side in one atlas: [0] near and detailed, [1] far and coarse
+uniform mat4 uLightViewProj[2];
 uniform vec3 uLightDir;
 uniform vec3 uLightColor;
 uniform vec3 uAmbientColor;
 uniform float uHasSun;
 uniform float uShadowSoftness;
-uniform float uShadowTexel;
+uniform float uShadowTexel[2];
 
 const float PI = 3.14159265;
 
@@ -77,6 +102,11 @@ float FogFactor(vec3 world) {
     return clamp((clip.z / clip.w * uFogMul + uFogOffset) / 255.0, 0.0, 1.0);
 }
 
+// Letterboxed or shrunk views leave the rest of the framebuffer untouched
+bool OutsideViewport(vec2 fragCoord) {
+    return any(lessThan(fragCoord, uViewport.xy)) || any(greaterThanEqual(fragCoord, uViewport.xy + uViewport.zw));
+}
+
 float IsSky(float depth) {
     return step(0.99999, depth);
 }
@@ -100,38 +130,68 @@ vec2 Rotate(vec2 v, float a) {
     return vec2(c * v.x - s * v.y, s * v.x + c * v.y);
 }
 
+vec3 ShadowCoord(int cascade, vec3 world) {
+    vec4 lp = uLightViewProj[cascade] * vec4(world, 1.0);
+    return lp.xyz / lp.w * 0.5 + 0.5;
+}
+
+// Distance from a cascade's border in its own [0, 1] space; negative when outside
+float CascadeEdge(vec3 uvz) {
+    vec2 e = min(uvz.xy, 1.0 - uvz.xy);
+    return uvz.z > 1.0 ? -1.0 : min(e.x, e.y);
+}
+
+// Single hardware-compared tap, clamped inside the cascade's half of the atlas
+float ShadowTap(sampler2DShadow shadowMap, int cascade, vec2 uv, float z) {
+    vec2 texel = vec2(1.0) / vec2(textureSize(shadowMap, 0));
+    vec2 atlasUv = vec2((clamp(uv.x, 0.0, 1.0) + float(cascade)) * 0.5, clamp(uv.y, 0.0, 1.0));
+    float lo = float(cascade) * 0.5 + texel.x;
+    atlasUv.x = clamp(atlasUv.x, lo, lo + 0.5 - 2.0 * texel.x);
+    return texture(shadowMap, vec3(atlasUv, z));
+}
+
 // Hardware-compared PCF over a rotated Poisson disk. Returns 1 when fully lit.
-float SampleShadow(sampler2DShadow shadowMap, vec3 world, vec3 normal, float noise) {
-    float nDotL = dot(normal, uLightDir);
-    vec3 offsetPos = world + normal * uShadowTexel * (1.5 + 2.0 * (1.0 - abs(nDotL)));
-    vec4 lp = uLightViewProj * vec4(offsetPos, 1.0);
-    vec3 uvz = lp.xyz / lp.w * 0.5 + 0.5;
-    if (any(lessThan(uvz.xy, vec2(0.0))) || any(greaterThan(uvz.xy, vec2(1.0))) || uvz.z > 1.0) {
-        return 1.0;
-    }
+float SampleCascade(sampler2DShadow shadowMap, int cascade, vec3 world, vec3 normal, float nDotL, float noise) {
+    vec3 offsetPos = world + normal * uShadowTexel[cascade] * (1.5 + 2.0 * (1.0 - abs(nDotL)));
+    vec3 uvz = ShadowCoord(cascade, offsetPos);
 
     const vec2 disk[12] = vec2[](vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.696, 0.457),
                                  vec2(-0.203, 0.621), vec2(0.962, -0.195), vec2(0.473, -0.480),
                                  vec2(0.519, 0.767), vec2(0.185, -0.893), vec2(0.507, 0.064),
                                  vec2(0.896, 0.412), vec2(-0.322, -0.933), vec2(-0.792, -0.598));
-    vec2 texel = vec2(1.0) / vec2(textureSize(shadowMap, 0));
-    float bias = texel.x * 0.5;
+    // In cascade space a texel is twice as wide as in the atlas
+    vec2 texel = vec2(2.0, 1.0) / vec2(textureSize(shadowMap, 0));
+    float bias = texel.y * 0.5;
     float angle = noise * 2.0 * PI;
     float lit = 0.0;
     for (int i = 0; i < 12; i++) {
         vec2 o = Rotate(disk[i], angle) * uShadowSoftness * texel;
-        lit += texture(shadowMap, vec3(uvz.xy + o, uvz.z - bias));
+        lit += ShadowTap(shadowMap, cascade, uvz.xy + o, uvz.z - bias);
     }
-    lit /= 12.0;
+    return lit / 12.0;
+}
 
-    // Fade out toward the shadow map edges
-    vec2 edge = smoothstep(vec2(0.0), vec2(0.08), uvz.xy) * smoothstep(vec2(0.0), vec2(0.08), 1.0 - uvz.xy);
-    return mix(1.0, lit, edge.x * edge.y);
+// Uses the near cascade where it covers the point, cross-fading into the far one near its border
+float SampleShadow(sampler2DShadow shadowMap, vec3 world, vec3 normal, float noise) {
+    float nDotL = dot(normal, uLightDir);
+    float nearEdge = CascadeEdge(ShadowCoord(0, world));
+    float nearLit = nearEdge > 0.0 ? SampleCascade(shadowMap, 0, world, normal, nDotL, noise) : 1.0;
+    if (nearEdge > 0.1) {
+        return nearLit;
+    }
+
+    float farEdge = CascadeEdge(ShadowCoord(1, world));
+    if (farEdge <= 0.0) {
+        return 1.0;
+    }
+    float farLit = SampleCascade(shadowMap, 1, world, normal, nDotL, noise);
+    farLit = mix(1.0, farLit, smoothstep(0.0, 0.08, farEdge));
+    return nearEdge > 0.0 ? mix(farLit, nearLit, nearEdge / 0.1) : farLit;
 }
 )";
 
-// Opaque stage, pass 1: per-pixel shadow, ambient occlusion and bounce light at full resolution.
-// Out0: rgb = bounce light, a = AO (1 = open). Out1: r = sun visibility (1 = lit), g = n.l
+// Opaque stage, pass 1: shadow, ambient occlusion and bounce light at half resolution.
+// Out0: rgb = bounce light, a = AO (1 = open). Out1: r = sun visibility (1 = lit), g = n.l, b = view depth
 static const char* kLightingFs = R"(
 uniform sampler2D uSceneColor;
 uniform sampler2D uSceneDepth;
@@ -165,11 +225,11 @@ vec3 ReconstructNormal(ivec2 p, vec3 center) {
 }
 
 void main() {
-    ivec2 p = ivec2(gl_FragCoord.xy);
+    ivec2 p = ivec2(gl_FragCoord.xy) * 2;
     float depth = DepthAt(p);
-    if (IsSky(depth) > 0.5) {
+    if (IsSky(depth) > 0.5 || OutsideViewport(vec2(p) + 0.5)) {
         outAo = vec4(0.0, 0.0, 0.0, 1.0);
-        outShadow = vec4(1.0, 1.0, 0.0, 1.0);
+        outShadow = vec4(1.0, 1.0, 60000.0, 1.0);
         return;
     }
 
@@ -227,7 +287,7 @@ void main() {
     }
 
     outAo = vec4(bounce, ao);
-    outShadow = vec4(visibility, nDotL * 0.5 + 0.5, 0.0, 1.0);
+    outShadow = vec4(visibility, nDotL * 0.5 + 0.5, min(ViewDepth(pos), 60000.0), 1.0);
 }
 )";
 
@@ -247,7 +307,7 @@ void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
     vec3 color = texelFetch(uSceneColor, p, 0).rgb;
     float depth = texelFetch(uSceneDepth, p, 0).r;
-    if (IsSky(depth) > 0.5 && uDebugView == 0) {
+    if ((IsSky(depth) > 0.5 && uDebugView == 0) || OutsideViewport(gl_FragCoord.xy)) {
         fragColor = vec4(color, 1.0);
         return;
     }
@@ -255,20 +315,28 @@ void main() {
     vec3 pos = Unproject(vec2(p) + 0.5, depth);
     float viewZ = ViewDepth(pos);
 
-    // 4x4 bilateral blur matches the 4x4 noise period of the lighting pass
+    // Depth-aware 4x4 upsample of the half resolution terms, which also smooths their per-pixel noise
+    ivec2 halfSize = textureSize(uShadowTex, 0);
+    ivec2 base = ivec2(floor((vec2(p) + 0.5) * 0.5 - 0.5));
     vec4 aoSum = vec4(0.0);
     float shadowSum = 0.0;
-    float wSum = 0.0;
-    for (int y = -2; y < 2; y++) {
-        for (int x = -2; x < 2; x++) {
-            ivec2 q = clamp(p + ivec2(x, y), ivec2(0), ivec2(uTexSize) - 1);
-            float qDepth = texelFetch(uSceneDepth, q, 0).r;
-            float qZ = ViewDepth(Unproject(vec2(q) + 0.5, qDepth));
-            float w = exp(-abs(qZ - viewZ) / max(viewZ * 0.02, 1.0));
+    float wSum = 1e-4;
+    for (int y = -1; y < 3; y++) {
+        for (int x = -1; x < 3; x++) {
+            ivec2 q = clamp(base + ivec2(x, y), ivec2(0), halfSize - 1);
+            vec4 sh = texelFetch(uShadowTex, q, 0);
+            float w = exp(-abs(sh.b - viewZ) / max(viewZ * 0.02, 1.0));
             aoSum += texelFetch(uAoTex, q, 0) * w;
-            shadowSum += texelFetch(uShadowTex, q, 0).r * w;
+            shadowSum += sh.r * w;
             wSum += w;
         }
+    }
+    if (wSum < 0.01) {
+        // No neighbor at this depth (thin silhouettes): fall back to the nearest texel
+        ivec2 q = clamp(ivec2(vec2(p) * 0.5), ivec2(0), halfSize - 1);
+        aoSum = texelFetch(uAoTex, q, 0);
+        shadowSum = texelFetch(uShadowTex, q, 0).r;
+        wSum = 1.0;
     }
     vec4 aoBounce = aoSum / wSum;
     float visibility = shadowSum / wSum;
@@ -295,7 +363,7 @@ void main() {
     } else if (uDebugView == 3) {
         result = bounce;
     } else if (uDebugView == 4) {
-        result = texelFetch(uShadowTex, p, 0).ggg;
+        result = texelFetch(uShadowTex, ivec2(vec2(p) * 0.5), 0).ggg;
     } else if (uDebugView == 5) {
         result = fract(pos / 100.0);
     }
@@ -440,23 +508,26 @@ vec3 ApplyGodRays(vec3 color, vec3 dir, float sceneDist, float noise) {
     float lit = 0.0;
     for (int i = 0; i < STEPS; i++) {
         vec3 p = uEye + dir * (stepLen * (float(i) + noise));
-        vec4 lp = uLightViewProj * vec4(p, 1.0);
-        vec3 uvz = lp.xyz / lp.w * 0.5 + 0.5;
-        lit += texture(uShadowMap, vec3(uvz.xy, uvz.z - 0.001));
+        vec3 uvz = ShadowCoord(1, p);
+        lit += CascadeEdge(uvz) > 0.0 ? ShadowTap(uShadowMap, 1, uvz.xy, uvz.z - 0.001) : 1.0;
     }
     lit /= float(STEPS);
 
     // Henyey-Greenstein forward scattering toward the sun
-    float g = 0.65;
+    float g = 0.55;
     float cosTheta = dot(dir, uLightDir);
     float phase = (1.0 - g * g) / (4.0 * PI * pow(1.0 + g * g - 2.0 * g * cosTheta, 1.5));
     float density = 1.0 - exp(-maxDist / (uShadowDistance * 1.5));
-    return color + uLightColor * lit * phase * density * uGodRayStrength * 4.0;
+    return color + uLightColor * lit * phase * density * uGodRayStrength * 0.5;
 }
 
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
     vec3 color = texelFetch(uSceneColor, p, 0).rgb;
+    if (OutsideViewport(gl_FragCoord.xy)) {
+        fragColor = vec4(color, 1.0);
+        return;
+    }
     float opaqueDepth = texelFetch(uOpaqueDepth, p, 0).r;
     vec3 farPos = Unproject(vec2(p) + 0.5, min(opaqueDepth, 0.9999));
     vec3 dir = normalize(farPos - uEye);
@@ -494,7 +565,7 @@ void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
     float coc = CocAt(p);
     vec3 center = texelFetch(uSceneColor, p, 0).rgb;
-    if (coc < 0.5) {
+    if (coc < 0.5 || OutsideViewport(gl_FragCoord.xy)) {
         fragColor = vec4(center, 1.0);
         return;
     }
@@ -506,7 +577,7 @@ void main() {
     for (int i = 1; i < TAPS; i++) {
         float r = sqrt(float(i) / float(TAPS)) * coc;
         float a = float(i) * 2.39996 + rot;
-        ivec2 q = clamp(p + ivec2(vec2(cos(a), sin(a)) * r), ivec2(0), ivec2(uTexSize) - 1);
+        ivec2 q = clamp(p + ivec2(vec2(cos(a), sin(a)) * r), ivec2(uViewport.xy), ivec2(uViewport.xy + uViewport.zw) - 1);
         // Only taps that are themselves blurred this much may spread, so sharp subjects don't bleed
         float w = smoothstep(r * 0.6, r, CocAt(q));
         sum += texelFetch(uSceneColor, q, 0).rgb * w;
@@ -588,6 +659,10 @@ vec3 SoftClip(vec3 c) {
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
     vec3 c = texelFetch(uSceneColor, p, 0).rgb;
+    if (OutsideViewport(gl_FragCoord.xy)) {
+        fragColor = vec4(c, 1.0);
+        return;
+    }
     vec2 uv = (gl_FragCoord.xy - uViewport.xy) / uViewport.zw;
 
     if (uBloomOn > 0.5) {
@@ -613,7 +688,7 @@ void main() {
     }
 
     if (uDebugView == 7) {
-        vec2 inset = (gl_FragCoord.xy - uViewport.xy) / (uViewport.w * 0.45);
+        vec2 inset = (gl_FragCoord.xy - uViewport.xy) / (uViewport.w * 0.45) * vec2(0.5, 1.0);
         if (inset.x < 1.0 && inset.y < 1.0) {
             c = vec3(pow(texture(uShadowRaw, inset).r, 8.0));
         }

@@ -59,7 +59,7 @@ class PostFxOGL {
     std::string LoadOverride(const std::string& name, int64_t* mtime) const;
 
     void CaptureScene(const FramebufferOGL& source, Target& dest);
-    void ComputeLightMatrix(const PostFxFrame& frame);
+    float ComputeLightMatrix(const PostFxFrame& frame, float radius, float m[16]) const;
     void RenderShadowMap(const PostFxFrame& frame);
     void RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& frame);
     void RunWorldStage(const FramebufferOGL& target, const PostFxFrame& frame);
@@ -73,6 +73,7 @@ class PostFxOGL {
     void DrawFullscreen(GLuint fbo, int width, int height);
 
     Program mShadowProgram{ "shadow" };
+    Program mShadowCutoutProgram{ "shadow_cutout" };
     Program mLightingProgram{ "lighting" };
     Program mOpaqueCompositeProgram{ "opaque_composite" };
     Program mWorldProgram{ "world" };
@@ -87,6 +88,8 @@ class PostFxOGL {
     GLuint mVao = 0;
     GLuint mCasterVao = 0;
     GLuint mCasterVbo = 0;
+    GLuint mCutoutVao = 0;
+    GLuint mCutoutVbo = 0;
 
     int mWidth = 0, mHeight = 0;
     Target mOpaqueScene; // color + depth copy at the opaque stage
@@ -98,8 +101,8 @@ class PostFxOGL {
     GLuint mShadowFbo = 0;
     Texture mShadowMap;
     bool mShadowsValid = false;
-    float mLightViewProj[16] = {};
-    float mShadowTexelWorld = 1.0f;
+    float mLightViewProj[2][16] = {};
+    float mShadowTexelWorld[2] = { 1.0f, 1.0f };
 
     uint32_t mFrame = 0;
 

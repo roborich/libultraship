@@ -28,6 +28,13 @@ struct hash_pair_ff {
     }
 };
 
+// A run of alpha-tested shadow caster triangles sharing one texture
+struct PostFxCutoutBatch {
+    uint32_t textureId;
+    size_t firstVert;
+    size_t vertCount;
+};
+
 // Everything a post-fx stage needs from the interpreter, in the GL clip conventions the geometry was drawn with.
 // Matrices are N64 row-vector order (clip = [x y z 1] * m), so they upload to GLSL as-is for `m * v`.
 struct PostFxFrame {
@@ -41,6 +48,9 @@ struct PostFxFrame {
     float fogColor[3];
     const float* casterTris; // World-space shadow caster triangles, xyz per vertex
     size_t casterVertCount;
+    const float* cutoutVerts; // x, y, z, u, v per vertex
+    const PostFxCutoutBatch* cutoutBatches;
+    size_t cutoutBatchCount;
 };
 
 class GfxRenderingAPI {
