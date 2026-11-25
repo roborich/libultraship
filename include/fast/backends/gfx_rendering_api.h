@@ -5,6 +5,7 @@
 #include <unordered_map>
 #include <set>
 #include "imconfig.h"
+#include "fast/postfx.h"
 
 namespace Fast {
 struct ShaderProgram;
@@ -25,6 +26,21 @@ struct hash_pair_ff {
         // If hash1 == hash2, their XOR is zero.
         return (hash1 != hash2) ? hash1 ^ hash2 : hash1;
     }
+};
+
+// Everything a post-fx stage needs from the interpreter, in the GL clip conventions the geometry was drawn with.
+// Matrices are N64 row-vector order (clip = [x y z 1] * m), so they upload to GLSL as-is for `m * v`.
+struct PostFxFrame {
+    int stage;
+    const PostFxParams* params;
+    float viewProj[4][4];    // World -> clip as rasterized (aspect and y-flip applied)
+    float clipToWorld[4][4]; // Inverse of viewProj
+    float eye[3];
+    int viewport[4]; // x, y, width, height in framebuffer pixels
+    float fogMul, fogOffset;
+    float fogColor[3];
+    const float* casterTris; // World-space shadow caster triangles, xyz per vertex
+    size_t casterVertCount;
 };
 
 class GfxRenderingAPI {
@@ -79,6 +95,8 @@ class GfxRenderingAPI {
     virtual void SetSrgbMode() = 0;
     virtual ImTextureID GetTextureById(int id) = 0;
     virtual void SetCurrentPrimDepth(float depth) = 0;
+    virtual void ApplyPostFx(int fbId, const PostFxFrame& frame) {
+    }
 
   protected:
     int8_t mCurrentDepthTest = 0;

@@ -1,0 +1,628 @@
+#pragma once
+
+// Built-in GLSL for the experimental post-fx passes. Each fragment body is appended to kPostFxCommon.
+// Set LUS_POSTFX_SHADER_DIR to a folder holding <name>.glsl files to override (and hot-reload) any of them.
+
+namespace Fast::PostFxShaders {
+
+static const char* kFullscreenVs = R"(
+out vec2 vUv;
+void main() {
+    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+    vUv = p;
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+)";
+
+static const char* kShadowVs = R"(
+in vec3 aPos;
+uniform mat4 uLightViewProj;
+void main() {
+    gl_Position = uLightViewProj * vec4(aPos, 1.0);
+}
+)";
+
+static const char* kShadowFs = R"(
+out vec4 fragColor;
+void main() {
+    fragColor = vec4(1.0);
+}
+)";
+
+static const char* kPostFxCommon = R"(
+in vec2 vUv;
+
+uniform mat4 uViewProj;
+uniform mat4 uClipToWorld;
+uniform vec3 uEye;
+uniform vec4 uViewport;
+uniform vec2 uTexSize;
+uniform float uFogMul;
+uniform float uFogOffset;
+uniform vec3 uFogColor;
+uniform float uTime;
+uniform int uFrame;
+uniform int uDebugView;
+
+uniform mat4 uLightViewProj;
+uniform vec3 uLightDir;
+uniform vec3 uLightColor;
+uniform vec3 uAmbientColor;
+uniform float uHasSun;
+uniform float uShadowSoftness;
+uniform float uShadowTexel;
+
+const float PI = 3.14159265;
+
+vec3 Unproject(vec2 fragCoord, float depth) {
+    vec2 ndc = (fragCoord - uViewport.xy) / uViewport.zw * 2.0 - 1.0;
+    vec4 w = uClipToWorld * vec4(ndc, depth * 2.0 - 1.0, 1.0);
+    return w.xyz / w.w;
+}
+
+// xy = framebuffer pixel, z = depth [0, 1], w = clip w (linear view depth)
+vec4 Project(vec3 world) {
+    vec4 clip = uViewProj * vec4(world, 1.0);
+    vec3 ndc = clip.xyz / clip.w;
+    return vec4((ndc.xy * 0.5 + 0.5) * uViewport.zw + uViewport.xy, ndc.z * 0.5 + 0.5, clip.w);
+}
+
+float ViewDepth(vec3 world) {
+    return (uViewProj * vec4(world, 1.0)).w;
+}
+
+// Matches the N64 fog the geometry was shaded with
+float FogFactor(vec3 world) {
+    vec4 clip = uViewProj * vec4(world, 1.0);
+    return clamp((clip.z / clip.w * uFogMul + uFogOffset) / 255.0, 0.0, 1.0);
+}
+
+float IsSky(float depth) {
+    return step(0.99999, depth);
+}
+
+float Hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+float InterleavedGradientNoise(vec2 fragCoord) {
+    return fract(52.9829189 * fract(dot(fragCoord, vec2(0.06711056, 0.00583715))));
+}
+
+float Luma(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+vec2 Rotate(vec2 v, float a) {
+    float s = sin(a), c = cos(a);
+    return vec2(c * v.x - s * v.y, s * v.x + c * v.y);
+}
+
+// Hardware-compared PCF over a rotated Poisson disk. Returns 1 when fully lit.
+float SampleShadow(sampler2DShadow shadowMap, vec3 world, vec3 normal, float noise) {
+    float nDotL = dot(normal, uLightDir);
+    vec3 offsetPos = world + normal * uShadowTexel * (1.5 + 2.0 * (1.0 - abs(nDotL)));
+    vec4 lp = uLightViewProj * vec4(offsetPos, 1.0);
+    vec3 uvz = lp.xyz / lp.w * 0.5 + 0.5;
+    if (any(lessThan(uvz.xy, vec2(0.0))) || any(greaterThan(uvz.xy, vec2(1.0))) || uvz.z > 1.0) {
+        return 1.0;
+    }
+
+    const vec2 disk[12] = vec2[](vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.696, 0.457),
+                                 vec2(-0.203, 0.621), vec2(0.962, -0.195), vec2(0.473, -0.480),
+                                 vec2(0.519, 0.767), vec2(0.185, -0.893), vec2(0.507, 0.064),
+                                 vec2(0.896, 0.412), vec2(-0.322, -0.933), vec2(-0.792, -0.598));
+    vec2 texel = vec2(1.0) / vec2(textureSize(shadowMap, 0));
+    float bias = texel.x * 0.5;
+    float angle = noise * 2.0 * PI;
+    float lit = 0.0;
+    for (int i = 0; i < 12; i++) {
+        vec2 o = Rotate(disk[i], angle) * uShadowSoftness * texel;
+        lit += texture(shadowMap, vec3(uvz.xy + o, uvz.z - bias));
+    }
+    lit /= 12.0;
+
+    // Fade out toward the shadow map edges
+    vec2 edge = smoothstep(vec2(0.0), vec2(0.08), uvz.xy) * smoothstep(vec2(0.0), vec2(0.08), 1.0 - uvz.xy);
+    return mix(1.0, lit, edge.x * edge.y);
+}
+)";
+
+// Opaque stage, pass 1: per-pixel shadow, ambient occlusion and bounce light at full resolution.
+// Out0: rgb = bounce light, a = AO (1 = open). Out1: r = sun visibility (1 = lit), g = n.l
+static const char* kLightingFs = R"(
+uniform sampler2D uSceneColor;
+uniform sampler2D uSceneDepth;
+uniform sampler2DShadow uShadowMap;
+uniform float uShadowsOn;
+uniform float uAoOn;
+uniform float uBounceOn;
+uniform float uAoRadius;
+
+layout(location = 0) out vec4 outAo;
+layout(location = 1) out vec4 outShadow;
+
+float DepthAt(ivec2 p) {
+    return texelFetch(uSceneDepth, clamp(p, ivec2(0), ivec2(uTexSize) - 1), 0).r;
+}
+
+vec3 PosAt(ivec2 p) {
+    return Unproject(vec2(p) + 0.5, DepthAt(p));
+}
+
+// Picks the flatter neighbor on each axis so silhouettes don't smear normals
+vec3 ReconstructNormal(ivec2 p, vec3 center) {
+    vec3 l = PosAt(p + ivec2(-1, 0));
+    vec3 r = PosAt(p + ivec2(1, 0));
+    vec3 d = PosAt(p + ivec2(0, -1));
+    vec3 u = PosAt(p + ivec2(0, 1));
+    vec3 dx = abs(ViewDepth(l) - ViewDepth(center)) < abs(ViewDepth(r) - ViewDepth(center)) ? center - l : r - center;
+    vec3 dy = abs(ViewDepth(d) - ViewDepth(center)) < abs(ViewDepth(u) - ViewDepth(center)) ? center - d : u - center;
+    vec3 n = normalize(cross(dx, dy));
+    return dot(n, uEye - center) < 0.0 ? -n : n;
+}
+
+void main() {
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    float depth = DepthAt(p);
+    if (IsSky(depth) > 0.5) {
+        outAo = vec4(0.0, 0.0, 0.0, 1.0);
+        outShadow = vec4(1.0, 1.0, 0.0, 1.0);
+        return;
+    }
+
+    vec3 pos = Unproject(vec2(p) + 0.5, depth);
+    vec3 n = ReconstructNormal(p, pos);
+    float noise = InterleavedGradientNoise(gl_FragCoord.xy);
+
+    float visibility = 1.0;
+    float nDotL = dot(n, uLightDir);
+    if (uShadowsOn > 0.5 && uHasSun > 0.5) {
+        visibility = SampleShadow(uShadowMap, pos, n, noise);
+        // Faces turned from the light are in their own shadow
+        visibility *= smoothstep(-0.02, 0.12, nDotL);
+    }
+
+    float ao = 1.0;
+    vec3 bounce = vec3(0.0);
+    if (uAoOn > 0.5 || uBounceOn > 0.5) {
+        // Hemisphere samples around n, rotated per pixel and resolved by the composite blur
+        vec3 t = normalize(abs(n.y) < 0.99 ? cross(n, vec3(0.0, 1.0, 0.0)) : cross(n, vec3(1.0, 0.0, 0.0)));
+        vec3 b = cross(n, t);
+        float viewZ = ViewDepth(pos);
+        const int SAMPLES = 12;
+        float occlusion = 0.0;
+        float weightSum = 0.0;
+        for (int i = 0; i < SAMPLES; i++) {
+            float fi = float(i) + noise;
+            float r = sqrt(fi / float(SAMPLES));
+            float a = fi * 2.39996;
+            float h = sqrt(1.0 - r * r);
+            float scale = mix(0.15, 1.0, (fi / float(SAMPLES)) * (fi / float(SAMPLES)));
+            vec3 dir = (t * cos(a) * r + b * sin(a) * r + n * h) * uAoRadius * scale;
+            vec3 s = pos + dir;
+            vec4 sp = Project(s);
+            if (sp.x < 0.0 || sp.y < 0.0 || sp.x >= uTexSize.x || sp.y >= uTexSize.y) {
+                continue;
+            }
+            ivec2 sPix = ivec2(sp.xy);
+            vec3 hit = PosAt(sPix);
+            float hitZ = ViewDepth(hit);
+            float range = smoothstep(0.0, 1.0, uAoRadius / max(abs(viewZ - hitZ), 1e-3));
+            float occluded = (hitZ < sp.w - 2.0) ? range : 0.0;
+            occlusion += occluded;
+            weightSum += 1.0;
+
+            // Light bouncing off the occluder, weighted by how much it faces us
+            vec3 toHit = hit - pos;
+            float cosTheta = max(dot(normalize(toHit + 1e-4), n), 0.0);
+            bounce += texelFetch(uSceneColor, sPix, 0).rgb * occluded * cosTheta;
+        }
+        if (weightSum > 0.0) {
+            ao = 1.0 - occlusion / weightSum;
+            bounce /= weightSum;
+        }
+    }
+
+    outAo = vec4(bounce, ao);
+    outShadow = vec4(visibility, nDotL * 0.5 + 0.5, 0.0, 1.0);
+}
+)";
+
+// Opaque stage, pass 2: depth-aware blur of the lighting terms, then apply them to the scene
+static const char* kOpaqueCompositeFs = R"(
+uniform sampler2D uSceneColor;
+uniform sampler2D uSceneDepth;
+uniform sampler2D uAoTex;
+uniform sampler2D uShadowTex;
+uniform float uShadowStrength;
+uniform float uAoStrength;
+uniform float uBounceStrength;
+
+out vec4 fragColor;
+
+void main() {
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    vec3 color = texelFetch(uSceneColor, p, 0).rgb;
+    float depth = texelFetch(uSceneDepth, p, 0).r;
+    if (IsSky(depth) > 0.5 && uDebugView == 0) {
+        fragColor = vec4(color, 1.0);
+        return;
+    }
+
+    vec3 pos = Unproject(vec2(p) + 0.5, depth);
+    float viewZ = ViewDepth(pos);
+
+    // 4x4 bilateral blur matches the 4x4 noise period of the lighting pass
+    vec4 aoSum = vec4(0.0);
+    float shadowSum = 0.0;
+    float wSum = 0.0;
+    for (int y = -2; y < 2; y++) {
+        for (int x = -2; x < 2; x++) {
+            ivec2 q = clamp(p + ivec2(x, y), ivec2(0), ivec2(uTexSize) - 1);
+            float qDepth = texelFetch(uSceneDepth, q, 0).r;
+            float qZ = ViewDepth(Unproject(vec2(q) + 0.5, qDepth));
+            float w = exp(-abs(qZ - viewZ) / max(viewZ * 0.02, 1.0));
+            aoSum += texelFetch(uAoTex, q, 0) * w;
+            shadowSum += texelFetch(uShadowTex, q, 0).r * w;
+            wSum += w;
+        }
+    }
+    vec4 aoBounce = aoSum / wSum;
+    float visibility = shadowSum / wSum;
+    float ao = aoBounce.a;
+    vec3 bounce = aoBounce.rgb;
+
+    // Effects fade into the N64 fog the same way the geometry does
+    float fogKeep = 1.0 - FogFactor(pos);
+
+    // In shadow a surface keeps only its ambient share of the light
+    vec3 total = uAmbientColor + uLightColor + vec3(1e-3);
+    vec3 shadowTint = clamp(uAmbientColor / total, 0.0, 1.0);
+    shadowTint = mix(vec3(1.0), shadowTint, uShadowStrength);
+    vec3 lit = mix(shadowTint, vec3(1.0), visibility);
+    lit = mix(vec3(1.0), lit, fogKeep);
+
+    float aoTerm = mix(1.0, ao, uAoStrength * fogKeep);
+    vec3 result = color * lit * aoTerm + bounce * (color + 0.05) * uBounceStrength * fogKeep;
+
+    if (uDebugView == 1) {
+        result = vec3(visibility);
+    } else if (uDebugView == 2) {
+        result = vec3(ao);
+    } else if (uDebugView == 3) {
+        result = bounce;
+    } else if (uDebugView == 4) {
+        result = texelFetch(uShadowTex, p, 0).ggg;
+    } else if (uDebugView == 5) {
+        result = fract(pos / 100.0);
+    }
+    fragColor = vec4(result, 1.0);
+}
+)";
+
+// World stage, pass 1: water reflections and volumetric sun light
+static const char* kWorldFs = R"(
+uniform sampler2D uSceneColor;
+uniform sampler2D uSceneDepth;
+uniform sampler2D uOpaqueDepth;
+uniform sampler2DShadow uShadowMap;
+uniform float uWaterOn;
+uniform float uGodRaysOn;
+uniform float uShadowsValid;
+uniform float uWaterReflectivity;
+uniform float uWaterWaves;
+uniform float uGodRayStrength;
+uniform float uShadowDistance;
+uniform int uNumWater;
+uniform vec4 uWaterRect[16];
+uniform float uWaterY[16];
+
+out vec4 fragColor;
+
+float OpaqueViewDepthAt(vec2 pix) {
+    ivec2 q = clamp(ivec2(pix), ivec2(0), ivec2(uTexSize) - 1);
+    float d = texelFetch(uOpaqueDepth, q, 0).r;
+    return IsSky(d) > 0.5 ? 1e9 : ViewDepth(Unproject(vec2(q) + 0.5, d));
+}
+
+vec3 SkyColor(vec3 dir) {
+    vec3 zenith = uFogColor * vec3(0.75, 0.85, 1.1) + vec3(0.02, 0.04, 0.08);
+    return mix(uFogColor, zenith, clamp(dir.y * 1.5, 0.0, 1.0));
+}
+
+vec3 WaveNormal(vec2 xz) {
+    float t = uTime;
+    vec2 p = xz * 0.02;
+    float dx = 0.0, dz = 0.0;
+    dx += cos(p.x * 1.3 + p.y * 0.4 + t * 1.1) * 0.5;
+    dz += cos(p.y * 1.1 - p.x * 0.5 + t * 0.9) * 0.5;
+    dx += cos(p.x * 3.1 - p.y * 2.3 + t * 1.7) * 0.25;
+    dz += cos(p.y * 2.9 + p.x * 1.9 + t * 1.5) * 0.25;
+    dx += cos(p.x * 7.7 + p.y * 5.3 - t * 2.3) * 0.12;
+    dz += cos(p.y * 8.3 - p.x * 4.1 - t * 2.1) * 0.12;
+    return normalize(vec3(dx * uWaterWaves, 1.0, dz * uWaterWaves));
+}
+
+vec3 TraceReflection(vec3 origin, vec3 dir, out float hit) {
+    hit = 0.0;
+    float stepLen = 8.0;
+    vec3 prev = origin;
+    vec3 pos = origin;
+    for (int i = 0; i < 40; i++) {
+        pos += dir * stepLen;
+        stepLen *= 1.12;
+        vec4 sp = Project(pos);
+        if (sp.w <= 0.0 || sp.x < 0.0 || sp.y < 0.0 || sp.x >= uTexSize.x || sp.y >= uTexSize.y) {
+            break;
+        }
+        float sceneZ = OpaqueViewDepthAt(sp.xy);
+        float diff = sp.w - sceneZ;
+        if (diff > 0.0 && diff < stepLen * 2.0 + 20.0) {
+            // Binary refine between the last miss and this hit
+            vec3 a = prev, b = pos;
+            for (int j = 0; j < 5; j++) {
+                vec3 m = (a + b) * 0.5;
+                vec4 mp = Project(m);
+                if (mp.w > OpaqueViewDepthAt(mp.xy)) {
+                    b = m;
+                } else {
+                    a = m;
+                }
+            }
+            vec4 hp = Project(b);
+            vec2 uv = hp.xy / uTexSize;
+            vec2 edge = smoothstep(vec2(0.0), vec2(0.1), uv) * smoothstep(vec2(0.0), vec2(0.1), 1.0 - uv);
+            hit = edge.x * edge.y;
+            return texelFetch(uSceneColor, ivec2(hp.xy), 0).rgb;
+        }
+        prev = pos;
+    }
+    return vec3(0.0);
+}
+
+vec3 ApplyWater(vec3 color, vec3 dir, float sceneDist, float noise) {
+    float best = sceneDist + 4.0;
+    int found = -1;
+    for (int i = 0; i < 16; i++) {
+        if (i >= uNumWater) {
+            break;
+        }
+        float y = uWaterY[i];
+        if (uEye.y <= y || dir.y > -1e-4) {
+            continue;
+        }
+        float t = (y - uEye.y) / dir.y;
+        vec3 h = uEye + dir * t;
+        vec4 r = uWaterRect[i];
+        if (t > 0.0 && t < best && h.x >= r.x && h.x <= r.z && h.z >= r.y && h.z <= r.w) {
+            best = t;
+            found = i;
+        }
+    }
+    if (found < 0) {
+        return uDebugView == 6 ? vec3(0.0) : color;
+    }
+
+    vec3 hitPos = uEye + dir * best;
+    vec3 n = WaveNormal(hitPos.xz);
+    vec3 r = reflect(dir, n);
+    r.y = abs(r.y);
+
+    float hit;
+    vec3 refl = TraceReflection(hitPos + r * 2.0, r, hit);
+    refl = mix(SkyColor(r), refl, hit);
+
+    float cosTheta = clamp(dot(-dir, n), 0.0, 1.0);
+    float fresnel = 0.02 + 0.98 * pow(1.0 - cosTheta, 5.0);
+    float amount = clamp(uWaterReflectivity * mix(0.2, 1.0, fresnel), 0.0, 1.0);
+
+    vec3 result = mix(color, refl, amount);
+
+    if (uHasSun > 0.5 && uShadowsValid > 0.5) {
+        vec3 h = normalize(uLightDir - dir);
+        float spec = pow(max(dot(n, h), 0.0), 1500.0) * 3.0 * fresnel + pow(max(dot(n, h), 0.0), 80.0) * 0.08;
+        float vis = SampleShadow(uShadowMap, hitPos, vec3(0.0, 1.0, 0.0), noise);
+        result += uLightColor * spec * vis * step(0.0, uLightDir.y);
+    }
+
+    float fogKeep = 1.0 - FogFactor(hitPos);
+    result = mix(color, result, fogKeep);
+    return uDebugView == 6 ? vec3(amount, hit, 0.0) : result;
+}
+
+vec3 ApplyGodRays(vec3 color, vec3 dir, float sceneDist, float noise) {
+    const int STEPS = 20;
+    float maxDist = min(sceneDist, uShadowDistance);
+    float stepLen = maxDist / float(STEPS);
+    float lit = 0.0;
+    for (int i = 0; i < STEPS; i++) {
+        vec3 p = uEye + dir * (stepLen * (float(i) + noise));
+        vec4 lp = uLightViewProj * vec4(p, 1.0);
+        vec3 uvz = lp.xyz / lp.w * 0.5 + 0.5;
+        lit += texture(uShadowMap, vec3(uvz.xy, uvz.z - 0.001));
+    }
+    lit /= float(STEPS);
+
+    // Henyey-Greenstein forward scattering toward the sun
+    float g = 0.65;
+    float cosTheta = dot(dir, uLightDir);
+    float phase = (1.0 - g * g) / (4.0 * PI * pow(1.0 + g * g - 2.0 * g * cosTheta, 1.5));
+    float density = 1.0 - exp(-maxDist / (uShadowDistance * 1.5));
+    return color + uLightColor * lit * phase * density * uGodRayStrength * 4.0;
+}
+
+void main() {
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    vec3 color = texelFetch(uSceneColor, p, 0).rgb;
+    float opaqueDepth = texelFetch(uOpaqueDepth, p, 0).r;
+    vec3 farPos = Unproject(vec2(p) + 0.5, min(opaqueDepth, 0.9999));
+    vec3 dir = normalize(farPos - uEye);
+    float sceneDist = IsSky(opaqueDepth) > 0.5 ? 1e9 : length(farPos - uEye);
+    float noise = InterleavedGradientNoise(gl_FragCoord.xy + float(uFrame % 64) * 5.588238);
+
+    if (uWaterOn > 0.5) {
+        color = ApplyWater(color, dir, sceneDist, noise);
+    }
+    if (uGodRaysOn > 0.5 && uHasSun > 0.5 && uShadowsValid > 0.5) {
+        color = ApplyGodRays(color, dir, sceneDist, noise);
+    }
+    fragColor = vec4(color, 1.0);
+}
+)";
+
+// World stage, pass 2: depth of field (background and foreground blur around the focus distance)
+static const char* kDofFs = R"(
+uniform sampler2D uSceneColor;
+uniform sampler2D uSceneDepth;
+uniform float uFocusDistance;
+uniform float uFocusRange;
+uniform float uMaxRadius;
+
+out vec4 fragColor;
+
+float CocAt(ivec2 q) {
+    float d = texelFetch(uSceneDepth, q, 0).r;
+    float z = IsSky(d) > 0.5 ? 1e6 : ViewDepth(Unproject(vec2(q) + 0.5, d));
+    float diff = abs(z - uFocusDistance);
+    return smoothstep(uFocusRange * 0.5, uFocusRange * 4.0, diff) * uMaxRadius;
+}
+
+void main() {
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    float coc = CocAt(p);
+    vec3 center = texelFetch(uSceneColor, p, 0).rgb;
+    if (coc < 0.5) {
+        fragColor = vec4(center, 1.0);
+        return;
+    }
+
+    const int TAPS = 32;
+    vec3 sum = center;
+    float wSum = 1.0;
+    float rot = InterleavedGradientNoise(gl_FragCoord.xy) * 2.0 * PI;
+    for (int i = 1; i < TAPS; i++) {
+        float r = sqrt(float(i) / float(TAPS)) * coc;
+        float a = float(i) * 2.39996 + rot;
+        ivec2 q = clamp(p + ivec2(vec2(cos(a), sin(a)) * r), ivec2(0), ivec2(uTexSize) - 1);
+        // Only taps that are themselves blurred this much may spread, so sharp subjects don't bleed
+        float w = smoothstep(r * 0.6, r, CocAt(q));
+        sum += texelFetch(uSceneColor, q, 0).rgb * w;
+        wSum += w;
+    }
+    fragColor = vec4(sum / wSum, 1.0);
+}
+)";
+
+static const char* kBloomPrefilterFs = R"(
+uniform sampler2D uSource;
+uniform float uThreshold;
+out vec4 fragColor;
+void main() {
+    vec3 c = texture(uSource, vUv).rgb;
+    float l = Luma(c);
+    float knee = 0.15;
+    float soft = clamp(l - uThreshold + knee, 0.0, 2.0 * knee);
+    soft = soft * soft / (4.0 * knee + 1e-4);
+    float contrib = max(soft, l - uThreshold) / max(l, 1e-4);
+    fragColor = vec4(c * contrib, 1.0);
+}
+)";
+
+static const char* kBloomDownFs = R"(
+uniform sampler2D uSource;
+out vec4 fragColor;
+void main() {
+    vec2 t = 1.0 / vec2(textureSize(uSource, 0));
+    vec3 c = texture(uSource, vUv).rgb * 4.0;
+    c += texture(uSource, vUv + vec2(-t.x, -t.y)).rgb;
+    c += texture(uSource, vUv + vec2(t.x, -t.y)).rgb;
+    c += texture(uSource, vUv + vec2(-t.x, t.y)).rgb;
+    c += texture(uSource, vUv + vec2(t.x, t.y)).rgb;
+    fragColor = vec4(c / 8.0, 1.0);
+}
+)";
+
+static const char* kBloomUpFs = R"(
+uniform sampler2D uSource;
+out vec4 fragColor;
+void main() {
+    vec2 t = 1.0 / vec2(textureSize(uSource, 0));
+    vec3 c = texture(uSource, vUv).rgb * 4.0;
+    c += texture(uSource, vUv + vec2(-t.x, 0.0)).rgb * 2.0;
+    c += texture(uSource, vUv + vec2(t.x, 0.0)).rgb * 2.0;
+    c += texture(uSource, vUv + vec2(0.0, -t.y)).rgb * 2.0;
+    c += texture(uSource, vUv + vec2(0.0, t.y)).rgb * 2.0;
+    c += texture(uSource, vUv + vec2(-t.x, -t.y)).rgb;
+    c += texture(uSource, vUv + vec2(t.x, -t.y)).rgb;
+    c += texture(uSource, vUv + vec2(-t.x, t.y)).rgb;
+    c += texture(uSource, vUv + vec2(t.x, t.y)).rgb;
+    fragColor = vec4(c / 16.0, 1.0);
+}
+)";
+
+// World stage, final pass: bloom, grading, vignette, written back into the game framebuffer
+static const char* kFinalFs = R"(
+uniform sampler2D uSceneColor;
+uniform sampler2D uBloom;
+uniform float uBloomOn;
+uniform float uBloomStrength;
+uniform float uGradingOn;
+uniform float uExposure;
+uniform float uContrast;
+uniform float uSaturation;
+uniform float uWarmth;
+uniform float uVignetteOn;
+uniform float uVignetteStrength;
+uniform sampler2D uShadowRaw;
+
+out vec4 fragColor;
+
+vec3 SoftClip(vec3 c) {
+    vec3 over = max(c - 0.8, 0.0);
+    return min(c, 0.8) + 0.2 * (1.0 - exp(-over / 0.2));
+}
+
+void main() {
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    vec3 c = texelFetch(uSceneColor, p, 0).rgb;
+    vec2 uv = (gl_FragCoord.xy - uViewport.xy) / uViewport.zw;
+
+    if (uBloomOn > 0.5) {
+        c += texture(uBloom, gl_FragCoord.xy / uTexSize).rgb * uBloomStrength;
+    }
+
+    if (uGradingOn > 0.5) {
+        c *= uExposure;
+        c *= vec3(1.0 + uWarmth * 0.08, 1.0, 1.0 - uWarmth * 0.08);
+        float l = Luma(c);
+        c = mix(vec3(l), c, uSaturation);
+        // Contrast around mid grey in a perceptual space
+        vec3 g = pow(max(c, 0.0), vec3(1.0 / 2.2));
+        g = (g - 0.5) * uContrast + 0.5;
+        c = pow(max(g, 0.0), vec3(2.2));
+    }
+
+    c = SoftClip(c);
+
+    if (uVignetteOn > 0.5) {
+        vec2 d = (uv - 0.5) * vec2(uViewport.z / uViewport.w, 1.0);
+        c *= 1.0 - uVignetteStrength * smoothstep(0.35, 1.1, length(d) * 1.2);
+    }
+
+    if (uDebugView == 7) {
+        vec2 inset = (gl_FragCoord.xy - uViewport.xy) / (uViewport.w * 0.45);
+        if (inset.x < 1.0 && inset.y < 1.0) {
+            c = vec3(pow(texture(uShadowRaw, inset).r, 8.0));
+        }
+    }
+
+    // Break up 8-bit banding from the grading
+    c += (Hash12(gl_FragCoord.xy + float(uFrame % 64)) - 0.5) / 255.0;
+    fragColor = vec4(c, 1.0);
+}
+)";
+
+} // namespace Fast::PostFxShaders

@@ -24,7 +24,11 @@
 #define GL_GLEXT_PROTOTYPES 1
 #include <SDL2/SDL_opengl.h>
 #endif
+#include <memory>
+
 namespace Fast {
+class PostFxOGL;
+
 struct ShaderProgram {
     GLuint openglProgramId;
     uint8_t numInputs;
@@ -104,6 +108,7 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
     FilteringMode GetTextureFilter() override;
     void SetSrgbMode() override;
     ImTextureID GetTextureById(int id) override;
+    void ApplyPostFx(int fbId, const PostFxFrame& frame) override;
 
   private:
     void SetUniforms(ShaderProgram* prg) const;
@@ -138,6 +143,8 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
     GLuint mPixelDepthRb = 0;
     GLuint mPixelDepthFb = 0;
     size_t mPixelDepthRbSize = 0;
+
+    std::shared_ptr<PostFxOGL> mPostFx;
 };
 
 } // namespace Fast

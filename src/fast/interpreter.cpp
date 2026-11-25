@@ -1482,9 +1482,7 @@ void Interpreter::CalculateNormalDir(const F3DLight_t* light, float coeffs[3]) {
     Interpreter::NormalizeVector(coeffs);
 }
 
-void Interpreter::GfxSpMatrix(uint8_t parameters, const int32_t* addr) {
-    float matrix[4][4];
-
+void Interpreter::LoadMatrix(const int32_t* addr, float matrix[4][4]) const {
     if (auto it = mCurMtxReplacements->find((Mtx*)addr); it != mCurMtxReplacements->end()) {
         for (int i = 0; i < 4; i++) {
             for (int j = 0; j < 4; j++) {
@@ -1506,9 +1504,14 @@ void Interpreter::GfxSpMatrix(uint8_t parameters, const int32_t* addr) {
         }
 #else
         // For a modified GBI where fixed point values are replaced with floats
-        memcpy(matrix, addr, sizeof(matrix));
+        memcpy(matrix, addr, sizeof(float) * 16);
 #endif
     }
+}
+
+void Interpreter::GfxSpMatrix(uint8_t parameters, const int32_t* addr) {
+    float matrix[4][4];
+    LoadMatrix(addr, matrix);
 
     const int8_t mtx_projection = get_attr(MTX_PROJECTION);
     const int8_t mtx_load = get_attr(MTX_LOAD);
@@ -1602,6 +1605,13 @@ void Interpreter::GfxSpVertex(size_t n_vertices, size_t dest_index, const F3DVtx
             world_pos[0] = v->ob[0] * mtx[0][0] + v->ob[1] * mtx[1][0] + v->ob[2] * mtx[2][0] + mtx[3][0];
             world_pos[1] = v->ob[0] * mtx[0][1] + v->ob[1] * mtx[1][1] + v->ob[2] * mtx[2][1] + mtx[3][1];
             world_pos[2] = v->ob[0] * mtx[0][2] + v->ob[1] * mtx[1][2] + v->ob[2] * mtx[2][2] + mtx[3][2];
+        }
+
+        if (mPostFxCapture) {
+            float(*mtx)[4] = mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1];
+            for (int j = 0; j < 3; j++) {
+                d->world[j] = v->ob[0] * mtx[0][j] + v->ob[1] * mtx[1][j] + v->ob[2] * mtx[2][j] + mtx[3][j];
+            }
         }
 
         x = AdjXForAspectRatio(x);
@@ -1783,6 +1793,11 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
     struct LoadedVertex* v_arr[3] = { v1, v2, v3 };
 
     // if (rand()%2) return;
+
+    // Shadow casters are captured before view culling, since geometry outside the view still casts into it
+    if (mPostFxCapture && !is_rect) {
+        CapturePostFxCaster(v1, v2, v3);
+    }
 
     if (v1->clip_rej & v2->clip_rej & v3->clip_rej) {
         // The whole triangle lies outside the visible area
@@ -3504,6 +3519,142 @@ bool gfx_movemem_handler_otr(F3DGfx** cmd0) {
     return false;
 }
 
+static bool InvertMatrix(const float in[4][4], float out[4][4]) {
+    double m[16], inv[16];
+    for (int i = 0; i < 16; i++) {
+        m[i] = in[i / 4][i % 4];
+    }
+
+    inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] + m[9] * m[7] * m[14] +
+             m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
+    inv[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] - m[8] * m[7] * m[14] -
+             m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
+    inv[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] + m[8] * m[7] * m[13] +
+             m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
+    inv[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14] - m[8] * m[6] * m[13] -
+              m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
+    inv[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15] - m[9] * m[3] * m[14] -
+             m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
+    inv[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15] + m[8] * m[3] * m[14] +
+             m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
+    inv[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15] - m[8] * m[3] * m[13] -
+             m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
+    inv[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14] + m[8] * m[2] * m[13] +
+              m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
+    inv[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15] + m[5] * m[3] * m[14] +
+             m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
+    inv[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15] - m[4] * m[3] * m[14] -
+             m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
+    inv[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15] + m[4] * m[3] * m[13] +
+              m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
+    inv[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14] - m[4] * m[2] * m[13] -
+              m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
+    inv[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11] - m[5] * m[3] * m[10] -
+             m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
+    inv[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11] + m[4] * m[3] * m[10] +
+             m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
+    inv[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] - m[4] * m[3] * m[9] -
+              m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
+    inv[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] + m[4] * m[2] * m[9] + m[8] * m[1] * m[6] -
+              m[8] * m[2] * m[5];
+
+    double det = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
+    if (det == 0.0) {
+        return false;
+    }
+    for (int i = 0; i < 16; i++) {
+        out[i / 4][i % 4] = (float)(inv[i] / det);
+    }
+    return true;
+}
+
+static bool IsSolidOpaqueMode(uint32_t geometryMode, uint32_t otherModeL) {
+    bool depthWrite = (geometryMode & G_ZBUFFER) && (otherModeL & Z_CMP) && (otherModeL & Z_UPD);
+    bool decal = (otherModeL & ZMODE_DEC) == ZMODE_DEC;
+    bool blended = ((otherModeL & (3 << 20)) == (G_BL_CLR_MEM << 20) && (otherModeL & (3 << 16)) == (G_BL_1MA << 16)) ||
+                   ((otherModeL & (3 << 22)) == (G_BL_CLR_MEM << 22) && (otherModeL & (3 << 18)) == (G_BL_1MA << 18));
+    bool cutout =
+        (otherModeL & CVG_X_ALPHA) == CVG_X_ALPHA || (otherModeL & (3U << G_MDSFT_ALPHACOMPARE)) == G_AC_THRESHOLD;
+    return depthWrite && !decal && !blended && !cutout;
+}
+
+void Interpreter::CapturePostFxCaster(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3) {
+    if (mFbActive || !IsSolidOpaqueMode(mRsp->geometry_mode, mRdp->other_mode_l)) {
+        return;
+    }
+    for (const LoadedVertex* v : { v1, v2, v3 }) {
+        mPostFxCasters.insert(mPostFxCasters.end(), v->world, v->world + 3);
+    }
+}
+
+void Interpreter::RunPostFx(int stage, const PostFxParams* params) {
+    Flush();
+
+    if (stage == POSTFX_STAGE_WORLD_BEGIN) {
+        mPostFxCasters.clear();
+        mPostFxCapture = params->settings.shadows || params->settings.godRays;
+        return;
+    }
+    if (stage == POSTFX_STAGE_OPAQUE_END) {
+        mPostFxCapture = false;
+    }
+    if (mFbActive || params->projectionMtx == nullptr || params->viewingMtx == nullptr) {
+        return;
+    }
+
+    PostFxFrame frame{};
+    frame.stage = stage;
+    frame.params = params;
+
+    float projection[4][4], viewing[4][4], viewProj[4][4];
+    LoadMatrix((const int32_t*)params->projectionMtx, projection);
+    LoadMatrix((const int32_t*)params->viewingMtx, viewing);
+    MatrixMul(viewProj, viewing, projection);
+
+    // Fold in the same clip-space adjustments GfxSpTri1 makes, so depth unprojects to the drawn geometry
+    GfxClipParameters clipParameters = mRapi->GetClipParameters();
+    float xScale = AdjXForAspectRatio(1.0f);
+    float yScale = clipParameters.invertY ? -1.0f : 1.0f;
+    for (int i = 0; i < 4; i++) {
+        viewProj[i][0] *= xScale;
+        viewProj[i][1] *= yScale;
+        if (clipParameters.z_is_from_0_to_1) {
+            viewProj[i][2] = (viewProj[i][2] + viewProj[i][3]) * 0.5f;
+        }
+    }
+    memcpy(frame.viewProj, viewProj, sizeof(viewProj));
+    if (!InvertMatrix(viewProj, frame.clipToWorld)) {
+        return;
+    }
+
+    // The eye is the world point that projects to w = 0 at the screen center
+    for (int i = 0; i < 3; i++) {
+        frame.eye[i] = frame.clipToWorld[2][i] / frame.clipToWorld[2][3];
+    }
+
+    frame.viewport[0] = mRenderingState.viewport.x;
+    frame.viewport[1] = mRenderingState.viewport.y;
+    frame.viewport[2] = mRenderingState.viewport.width;
+    frame.viewport[3] = mRenderingState.viewport.height;
+    frame.fogMul = mRsp->fog_mul;
+    frame.fogOffset = mRsp->fog_offset;
+    frame.fogColor[0] = mRdp->fog_color.r / 255.0f;
+    frame.fogColor[1] = mRdp->fog_color.g / 255.0f;
+    frame.fogColor[2] = mRdp->fog_color.b / 255.0f;
+    frame.casterTris = mPostFxCasters.data();
+    frame.casterVertCount = mPostFxCasters.size() / 3;
+
+    mRapi->ApplyPostFx(mRendersToFb ? mGameFb : 0, frame);
+}
+
+bool gfx_postfx_handler_custom(F3DGfx** cmd0) {
+    Interpreter* gfx = mInstance.lock().get();
+    F3DGfx* cmd = *cmd0;
+
+    gfx->RunPostFx(C0(0, 8), (const PostFxParams*)cmd->words.w1);
+    return false;
+}
+
 bool gfx_push_shader(F3DGfx** cmd0) {
     Interpreter* gfx = mInstance.lock().get();
     F3DGfx* cmd = *cmd0;
@@ -4724,6 +4875,7 @@ static constexpr UcodeHandler otrHandlers = {
     { OTR_G_MOVEMEM_HASH, { "OTR_G_MOVEMEM_HASH", gfx_movemem_handler_otr } },      // OTR_G_MOVEMEM_HASH
     { OTR_G_PUSH_SHADER, { "G_PUSH_SHADER", gfx_push_shader } },
     { OTR_G_POP_SHADER, { "G_POP_SHADER", gfx_pop_shader } },
+    { OTR_G_POSTFX, { "G_POSTFX", gfx_postfx_handler_custom } },
     { RDP_G_LOADBLOCK_WIDE, { "G_LOADBLOCK_WIDE", gfx_load_block_wide_handler_rdp } }, // RDP_G_LOADBLOCK_WIDE (-15)
     { RDP_G_VTX_WIDE, { "G_VTX_WIDE", gfx_vtx_handler_f3dex2 } },                      // RDP_G_VTX_WIDE (-16)
     { RDP_G_TRI1_WIDE, { "G_TRI1_WIDE", gfx_tri1_handler_f3dex2 } },                   // RDP_G_TRI1_WIDE (-17)
@@ -5132,6 +5284,7 @@ void Interpreter::RunGuiOnly() {
 
 void Interpreter::Run(Gfx* commands, const std::unordered_map<Mtx*, MtxF>& mtx_replacements) {
     SpReset();
+    mPostFxCapture = false;
 
     mGetPixelDepthPending.clear();
     mGetPixelDepthCached.clear();

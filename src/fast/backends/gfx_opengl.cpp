@@ -19,6 +19,7 @@
 #endif
 
 #include "fast/backends/gfx_opengl.h"
+#include "fast/backends/gfx_opengl_postfx.h"
 #include "ship/window/gui/Gui.h"
 #include <prism/processor.h>
 #include <fstream>
@@ -1104,6 +1105,16 @@ void GfxRenderingAPIOGL::SetSrgbMode() {
 
 ImTextureID GfxRenderingAPIOGL::GetTextureById(int id) {
     return reinterpret_cast<ImTextureID>(id);
+}
+
+void GfxRenderingAPIOGL::ApplyPostFx(int fbId, const PostFxFrame& frame) {
+    if (fbId >= (int)mFrameBuffers.size()) {
+        return;
+    }
+    if (mPostFx == nullptr) {
+        mPostFx = std::make_shared<PostFxOGL>();
+    }
+    mPostFx->Apply(mFrameBuffers[fbId], frame);
 }
 } // namespace Fast
 #endif

@@ -1,0 +1,80 @@
+#pragma once
+
+#include <stdint.h>
+
+// Experimental screen-space / shadow-map post-processing, driven by G_POSTFX markers in the display list.
+// The game emits one marker per stage and owns the params; the renderer only reads them.
+
+#define POSTFX_STAGE_WORLD_BEGIN 0 // Start capturing shadow casters
+#define POSTFX_STAGE_OPAQUE_END 1  // After opaque world geometry: shadows, AO, bounce light
+#define POSTFX_STAGE_WORLD_END 2   // After translucent world geometry, before the HUD: water, fog, DoF, bloom, grading
+
+#define POSTFX_MAX_WATER_PLANES 16
+
+typedef enum PostFxDebugView {
+    POSTFX_DEBUG_NONE,
+    POSTFX_DEBUG_SHADOW,
+    POSTFX_DEBUG_AO,
+    POSTFX_DEBUG_GI,
+    POSTFX_DEBUG_NORMALS,
+    POSTFX_DEBUG_WORLD_POS,
+    POSTFX_DEBUG_WATER,
+    POSTFX_DEBUG_SHADOW_MAP,
+} PostFxDebugView;
+
+typedef struct PostFxWaterPlane {
+    float minX, minZ, maxX, maxZ;
+    float y;
+} PostFxWaterPlane;
+
+typedef struct PostFxSettings {
+    uint8_t shadows;
+    uint8_t ssao;
+    uint8_t bounceLight;
+    uint8_t water;
+    uint8_t godRays;
+    uint8_t depthOfField;
+    uint8_t bloom;
+    uint8_t grading;
+    uint8_t vignette;
+    uint8_t debugView; // PostFxDebugView
+
+    int32_t shadowMapSize;
+    float shadowStrength;
+    float shadowDistance; // World units covered by the shadow map, centered ahead of the camera
+    float shadowSoftness; // PCF radius in shadow map texels
+    float aoStrength;
+    float aoRadius; // World units
+    float bounceStrength;
+    float waterReflectivity;
+    float waterWaves;
+    float godRayStrength;
+    float dofStrength;
+    float dofFocusRange; // World units around the focus distance kept sharp
+    float bloomStrength;
+    float bloomThreshold;
+    float exposure;
+    float contrast;
+    float saturation;
+    float warmth;
+    float vignetteStrength;
+} PostFxSettings;
+
+typedef struct PostFxParams {
+    // Mtx* used for the main camera's projection and viewing matrices this frame. Resolved through the frame
+    // interpolation replacements so the post passes match the geometry exactly.
+    const void* projectionMtx;
+    const void* viewingMtx;
+
+    float lightDir[3]; // Unit vector pointing toward the sun/moon, world space
+    float lightColor[3];
+    float ambientColor[3];
+    uint8_t hasSun;      // Outdoors with a sky light; gates shadows and god rays
+    float focusDistance; // World units from the eye to the focus point (DoF)
+    float time;          // Seconds, for animated effects
+
+    int32_t numWaterPlanes;
+    PostFxWaterPlane waterPlanes[POSTFX_MAX_WATER_PLANES];
+
+    PostFxSettings settings;
+} PostFxParams;

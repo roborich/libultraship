@@ -216,6 +216,7 @@ struct RGBA {
 
 struct LoadedVertex {
     float x, y, z, w;
+    float world[3]; // Only filled while capturing post-fx shadow casters
     float u, v;
     struct RGBA color;
     uint8_t clip_rej;
@@ -414,6 +415,10 @@ class Interpreter {
     void SetMsaaLevel(uint32_t level);
     void GetCurDimensions(uint32_t* width, uint32_t* height);
 
+    void LoadMatrix(const int32_t* addr, float matrix[4][4]) const;
+    void RunPostFx(int stage, const PostFxParams* params);
+    void CapturePostFxCaster(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3);
+
     // private: TODO make these private
     void Flush();
     ShaderProgram* LookupOrCreateShaderProgram(uint64_t id0, uint64_t id1);
@@ -560,6 +565,9 @@ class Interpreter {
     // 0 = previous tick, 1 = current tick. Set by the port before each
     // DrawAndRunGraphicsCommands call, like mInterpolationIndex.
     float mInterpolationT = 1.0f;
+
+    bool mPostFxCapture = false;
+    std::vector<float> mPostFxCasters;
 };
 
 void gfx_set_target_ucode(UcodeHandlers ucode);
