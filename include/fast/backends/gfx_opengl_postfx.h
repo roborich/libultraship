@@ -56,18 +56,21 @@ class PostFxOGL {
     void EnsureResources(int width, int height, int shadowMapSize);
     void EnsureTarget(Target& t, int width, int height, GLenum colorFormat, int colorCount, bool withDepth);
     void EnsurePointShadowMap();
+    void EnsureSkyMap();
     void EnsurePrograms();
     void CompileProgram(Program& p);
     std::string LoadOverride(const std::string& name, int64_t* mtime) const;
 
     void CaptureScene(const FramebufferOGL& source, Target& dest);
-    float ComputeLightMatrix(const PostFxFrame& frame, float radius, float m[16]) const;
+    static float ComputeLightMatrix(const PostFxFrame& frame, const float dir[3], float radius, float depthRange,
+                                    int mapSize, float m[16]);
     void BeginDepthPass();
     void EndDepthPass();
     void UploadCasters(const PostFxFrame& frame);
     void DrawCasters(const PostFxFrame& frame, const float viewProj[16], bool pointLight);
     void RenderShadowMap(const PostFxFrame& frame);
     void RenderPointShadowMaps(const PostFxFrame& frame);
+    void RenderSkyMaps(const PostFxFrame& frame, bool rain, bool lightning);
     void SetPointLightUniforms(Program& p, const PostFxFrame& frame);
     void RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& frame);
     void RunWorldStage(const FramebufferOGL& target, const PostFxFrame& frame);
@@ -120,6 +123,15 @@ class PostFxOGL {
     bool mPointShadowFboComplete = false;
     float mPointFaceViewProj[POSTFX_MAX_POINT_SHADOWS * 6][16] = {};
     int mPointShadowSlot[POSTFX_MAX_POINT_LIGHTS] = {}; // Atlas row per light, -1 without a shadow
+
+    // Two orthographic depth views side by side: [0] straight down, for where rain reaches, and [1] from the
+    // current lightning strike
+    GLuint mSkyFbo = 0;
+    Texture mSkyMap;
+    bool mSkyFboComplete = false;
+    float mSkyViewProj[2][16] = {};
+    bool mRainMapValid = false;
+    bool mLightningMapValid = false;
 
     uint32_t mFrame = 0;
 

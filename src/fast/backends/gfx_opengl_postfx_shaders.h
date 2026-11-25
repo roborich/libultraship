@@ -90,6 +90,13 @@ uniform float uHasSun;
 uniform float uShadowSoftness;
 uniform float uShadowTexel[2];
 
+// Two orthographic depth views side by side: [0] straight down, for where rain reaches, [1] from the lightning
+uniform sampler2DShadow uSkyMap;
+uniform mat4 uSkyViewProj[2];
+uniform float uRainMapValid;
+uniform vec3 uLightningDir;
+uniform float uLightningFlash; // 0 when no strike is lighting the scene
+
 const float PI = 3.14159265;
 
 vec3 Unproject(vec2 fragCoord, float depth) {
@@ -184,6 +191,42 @@ float SampleCascade(sampler2DShadow shadowMap, int cascade, vec3 world, vec3 nor
     return lit / 12.0;
 }
 
+// How open a point is toward one of the sky map's views: 1 when nothing above it blocks that view
+float SkyVisibility(int view, vec3 world, float radiusTexels, float noise) {
+    vec4 lp = uSkyViewProj[view] * vec4(world, 1.0);
+    vec3 uvz = lp.xyz / lp.w * 0.5 + 0.5;
+    if (CascadeEdge(uvz) <= 0.0) {
+        return 1.0;
+    }
+    const vec2 disk[8] = vec2[](vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.203, 0.621), vec2(0.962, -0.195),
+                                vec2(0.519, 0.767), vec2(0.185, -0.893), vec2(0.896, 0.412), vec2(-0.792, -0.598));
+    vec2 texel = vec2(2.0, 1.0) / vec2(textureSize(uSkyMap, 0));
+    float angle = noise * 2.0 * PI;
+    float lit = 0.0;
+    for (int i = 0; i < 8; i++) {
+        lit += ShadowTap(uSkyMap, view, uvz.xy + Rotate(disk[i], angle) * radiusTexels * texel, uvz.z - 0.0004);
+    }
+    return lit / 8.0;
+}
+
+vec3 PosFromDepth(sampler2D depthTex, ivec2 p) {
+    ivec2 q = clamp(p, ivec2(0), ivec2(uTexSize) - 1);
+    return Unproject(vec2(q) + 0.5, texelFetch(depthTex, q, 0).r);
+}
+
+// Picks the flatter neighbor on each axis so silhouettes don't smear normals
+vec3 ReconstructNormal(sampler2D depthTex, ivec2 p, vec3 center) {
+    vec3 l = PosFromDepth(depthTex, p + ivec2(-1, 0));
+    vec3 r = PosFromDepth(depthTex, p + ivec2(1, 0));
+    vec3 d = PosFromDepth(depthTex, p + ivec2(0, -1));
+    vec3 u = PosFromDepth(depthTex, p + ivec2(0, 1));
+    float z = ViewDepth(center);
+    vec3 dx = abs(ViewDepth(l) - z) < abs(ViewDepth(r) - z) ? center - l : r - center;
+    vec3 dy = abs(ViewDepth(d) - z) < abs(ViewDepth(u) - z) ? center - d : u - center;
+    vec3 n = normalize(cross(dx, dy));
+    return dot(n, uEye - center) < 0.0 ? -n : n;
+}
+
 // Uses the near cascade where it covers the point, cross-fading into the far one near its border
 float SampleShadow(sampler2DShadow shadowMap, vec3 world, vec3 normal, float noise) {
     float nDotL = dot(normal, uLightDir);
@@ -204,8 +247,8 @@ float SampleShadow(sampler2DShadow shadowMap, vec3 world, vec3 normal, float noi
 )";
 
 // Opaque stage, pass 1: shadow, ambient occlusion, bounce and point light at half resolution.
-// Out0: rgb = bounce light, a = AO (1 = open). Out1: r = sun visibility (1 = lit), g = n.l, b = view depth.
-// Out2: rgb = point light.
+// Out0: rgb = bounce light, a = AO (1 = open). Out1: r = sun visibility (1 = lit), g = n.l, b = view depth,
+// a = lightning. Out2: rgb = point light.
 static const char* kLightingFs = R"(
 uniform sampler2D uSceneColor;
 uniform sampler2D uSceneDepth;
@@ -235,18 +278,6 @@ float DepthAt(ivec2 p) {
 
 vec3 PosAt(ivec2 p) {
     return Unproject(vec2(p) + 0.5, DepthAt(p));
-}
-
-// Picks the flatter neighbor on each axis so silhouettes don't smear normals
-vec3 ReconstructNormal(ivec2 p, vec3 center) {
-    vec3 l = PosAt(p + ivec2(-1, 0));
-    vec3 r = PosAt(p + ivec2(1, 0));
-    vec3 d = PosAt(p + ivec2(0, -1));
-    vec3 u = PosAt(p + ivec2(0, 1));
-    vec3 dx = abs(ViewDepth(l) - ViewDepth(center)) < abs(ViewDepth(r) - ViewDepth(center)) ? center - l : r - center;
-    vec3 dy = abs(ViewDepth(d) - ViewDepth(center)) < abs(ViewDepth(u) - ViewDepth(center)) ? center - d : u - center;
-    vec3 n = normalize(cross(dx, dy));
-    return dot(n, uEye - center) < 0.0 ? -n : n;
 }
 
 // The cube face looking along the major axis of the light-to-point direction
@@ -307,18 +338,27 @@ vec3 PointLight(vec3 pos, vec3 n, float noise) {
     return total;
 }
 
+// A lightning strike lights everything turned toward it that it can see
+float Lightning(vec3 pos, vec3 n, float noise) {
+    float nDotL = dot(n, uLightningDir);
+    if (uLightningFlash <= 0.0 || nDotL <= 0.0) {
+        return 0.0;
+    }
+    return nDotL * SkyVisibility(1, pos + n * 8.0, 1.0, noise);
+}
+
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy) * 2;
     float depth = DepthAt(p);
     if (IsSky(depth) > 0.5 || OutsideViewport(vec2(p) + 0.5)) {
         outAo = vec4(0.0, 0.0, 0.0, 1.0);
-        outShadow = vec4(1.0, 1.0, 60000.0, 1.0);
+        outShadow = vec4(1.0, 1.0, 60000.0, 0.0);
         outPoint = vec4(0.0);
         return;
     }
 
     vec3 pos = Unproject(vec2(p) + 0.5, depth);
-    vec3 n = ReconstructNormal(p, pos);
+    vec3 n = ReconstructNormal(uSceneDepth, p, pos);
     float noise = InterleavedGradientNoise(gl_FragCoord.xy);
 
     float visibility = 1.0;
@@ -371,7 +411,7 @@ void main() {
     }
 
     outAo = vec4(bounce, ao);
-    outShadow = vec4(visibility, nDotL * 0.5 + 0.5, min(ViewDepth(pos), 60000.0), 1.0);
+    outShadow = vec4(visibility, nDotL * 0.5 + 0.5, min(ViewDepth(pos), 60000.0), Lightning(pos, n, noise));
     outPoint = vec4(PointLight(pos, n, noise), 1.0);
 }
 )";
@@ -387,6 +427,7 @@ uniform float uPointStrength;
 uniform float uShadowStrength;
 uniform float uAoStrength;
 uniform float uBounceStrength;
+uniform float uLightningStrength;
 
 out vec4 fragColor;
 
@@ -408,6 +449,7 @@ void main() {
     vec4 aoSum = vec4(0.0);
     vec3 pointSum = vec3(0.0);
     float shadowSum = 0.0;
+    float lightningSum = 0.0;
     float wSum = 1e-4;
     for (int y = -1; y < 3; y++) {
         for (int x = -1; x < 3; x++) {
@@ -417,6 +459,7 @@ void main() {
             aoSum += texelFetch(uAoTex, q, 0) * w;
             pointSum += texelFetch(uPointTex, q, 0).rgb * w;
             shadowSum += sh.r * w;
+            lightningSum += sh.a * w;
             wSum += w;
         }
     }
@@ -426,6 +469,7 @@ void main() {
         aoSum = texelFetch(uAoTex, q, 0);
         pointSum = texelFetch(uPointTex, q, 0).rgb;
         shadowSum = texelFetch(uShadowTex, q, 0).r;
+        lightningSum = texelFetch(uShadowTex, q, 0).a;
         wSum = 1.0;
     }
     vec4 aoBounce = aoSum / wSum;
@@ -447,6 +491,9 @@ void main() {
     // Gauged from the ambient light alone, which is the same on both sides of a shadow edge.
     float pointGain = clamp(0.5 / max(Luma(uAmbientColor), 1e-3), 1.0, 4.0);
     vec3 point = pointSum / wSum * uPointStrength * pointGain * fogKeep;
+    // Cold white light from the strike, which casts its own hard shadows
+    vec3 lightning = vec3(0.8, 0.87, 1.0) * 1.6 * uLightningFlash * uLightningStrength * (lightningSum / wSum) * fogKeep;
+    point += lightning;
 
     float aoTerm = mix(1.0, ao, uAoStrength * fogKeep);
     vec3 result = color * (lit + point) * aoTerm + bounce * (color + 0.05) * uBounceStrength * fogKeep;
@@ -468,7 +515,7 @@ void main() {
 }
 )";
 
-// World stage, pass 1: water reflections and volumetric sun light
+// World stage, pass 1: wet surfaces, water reflections and volumetric sun light
 static const char* kWorldFs = R"(
 uniform sampler2D uSceneColor;
 uniform sampler2D uSceneDepth;
@@ -484,6 +531,10 @@ uniform float uShadowDistance;
 uniform int uNumWater;
 uniform vec4 uWaterRect[16];
 uniform float uWaterY[16];
+uniform float uWetOn;
+uniform float uWetness;
+uniform float uRain;
+uniform float uPuddleAmount;
 
 out vec4 fragColor;
 
@@ -511,12 +562,12 @@ vec3 WaveNormal(vec2 xz) {
     return normalize(vec3(dx * uWaterWaves, 1.0, dz * uWaterWaves));
 }
 
-vec3 TraceReflection(vec3 origin, vec3 dir, out float hit) {
+vec3 TraceReflection(vec3 origin, vec3 dir, int steps, out float hit) {
     hit = 0.0;
     float stepLen = 8.0;
     vec3 prev = origin;
     vec3 pos = origin;
-    for (int i = 0; i < 40; i++) {
+    for (int i = 0; i < steps; i++) {
         pos += dir * stepLen;
         stepLen *= 1.12;
         vec4 sp = Project(pos);
@@ -577,7 +628,7 @@ vec3 ApplyWater(vec3 color, vec3 dir, float sceneDist, float noise) {
     r.y = abs(r.y);
 
     float hit;
-    vec3 refl = TraceReflection(hitPos + r * 2.0, r, hit);
+    vec3 refl = TraceReflection(hitPos + r * 2.0, r, 40, hit);
     refl = mix(SkyColor(r), refl, hit);
 
     float cosTheta = clamp(dot(-dir, n), 0.0, 1.0);
@@ -596,6 +647,101 @@ vec3 ApplyWater(vec3 color, vec3 dir, float sceneDist, float noise) {
     float fogKeep = 1.0 - FogFactor(hitPos);
     result = mix(color, result, fogKeep);
     return uDebugView == 6 ? vec3(amount, hit, 0.0) : result;
+}
+
+float ValueNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(Hash12(i), Hash12(i + vec2(1.0, 0.0)), f.x), mix(Hash12(i + vec2(0.0, 1.0)), Hash12(i + 1.0), f.x),
+               f.y);
+}
+
+// Where puddles collect on flat ground, fixed in the world
+float PuddleMask(vec2 xz) {
+    vec2 p = xz / 320.0;
+    float n = ValueNoise(p) * 0.6 + ValueNoise(p * 2.3 + 17.0) * 0.3 + ValueNoise(p * 5.1 + 3.0) * 0.1;
+    float threshold = mix(0.85, 0.42, uPuddleAmount);
+    return smoothstep(threshold, threshold + 0.05, n);
+}
+
+// Rings spreading from raindrops: each grid cell holds one drop at a time, at its own phase, more often in heavier rain
+vec2 RippleSlope(vec2 xz) {
+    const float CELL = 16.0;
+    vec2 cell = floor(xz / CELL);
+    vec2 slope = vec2(0.0);
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            vec2 c = cell + vec2(x, y);
+            float phase = Hash12(c * 1.37 + 4.1);
+            float cycle = uTime * 1.1 + phase * 9.0;
+            float t = fract(cycle);
+            if (Hash12(c + floor(cycle) * 7.31) > uRain) {
+                continue;
+            }
+            vec2 center = (c + 0.2 + 0.6 * vec2(Hash12(c + floor(cycle)), Hash12(c.yx + floor(cycle) + 5.0))) * CELL;
+            vec2 d = xz - center;
+            float dist = max(length(d), 1e-3);
+            float k = (dist - t * CELL * 1.3) * 1.4;
+            if (abs(k) < PI) {
+                float fade = (1.0 - t) * (1.0 - t);
+                slope += d / dist * sin(k) * (0.5 + 0.5 * cos(k)) * fade;
+            }
+        }
+    }
+    return slope;
+}
+
+// Rain soaks surfaces open to the sky: they darken, reflect a little, and flat ground collects rippling puddles
+vec3 ApplyWet(vec3 color, ivec2 p, vec3 dir, float noise) {
+    float depth = texelFetch(uOpaqueDepth, p, 0).r;
+    if (IsSky(depth) > 0.5) {
+        return uDebugView == 9 ? vec3(0.0) : color;
+    }
+    vec3 pos = Unproject(vec2(p) + 0.5, depth);
+    // Leave translucent surfaces drawn in front alone
+    float frontDepth = texelFetch(uSceneDepth, p, 0).r;
+    if (ViewDepth(Unproject(vec2(p) + 0.5, frontDepth)) < ViewDepth(pos) - 2.0) {
+        return uDebugView == 9 ? vec3(0.0) : color;
+    }
+
+    vec3 n = ReconstructNormal(uOpaqueDepth, p, pos);
+    float exposure = uRainMapValid > 0.5 ? SkyVisibility(0, pos + n * 6.0, 2.5, noise) : 1.0;
+    float wet = uWetness * exposure * mix(0.25, 1.0, smoothstep(-0.2, 0.9, n.y));
+    float puddle = PuddleMask(pos.xz) * smoothstep(0.96, 0.995, n.y) * exposure * smoothstep(0.4, 1.0, uWetness);
+    if (uDebugView == 9) {
+        return vec3(wet, puddle, exposure * 0.3);
+    }
+    if (wet <= 0.002) {
+        return color;
+    }
+
+    // Soaked surfaces are darker and a little richer, standing water darker still
+    vec3 result = color * mix(1.0, 0.6, wet) * mix(1.0, 0.75, puddle);
+    result = max(mix(vec3(Luma(result)), result, 1.0 + 0.2 * wet), 0.0);
+
+    vec3 rn = n;
+    if (puddle > 0.0) {
+        vec2 slope = RippleSlope(pos.xz) * 0.35;
+        rn = normalize(mix(n, normalize(vec3(-slope.x, 1.0, -slope.y)), puddle));
+    }
+    float cosTheta = clamp(dot(-dir, rn), 0.0, 1.0);
+    float fresnel = 0.02 + 0.98 * pow(1.0 - cosTheta, 5.0);
+    float amount = mix(fresnel * 0.6 * wet, mix(0.4, 1.0, fresnel) * 0.9, puddle);
+
+    // Faint sheens only show the sky; tracing the scene is kept for reflections strong enough to see
+    vec3 r = reflect(dir, rn);
+    r.y = abs(r.y);
+    vec3 refl = SkyColor(r);
+    if (amount > 0.08) {
+        float hit;
+        vec3 traced = TraceReflection(pos + rn * 2.0, r, 28, hit);
+        refl = mix(refl, traced, hit);
+    }
+    result = mix(result, refl, amount);
+
+    float fogKeep = 1.0 - FogFactor(pos);
+    return mix(color, result, fogKeep);
 }
 
 vec3 ApplyGodRays(vec3 color, vec3 dir, float sceneDist, float noise) {
@@ -631,6 +777,9 @@ void main() {
     float sceneDist = IsSky(opaqueDepth) > 0.5 ? 1e9 : length(farPos - uEye);
     float noise = InterleavedGradientNoise(gl_FragCoord.xy + float(uFrame % 64) * 5.588238);
 
+    if (uWetOn > 0.5) {
+        color = ApplyWet(color, p, dir, noise);
+    }
     if (uWaterOn > 0.5) {
         color = ApplyWater(color, dir, sceneDist, noise);
     }

@@ -23,6 +23,7 @@ typedef enum PostFxDebugView {
     POSTFX_DEBUG_WATER,
     POSTFX_DEBUG_SHADOW_MAP,
     POSTFX_DEBUG_POINT_LIGHTS,
+    POSTFX_DEBUG_WETNESS,
 } PostFxDebugView;
 
 typedef struct PostFxWaterPlane {
@@ -53,6 +54,8 @@ typedef struct PostFxSettings {
     uint8_t vignette;
     uint8_t pointLights;
     uint8_t pointShadows;
+    uint8_t wetSurfaces;
+    uint8_t lightning;
     uint8_t debugView; // PostFxDebugView
 
     int32_t shadowMapSize;
@@ -75,6 +78,8 @@ typedef struct PostFxSettings {
     float warmth;
     float vignetteStrength;
     float pointLightStrength;
+    float puddleAmount;
+    float lightningStrength;
 } PostFxSettings;
 
 typedef struct PostFxParams {
@@ -99,6 +104,12 @@ typedef struct PostFxParams {
 
     int32_t numPointLights;
     PostFxPointLight pointLights[POSTFX_MAX_POINT_LIGHTS];
+
+    float rain;            // 0-1, how hard it is raining right now
+    float wetness;         // 0-1, follows the rain slowly: surfaces take a while to soak and to dry
+    float lightningFlash;  // 0-1 during a lightning strike
+    uint8_t stormy;        // Lightning can strike in this scene
+    float lightningDir[3]; // Unit vector toward this strike
 
     PostFxSettings settings;
 } PostFxParams;

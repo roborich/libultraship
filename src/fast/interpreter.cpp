@@ -3664,7 +3664,9 @@ void Interpreter::RunPostFx(int stage, const PostFxParams* params) {
         mPostFxBillboardMtx = (const uint8_t*)params->billboardMtx;
         mPostFxBillboardMtxBytes = params->billboardMtx != nullptr ? params->billboardMtxBytes : 0;
         const PostFxSettings& s = params->settings;
-        mPostFxCapture = mRapi->SupportsPostFx() && (s.shadows || s.godRays || (s.pointLights && s.pointShadows));
+        mPostFxCapture =
+            mRapi->SupportsPostFx() && (s.shadows || s.godRays || (s.pointLights && s.pointShadows) ||
+                                        (s.wetSurfaces && params->wetness > 0.0f) || (s.lightning && params->stormy));
         return;
     }
     if (stage == POSTFX_STAGE_OPAQUE_END && mPostFxCapture) {

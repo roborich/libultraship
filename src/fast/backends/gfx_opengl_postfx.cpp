@@ -34,8 +34,16 @@ constexpr int kUnitBloom = 5;
 constexpr int kUnitShadowRaw = 6;
 constexpr int kUnitPointShadowMap = 7;
 constexpr int kUnitAux2 = 8;
-constexpr int kSavedUnits = 9;
+constexpr int kUnitSkyMap = 9;
+constexpr int kSavedUnits = 10;
 constexpr int kCascades = 2;
+constexpr int kSkyMapSize = 1024;
+constexpr int kSkyRain = 0;
+constexpr int kSkyLightning = 1;
+constexpr float kRainMapRadius = 1500.0f;
+constexpr float kLightningMapRadius = 2500.0f;
+// How far above and below the area they cover the sky map views reach, so far-off sky objects (the Moon) are clipped
+constexpr float kSkyMapDepthRange = 3000.0f;
 constexpr int kCubeFaces = 6;
 constexpr int kPointFaceSize = 512;
 // Faces are slightly wider than 90 degrees so filtering near a face's edge stays inside it
@@ -398,10 +406,11 @@ void PostFxOGL::CaptureScene(const FramebufferOGL& source, Target& dest) {
                       GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, GL_NEAREST);
 }
 
-// Orthographic sun view around the region ahead of the camera, snapped to whole texels so shadows don't crawl.
-// Returns the size of one shadow map texel in world units.
-float PostFxOGL::ComputeLightMatrix(const PostFxFrame& frame, float radius, float m[16]) const {
-    Vec3 l = Normalize({ frame.params->lightDir[0], frame.params->lightDir[1], frame.params->lightDir[2] });
+// Orthographic view from a direct light (pointing toward it) around the region ahead of the camera, snapped to whole
+// texels so shadows don't crawl. Returns the size of one shadow map texel in world units.
+float PostFxOGL::ComputeLightMatrix(const PostFxFrame& frame, const float dir[3], float radius, float depthRange,
+                                    int mapSize, float m[16]) {
+    Vec3 l = Normalize({ dir[0], dir[1], dir[2] });
     Vec3 eye = { frame.eye[0], frame.eye[1], frame.eye[2] };
     Vec3 forward = Normalize(Sub(Unproject(frame.clipToWorld, 0.0f, 0.0f, 1.0f), eye));
 
@@ -411,9 +420,8 @@ float PostFxOGL::ComputeLightMatrix(const PostFxFrame& frame, float radius, floa
     Vec3 up = std::fabs(l.y) < 0.99f ? Vec3{ 0.0f, 1.0f, 0.0f } : Vec3{ 1.0f, 0.0f, 0.0f };
     Vec3 x = Normalize(Cross(up, l));
     Vec3 y = Cross(l, x);
-    float depthRange = radius + 4000.0f;
 
-    float texel = 2.0f * radius / (float)mShadowMap.height;
+    float texel = 2.0f * radius / (float)mapSize;
     float cx = std::floor(Dot(center, x) / texel) * texel;
     float cy = std::floor(Dot(center, y) / texel) * texel;
     float cz = Dot(center, l);
@@ -482,7 +490,8 @@ void PostFxOGL::RenderShadowMap(const PostFxFrame& frame) {
     float farRadius = std::max(frame.params->settings.shadowDistance * 0.5f, 400.0f);
     const float radii[kCascades] = { farRadius * 0.25f, farRadius };
     for (int c = 0; c < kCascades; c++) {
-        mShadowTexelWorld[c] = ComputeLightMatrix(frame, radii[c], mLightViewProj[c]);
+        mShadowTexelWorld[c] = ComputeLightMatrix(frame, frame.params->lightDir, radii[c], radii[c] + 4000.0f,
+                                                  mShadowMap.height, mLightViewProj[c]);
     }
 
     glBindFramebuffer(GL_FRAMEBUFFER, mShadowFbo);
@@ -567,6 +576,63 @@ void PostFxOGL::EnsurePointShadowMap() {
     }
 }
 
+void PostFxOGL::EnsureSkyMap() {
+    if (mSkyFbo != 0) {
+        return;
+    }
+    glGenFramebuffers(1, &mSkyFbo);
+    mSkyMap.width = kSkyMapSize * 2;
+    mSkyMap.height = kSkyMapSize;
+    CreateTexture(mSkyMap.id, GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, mSkyMap.width, mSkyMap.height,
+                  GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+    glBindFramebuffer(GL_FRAMEBUFFER, mSkyFbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, mSkyMap.id, 0);
+    const GLenum none = GL_NONE;
+    glDrawBuffers(1, &none);
+    glReadBuffer(GL_NONE);
+    mSkyFboComplete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    if (!mSkyFboComplete) {
+        SPDLOG_ERROR("PostFx: sky map could not be allocated");
+    }
+}
+
+// Where rain falls (straight down) and what the lightning strike lights, each into its half of the sky map
+void PostFxOGL::RenderSkyMaps(const PostFxFrame& frame, bool rain, bool lightning) {
+    mRainMapValid = false;
+    mLightningMapValid = false;
+    if (!mSkyFboComplete || mShadowProgram.id == 0) {
+        return;
+    }
+
+    glBindFramebuffer(GL_FRAMEBUFFER, mSkyFbo);
+    glViewport(0, 0, mSkyMap.width, mSkyMap.height);
+    BeginDepthPass();
+    // The game's renderer clamps depth instead of clipping, which would flatten the sky's contents onto these maps
+    GLboolean depthClamp = glIsEnabled(GL_DEPTH_CLAMP);
+    glDisable(GL_DEPTH_CLAMP);
+    if (rain) {
+        const float down[3] = { 0.0f, 1.0f, 0.0f };
+        ComputeLightMatrix(frame, down, kRainMapRadius, kSkyMapDepthRange, kSkyMapSize, mSkyViewProj[kSkyRain]);
+        glViewport(kSkyRain * kSkyMapSize, 0, kSkyMapSize, kSkyMapSize);
+        DrawCasters(frame, mSkyViewProj[kSkyRain], false);
+        mRainMapValid = true;
+    }
+    if (lightning) {
+        ComputeLightMatrix(frame, frame.params->lightningDir, kLightningMapRadius, kSkyMapDepthRange, kSkyMapSize,
+                           mSkyViewProj[kSkyLightning]);
+        glViewport(kSkyLightning * kSkyMapSize, 0, kSkyMapSize, kSkyMapSize);
+        DrawCasters(frame, mSkyViewProj[kSkyLightning], false);
+        mLightningMapValid = true;
+    }
+    if (depthClamp) {
+        glEnable(GL_DEPTH_CLAMP);
+    }
+    EndDepthPass();
+    glBindVertexArray(mVao);
+}
+
 // One perspective view per cube face for every shadowed light, rendered into its row of the atlas
 void PostFxOGL::RenderPointShadowMaps(const PostFxFrame& frame) {
     std::fill(std::begin(mPointShadowSlot), std::end(mPointShadowSlot), -1);
@@ -647,6 +713,10 @@ void PostFxOGL::UseProgram(Program& p, const PostFxFrame& frame) {
     glUniform1f(p.Loc("uShadowSoftness"), params->settings.shadowSoftness);
     glUniform1fv(p.Loc("uShadowTexel"), kCascades, mShadowTexelWorld);
     glUniform1f(p.Loc("uShadowsValid"), mShadowsValid ? 1.0f : 0.0f);
+    glUniformMatrix4fv(p.Loc("uSkyViewProj"), 2, GL_FALSE, &mSkyViewProj[0][0]);
+    glUniform1f(p.Loc("uRainMapValid"), mRainMapValid ? 1.0f : 0.0f);
+    glUniform3fv(p.Loc("uLightningDir"), 1, params->lightningDir);
+    glUniform1f(p.Loc("uLightningFlash"), mLightningMapValid ? params->lightningFlash : 0.0f);
 
     glUniform1i(p.Loc("uSceneColor"), kUnitScene);
     glUniform1i(p.Loc("uSource"), kUnitScene);
@@ -659,6 +729,7 @@ void PostFxOGL::UseProgram(Program& p, const PostFxFrame& frame) {
     glUniform1i(p.Loc("uShadowRaw"), kUnitShadowRaw);
     glUniform1i(p.Loc("uPointShadowMap"), kUnitPointShadowMap);
     glUniform1i(p.Loc("uPointTex"), kUnitAux2);
+    glUniform1i(p.Loc("uSkyMap"), kUnitSkyMap);
 }
 
 void PostFxOGL::BindTexture(int unit, GLuint texture) {
@@ -682,8 +753,17 @@ void PostFxOGL::RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& 
     bool pointShadows = pointLightsOn && s.pointShadows &&
                         std::any_of(frame.pointLights, frame.pointLights + frame.numPointLights,
                                     [](const PostFxPointLight& l) { return l.castsShadow != 0; });
-    if (sunShadows || pointShadows) {
+    bool rainMap = s.wetSurfaces && frame.params->wetness > 0.0f;
+    bool lightning = s.lightning && frame.params->lightningFlash > 0.0f;
+    if (sunShadows || pointShadows || rainMap || lightning) {
         UploadCasters(frame);
+    }
+    EnsureSkyMap();
+    if (rainMap || lightning) {
+        RenderSkyMaps(frame, rainMap, lightning);
+    } else {
+        mRainMapValid = false;
+        mLightningMapValid = false;
     }
     if (sunShadows) {
         RenderShadowMap(frame);
@@ -699,7 +779,7 @@ void PostFxOGL::RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& 
     bool debugOpaque = (s.debugView >= POSTFX_DEBUG_SHADOW && s.debugView <= POSTFX_DEBUG_WORLD_POS) ||
                        s.debugView == POSTFX_DEBUG_POINT_LIGHTS;
     bool shadowsOn = s.shadows && mShadowsValid;
-    if (!shadowsOn && !s.ssao && !s.bounceLight && !pointLightsOn && !debugOpaque) {
+    if (!shadowsOn && !s.ssao && !s.bounceLight && !pointLightsOn && !mLightningMapValid && !debugOpaque) {
         return;
     }
 
@@ -707,6 +787,7 @@ void PostFxOGL::RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& 
     BindTexture(kUnitDepth, mOpaqueScene.depth.id);
     BindTexture(kUnitShadowMap, mShadowMap.id);
     BindTexture(kUnitPointShadowMap, mPointShadowMap.id);
+    BindTexture(kUnitSkyMap, mSkyMap.id);
 
     UseProgram(mLightingProgram, frame);
     SetPointLightUniforms(mLightingProgram, frame);
@@ -724,6 +805,7 @@ void PostFxOGL::RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& 
     glUniform1f(mOpaqueCompositeProgram.Loc("uShadowStrength"), shadowsOn ? s.shadowStrength : 0.0f);
     glUniform1f(mOpaqueCompositeProgram.Loc("uAoStrength"), s.ssao ? s.aoStrength : 0.0f);
     glUniform1f(mOpaqueCompositeProgram.Loc("uBounceStrength"), s.bounceLight ? s.bounceStrength : 0.0f);
+    glUniform1f(mOpaqueCompositeProgram.Loc("uLightningStrength"), s.lightningStrength);
     DrawFullscreen(target.fbo, target.width, target.height);
 }
 
@@ -759,7 +841,10 @@ void PostFxOGL::RunWorldStage(const FramebufferOGL& target, const PostFxFrame& f
     const PostFxSettings& s = frame.params->settings;
     bool debugWorld = s.debugView == POSTFX_DEBUG_WATER || s.debugView == POSTFX_DEBUG_SHADOW_MAP;
     bool godRays = s.godRays && mShadowsValid && frame.params->hasSun;
-    if (!s.water && !godRays && !s.depthOfField && !s.bloom && !s.grading && !s.vignette && !debugWorld) {
+    bool wet = s.wetSurfaces && frame.params->wetness > 0.0f;
+    bool debugWet = s.debugView == POSTFX_DEBUG_WETNESS;
+    if (!s.water && !godRays && !wet && !s.depthOfField && !s.bloom && !s.grading && !s.vignette && !debugWorld &&
+        !debugWet) {
         return;
     }
 
@@ -772,8 +857,9 @@ void PostFxOGL::RunWorldStage(const FramebufferOGL& target, const PostFxFrame& f
     };
 
     BindTexture(kUnitShadowMap, mShadowMap.id);
+    BindTexture(kUnitSkyMap, mSkyMap.id);
 
-    if (s.water || godRays || s.debugView == POSTFX_DEBUG_WATER) {
+    if (s.water || godRays || wet || s.debugView == POSTFX_DEBUG_WATER || debugWet) {
         BindTexture(kUnitScene, current);
         BindTexture(kUnitDepth, mWorldScene.depth.id);
         BindTexture(kUnitAux0, mOpaqueScene.depth.id);
@@ -784,6 +870,10 @@ void PostFxOGL::RunWorldStage(const FramebufferOGL& target, const PostFxFrame& f
         glUniform1f(mWorldProgram.Loc("uWaterWaves"), s.waterWaves);
         glUniform1f(mWorldProgram.Loc("uGodRayStrength"), s.godRayStrength);
         glUniform1f(mWorldProgram.Loc("uShadowDistance"), s.shadowDistance);
+        glUniform1f(mWorldProgram.Loc("uWetOn"), wet || debugWet ? 1.0f : 0.0f);
+        glUniform1f(mWorldProgram.Loc("uWetness"), s.wetSurfaces ? frame.params->wetness : 0.0f);
+        glUniform1f(mWorldProgram.Loc("uRain"), frame.params->rain);
+        glUniform1f(mWorldProgram.Loc("uPuddleAmount"), s.puddleAmount);
 
         int numWater = std::clamp(frame.params->numWaterPlanes, 0, POSTFX_MAX_WATER_PLANES);
         float rects[POSTFX_MAX_WATER_PLANES * 4];
