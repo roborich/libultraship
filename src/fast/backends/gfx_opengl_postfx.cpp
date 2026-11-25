@@ -281,7 +281,8 @@ void PostFxOGL::EnsureTarget(Target& t, int width, int height, GLenum colorForma
     }
 
     GLenum type = colorFormat == GL_RGBA16F ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE;
-    CreateTexture(t.color.id, colorFormat, GL_RGBA, type, width, height, GL_LINEAR);
+    GLenum format = colorFormat == GL_RGB8 ? GL_RGB : GL_RGBA;
+    CreateTexture(t.color.id, colorFormat, format, type, width, height, GL_LINEAR);
     t.color.width = width;
     t.color.height = height;
 
@@ -289,7 +290,7 @@ void PostFxOGL::EnsureTarget(Target& t, int width, int height, GLenum colorForma
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.color.id, 0);
 
     if (withColor2) {
-        CreateTexture(t.color2.id, colorFormat, GL_RGBA, type, width, height, GL_NEAREST);
+        CreateTexture(t.color2.id, colorFormat, format, type, width, height, GL_NEAREST);
         t.color2.width = width;
         t.color2.height = height;
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, t.color2.id, 0);
@@ -331,8 +332,9 @@ void PostFxOGL::EnsureResources(int width, int height, int shadowMapSize) {
         glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void*)(3 * sizeof(float)));
     }
 
-    EnsureTarget(mOpaqueScene, width, height, GL_RGBA8, false, true);
-    EnsureTarget(mWorldScene, width, height, GL_RGBA8, false, true);
+    // Scene copies match the game framebuffer's RGB8 so multisampled framebuffers can resolve into them
+    EnsureTarget(mOpaqueScene, width, height, GL_RGB8, false, true);
+    EnsureTarget(mWorldScene, width, height, GL_RGB8, false, true);
     EnsureTarget(mLighting, std::max(width / 2, 1), std::max(height / 2, 1), GL_RGBA16F, true, false);
     EnsureTarget(mPingA, width, height, GL_RGBA16F, false, false);
     EnsureTarget(mPingB, width, height, GL_RGBA16F, false, false);
@@ -678,6 +680,8 @@ void PostFxOGL::RunWorldStage(const FramebufferOGL& target, const PostFxFrame& f
     }
 }
 
+// Timer queries and BGRA readback are desktop GL only
+#ifndef USE_OPENGLES
 // Dev aid: GPU time per stage, logged as a running average while capturing
 void PostFxOGL::BeginTiming(int stage) {
     StageTimer& t = mTimers[stage == POSTFX_STAGE_OPAQUE_END ? 0 : 1];
@@ -734,6 +738,16 @@ void PostFxOGL::DumpCapture(const FramebufferOGL& target) {
     file.write((const char*)header, sizeof(header));
     file.write((const char*)pixels.data(), pixels.size());
 }
+#else
+void PostFxOGL::BeginTiming(int stage) {
+}
+
+void PostFxOGL::EndTiming(int stage) {
+}
+
+void PostFxOGL::DumpCapture(const FramebufferOGL& target) {
+}
+#endif
 
 void PostFxOGL::Apply(const FramebufferOGL& target, const PostFxFrame& frame) {
     if (frame.params == nullptr) {
