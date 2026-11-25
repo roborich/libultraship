@@ -1786,6 +1786,22 @@ void Interpreter::GfxSpModifyVertex(uint16_t vtx_idx, uint8_t where, uint32_t va
     v->v = t;
 }
 
+enum class CasterKind { None, Solid, Cutout };
+
+// Depth-writing, unblended geometry casts shadows. Alpha-tested (cutout) geometry needs its texture to do so.
+static CasterKind ClassifyCaster(uint32_t geometryMode, uint32_t otherModeL) {
+    bool depthWrite = (geometryMode & G_ZBUFFER) && (otherModeL & Z_CMP) && (otherModeL & Z_UPD);
+    bool decal = (otherModeL & ZMODE_DEC) == ZMODE_DEC;
+    bool blended = ((otherModeL & (3 << 20)) == (G_BL_CLR_MEM << 20) && (otherModeL & (3 << 16)) == (G_BL_1MA << 16)) ||
+                   ((otherModeL & (3 << 22)) == (G_BL_CLR_MEM << 22) && (otherModeL & (3 << 18)) == (G_BL_1MA << 18));
+    bool cutout =
+        (otherModeL & CVG_X_ALPHA) == CVG_X_ALPHA || (otherModeL & (3U << G_MDSFT_ALPHACOMPARE)) == G_AC_THRESHOLD;
+    if (!depthWrite || decal || blended) {
+        return CasterKind::None;
+    }
+    return cutout ? CasterKind::Cutout : CasterKind::Solid;
+}
+
 void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bool is_rect) {
     struct LoadedVertex* v1 = &mRsp->loaded_vertices[vtx1_idx];
     struct LoadedVertex* v2 = &mRsp->loaded_vertices[vtx2_idx];
@@ -1799,16 +1815,14 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
         CapturePostFxCaster(v1, v2, v3);
     }
 
-    if (v1->clip_rej & v2->clip_rej & v3->clip_rej) {
-        // The whole triangle lies outside the visible area
-        return;
-    }
+    // The whole triangle lies outside the visible area
+    bool offscreen = v1->clip_rej & v2->clip_rej & v3->clip_rej;
 
     const uint32_t cull_both = get_attr(CULL_BOTH);
     const uint32_t cull_front = get_attr(CULL_FRONT);
     const uint32_t cull_back = get_attr(CULL_BACK);
 
-    if ((mRsp->geometry_mode & cull_both) != 0) {
+    if (!offscreen && (mRsp->geometry_mode & cull_both) != 0) {
         float dx1 = v1->x / (v1->w) - v2->x / (v2->w);
         float dy1 = v1->y / (v1->w) - v2->y / (v2->w);
         float dx2 = v3->x / (v3->w) - v2->x / (v2->w);
@@ -1830,17 +1844,21 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
         auto cull_type = mRsp->geometry_mode & cull_both;
 
         if (cull_type == cull_front) {
-            if (cross <= 0) {
-                return;
-            }
+            offscreen = cross <= 0;
         } else if (cull_type == cull_back) {
-            if (cross >= 0) {
-                return;
-            }
+            offscreen = cross >= 0;
         } else if (cull_type == cull_both) {
             // Why is this even an option?
-            return;
+            offscreen = true;
         }
+    }
+
+    // Hidden cutout triangles still need their texture and coordinates for the post-fx shadow map, so they go through
+    // the usual setup while capturing and are dropped from the vertex buffer afterwards
+    bool shadowOnly = offscreen && mPostFxCapture && !is_rect &&
+                      ClassifyCaster(mRsp->geometry_mode, mRdp->other_mode_l) == CasterKind::Cutout;
+    if (offscreen && !shadowOnly) {
+        return;
     }
 
     // depth_test is set when the fragment has a depth value to compare (either from vertex Z via
@@ -2288,6 +2306,10 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
 
     if (mPostFxCapture && !is_rect && usedTextures[0]) {
         CapturePostFxCutout(v_arr, &mBufVbo[triVboStart], (mBufVboLen - triVboStart) / 3);
+    }
+    if (shadowOnly) {
+        mBufVboLen = triVboStart;
+        return;
     }
 
     if (++mBufVboNumTris == MAX_TRI_BUFFER) {
@@ -3573,22 +3595,6 @@ static bool InvertMatrix(const float in[4][4], float out[4][4]) {
     return true;
 }
 
-enum class CasterKind { None, Solid, Cutout };
-
-// Depth-writing, unblended geometry casts shadows. Alpha-tested (cutout) geometry needs its texture to do so.
-static CasterKind ClassifyCaster(uint32_t geometryMode, uint32_t otherModeL) {
-    bool depthWrite = (geometryMode & G_ZBUFFER) && (otherModeL & Z_CMP) && (otherModeL & Z_UPD);
-    bool decal = (otherModeL & ZMODE_DEC) == ZMODE_DEC;
-    bool blended = ((otherModeL & (3 << 20)) == (G_BL_CLR_MEM << 20) && (otherModeL & (3 << 16)) == (G_BL_1MA << 16)) ||
-                   ((otherModeL & (3 << 22)) == (G_BL_CLR_MEM << 22) && (otherModeL & (3 << 18)) == (G_BL_1MA << 18));
-    bool cutout =
-        (otherModeL & CVG_X_ALPHA) == CVG_X_ALPHA || (otherModeL & (3U << G_MDSFT_ALPHACOMPARE)) == G_AC_THRESHOLD;
-    if (!depthWrite || decal || blended) {
-        return CasterKind::None;
-    }
-    return cutout ? CasterKind::Cutout : CasterKind::Solid;
-}
-
 void Interpreter::CapturePostFxCaster(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3) {
     if (mFbActive || ClassifyCaster(mRsp->geometry_mode, mRdp->other_mode_l) != CasterKind::Solid) {
         return;
@@ -3598,7 +3604,7 @@ void Interpreter::CapturePostFxCaster(const LoadedVertex* v1, const LoadedVertex
     }
 }
 
-// Cutouts are captured as drawn (after view culling), since their texture coordinates are only known here.
+// Cutouts are captured from the vertex buffer, since their texture coordinates are only known once emitted.
 // Each vertex record in the VBO starts with the clip position followed by texture 0's coordinates.
 void Interpreter::CapturePostFxCutout(LoadedVertex* const v_arr[3], const float* triVbo, size_t vertexStride) {
     if (mFbActive || mRenderingState.mTextures[0] == nullptr ||
