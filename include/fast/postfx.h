@@ -84,6 +84,7 @@ typedef struct PostFxSettings {
     float puddleAmount;
     float lightningStrength;
     float mistDensity;
+    float mistHeight; // World units over which the mist thins out above the ground
     float haloStrength;
 } PostFxSettings;
 

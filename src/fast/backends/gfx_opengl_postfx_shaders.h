@@ -531,6 +531,7 @@ uniform sampler2DShadow uShadowMap;
 uniform float uShadowsValid;
 uniform float uMist;        // Scene mist times the density setting
 uniform float uMistGroundY; // Where the mist settles
+uniform float uMistHeight;  // How quickly it thins above the ground
 uniform float uHaze;        // Glow around local lights
 
 const int MAX_POINT_LIGHTS = 8;
@@ -542,18 +543,19 @@ uniform float uPointRadius[MAX_POINT_LIGHTS];
 out vec4 fragColor;
 
 const float MIST_RANGE = 5000.0;            // Farther away the game's own fog takes over
-const float MIST_HEIGHT = 70.0;              // How quickly the mist thins above the ground
 const float MIST_EXTINCTION = 1.0 / 1800.0;  // At full density, at the ground
 
 // A layer hugging the ground that drifts and thins in patches
 float MistDensity(vec3 p) {
-    float layer = exp(-max(p.y - uMistGroundY, 0.0) / MIST_HEIGHT);
+    float layer = exp(-max(p.y - uMistGroundY, 0.0) / uMistHeight);
     if (layer < 0.01) {
         return 0.0;
     }
     vec2 drift = uTime * vec2(9.0, 4.0);
     float n = ValueNoise((p.xz + drift) / 420.0) * 0.65 + ValueNoise((p.xz - drift * 1.7) / 130.0 + p.y / 200.0) * 0.35;
-    return uMist * MIST_EXTINCTION * layer * mix(0.15, 1.85, n);
+    // Flattening the layer packs the same mist closer to the ground; raising it spreads it out more gently
+    float thickness = uMistHeight < 70.0 ? 70.0 / uMistHeight : sqrt(70.0 / uMistHeight);
+    return uMist * MIST_EXTINCTION * thickness * layer * mix(0.15, 1.85, n);
 }
 
 // Henyey-Greenstein, relative to scattering evenly in every direction

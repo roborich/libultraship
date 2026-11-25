@@ -856,6 +856,7 @@ bool PostFxOGL::RunFog(const PostFxFrame& frame) {
     SetPointLightUniforms(mFogProgram, frame);
     glUniform1f(mFogProgram.Loc("uMist"), mist ? frame.params->mist * s.mistDensity : 0.0f);
     glUniform1f(mFogProgram.Loc("uMistGroundY"), frame.params->mistGroundY);
+    glUniform1f(mFogProgram.Loc("uMistHeight"), std::max(s.mistHeight, 1.0f));
     glUniform1f(mFogProgram.Loc("uHaze"), halos ? frame.params->haze * s.haloStrength : 0.0f);
     DrawFullscreen(mFog.fbo, mFog.color.width, mFog.color.height);
     return true;
