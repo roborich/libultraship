@@ -713,8 +713,11 @@ vec3 ApplyWet(vec3 color, ivec2 p, vec3 dir, float noise) {
     }
 
     vec3 n = ReconstructNormal(uOpaqueDepth, p, pos);
-    float exposure = uRainMapValid > 0.5 ? SkyVisibility(0, pos + n * 6.0, 2.5, noise) : 1.0;
-    float wet = uWetness * exposure * mix(0.25, 1.0, smoothstep(-0.2, 0.9, n.y));
+    // Rain is tested from well above the surface, so people and other low things don't leave dry spots under them;
+    // roofs and awnings are higher. Covered ground still stays half damp from splashes.
+    float exposure =
+        uRainMapValid > 0.5 ? SkyVisibility(0, pos + n * 6.0 + vec3(0.0, 150.0, 0.0), 2.5, noise) : 1.0;
+    float wet = uWetness * mix(0.5, 1.0, exposure) * mix(0.25, 1.0, smoothstep(-0.2, 0.9, n.y));
     float water = StandingWater(pos.xz);
     float puddleStart = mix(0.85, 0.45, uPuddleAmount);
     float filmStart = puddleStart - mix(0.06, 0.22, uPuddleAmount);
