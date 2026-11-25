@@ -492,7 +492,7 @@ void PostFxOGL::RenderShadowMap(const PostFxFrame& frame) {
     int size = mShadowMap.height;
     for (int c = 0; c < kCascades; c++) {
         glViewport(c * size, 0, size, size);
-        DrawCasters(frame, mLightViewProj[c]);
+        DrawCasters(frame, mLightViewProj[c], false);
     }
 
     EndDepthPass();
@@ -515,11 +515,16 @@ void PostFxOGL::UploadCasters(const PostFxFrame& frame) {
 }
 
 // Solid casters, then alpha-tested ones texture by texture, into the current depth viewport
-void PostFxOGL::DrawCasters(const PostFxFrame& frame, const float viewProj[16]) {
+void PostFxOGL::DrawCasters(const PostFxFrame& frame, const float viewProj[16], bool cullSolidBackFaces) {
     glUseProgram(mShadowProgram.id);
     glUniformMatrix4fv(mShadowProgram.Loc("uLightViewProj"), 1, GL_FALSE, viewProj);
     glBindVertexArray(mCasterVao);
+    if (cullSolidBackFaces) {
+        glEnable(GL_CULL_FACE);
+        glCullFace(GL_BACK);
+    }
     glDrawArrays(GL_TRIANGLES, 0, (GLsizei)frame.casterVertCount);
+    glDisable(GL_CULL_FACE);
 
     if (mCutoutVertCount == 0 || mShadowCutoutProgram.id == 0) {
         return;
@@ -580,7 +585,8 @@ void PostFxOGL::RenderPointShadowMaps(const PostFxFrame& frame) {
             float* m = mPointFaceViewProj[slot * kCubeFaces + face];
             CubeFaceViewProj(pos, face, kPointFaceTanHalfFov, kPointShadowNear, std::max(light.radius, 100.0f), m);
             glViewport(face * kPointFaceSize, slot * kPointFaceSize, kPointFaceSize, kPointFaceSize);
-            DrawCasters(frame, m);
+            // A light set inside a model (a lamp post, a brazier) only sees that model's back faces
+            DrawCasters(frame, m, true);
         }
         mPointShadowSlot[i] = slot++;
     }

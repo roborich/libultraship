@@ -443,10 +443,9 @@ void main() {
     vec3 lit = mix(shadowTint, vec3(1.0), visibility);
     lit = mix(vec3(1.0), lit, fogKeep);
 
-    // Local lights add to the light a surface already has, so they stand out more where the scene is dim: night,
-    // shade, or indoors without a sun
-    vec3 envLight = uAmbientColor + uLightColor * visibility * uHasSun;
-    float pointGain = clamp(0.5 / max(Luma(envLight), 1e-3), 1.0, 4.0);
+    // Local lights add to the light a surface already has, so they stand out more in a dim scene: night, or indoors.
+    // Gauged from the ambient light alone, which is the same on both sides of a shadow edge.
+    float pointGain = clamp(0.5 / max(Luma(uAmbientColor), 1e-3), 1.0, 4.0);
     vec3 point = pointSum / wSum * uPointStrength * pointGain * fogKeep;
 
     float aoTerm = mix(1.0, ao, uAoStrength * fogKeep);

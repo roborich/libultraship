@@ -65,7 +65,7 @@ class PostFxOGL {
     void BeginDepthPass();
     void EndDepthPass();
     void UploadCasters(const PostFxFrame& frame);
-    void DrawCasters(const PostFxFrame& frame, const float viewProj[16]);
+    void DrawCasters(const PostFxFrame& frame, const float viewProj[16], bool cullSolidBackFaces);
     void RenderShadowMap(const PostFxFrame& frame);
     void RenderPointShadowMaps(const PostFxFrame& frame);
     void SetPointLightUniforms(Program& p, const PostFxFrame& frame);
