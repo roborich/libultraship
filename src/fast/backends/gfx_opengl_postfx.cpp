@@ -575,8 +575,8 @@ void PostFxOGL::RenderPointShadowMaps(const PostFxFrame& frame) {
     BeginDepthPass();
 
     int slot = 0;
-    for (int i = 0; i < frame.params->numPointLights && slot < POSTFX_MAX_POINT_SHADOWS; i++) {
-        const PostFxPointLight& light = frame.params->pointLights[i];
+    for (int i = 0; i < frame.numPointLights && slot < POSTFX_MAX_POINT_SHADOWS; i++) {
+        const PostFxPointLight& light = frame.pointLights[i];
         if (!light.castsShadow) {
             continue;
         }
@@ -596,11 +596,10 @@ void PostFxOGL::RenderPointShadowMaps(const PostFxFrame& frame) {
 }
 
 void PostFxOGL::SetPointLightUniforms(Program& p, const PostFxFrame& frame) {
-    const PostFxParams* params = frame.params;
     float pos[POSTFX_MAX_POINT_LIGHTS * 3], color[POSTFX_MAX_POINT_LIGHTS * 3], radius[POSTFX_MAX_POINT_LIGHTS];
-    int count = params->settings.pointLights ? std::min(params->numPointLights, POSTFX_MAX_POINT_LIGHTS) : 0;
+    int count = frame.params->settings.pointLights ? frame.numPointLights : 0;
     for (int i = 0; i < count; i++) {
-        const PostFxPointLight& light = params->pointLights[i];
+        const PostFxPointLight& light = frame.pointLights[i];
         std::copy(light.pos, light.pos + 3, pos + i * 3);
         std::copy(light.color, light.color + 3, color + i * 3);
         radius[i] = light.radius;
@@ -675,9 +674,9 @@ void PostFxOGL::RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& 
     CaptureScene(target, mOpaqueScene);
 
     bool sunShadows = (s.shadows || s.godRays) && frame.params->hasSun;
-    bool pointLightsOn = s.pointLights && frame.params->numPointLights > 0;
+    bool pointLightsOn = s.pointLights && frame.numPointLights > 0;
     bool pointShadows = pointLightsOn && s.pointShadows &&
-                        std::any_of(frame.params->pointLights, frame.params->pointLights + frame.params->numPointLights,
+                        std::any_of(frame.pointLights, frame.pointLights + frame.numPointLights,
                                     [](const PostFxPointLight& l) { return l.castsShadow != 0; });
     if (sunShadows || pointShadows) {
         UploadCasters(frame);

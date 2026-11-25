@@ -35,6 +35,9 @@ typedef struct PostFxPointLight {
     float pos[3];
     float color[3];
     float radius;
+    // Last game tick's values, blended toward pos and radius on interpolated frames
+    float prevPos[3];
+    float prevRadius;
     uint8_t castsShadow; // At most POSTFX_MAX_POINT_SHADOWS lights per frame
 } PostFxPointLight;
 

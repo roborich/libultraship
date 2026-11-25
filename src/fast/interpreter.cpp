@@ -3627,6 +3627,19 @@ void Interpreter::CapturePostFxCutout(LoadedVertex* const v_arr[3], const float*
     mPostFxCutoutBatches.back().vertCount += 3;
 }
 
+// Lights move once per game tick, so blend them like the interpolated geometry they light
+static void InterpolatePointLights(const PostFxParams* params, float t, PostFxFrame& frame) {
+    frame.numPointLights = std::clamp(params->numPointLights, 0, POSTFX_MAX_POINT_LIGHTS);
+    for (int i = 0; i < frame.numPointLights; i++) {
+        PostFxPointLight light = params->pointLights[i];
+        for (int j = 0; j < 3; j++) {
+            light.pos[j] = light.prevPos[j] + t * (light.pos[j] - light.prevPos[j]);
+        }
+        light.radius = light.prevRadius + t * (light.radius - light.prevRadius);
+        frame.pointLights[i] = light;
+    }
+}
+
 void Interpreter::RunPostFx(int stage, const PostFxParams* params) {
     Flush();
 
@@ -3690,6 +3703,7 @@ void Interpreter::RunPostFx(int stage, const PostFxParams* params) {
     frame.cutoutVerts = mPostFxCutoutVerts.data();
     frame.cutoutBatches = mPostFxCutoutBatches.data();
     frame.cutoutBatchCount = mPostFxCutoutBatches.size();
+    InterpolatePointLights(params, mInterpolationT, frame);
 
     mRapi->ApplyPostFx(mRendersToFb ? mGameFb : 0, frame);
 }

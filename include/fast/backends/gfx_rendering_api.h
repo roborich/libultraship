@@ -54,6 +54,9 @@ struct PostFxFrame {
     const float* cutoutVerts; // kPostFxCutoutVertexFloats per vertex
     const PostFxCutoutBatch* cutoutBatches;
     size_t cutoutBatchCount;
+    // params' point lights at this rendered frame's point between game ticks
+    int numPointLights;
+    PostFxPointLight pointLights[POSTFX_MAX_POINT_LIGHTS];
 };
 
 class GfxRenderingAPI {
