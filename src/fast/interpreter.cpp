@@ -2305,7 +2305,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
     }
 
     if (mPostFxCapture && !is_rect && usedTextures[0]) {
-        CapturePostFxCutout(v_arr, &mBufVbo[triVboStart], (mBufVboLen - triVboStart) / 3);
+        CapturePostFxCutout(v_arr, &mBufVbo[triVboStart], (mBufVboLen - triVboStart) / 3, tm & 1, tm & 2);
     }
     if (shadowOnly) {
         mBufVboLen = triVboStart;
@@ -3606,19 +3606,23 @@ void Interpreter::CapturePostFxCaster(const LoadedVertex* v1, const LoadedVertex
 
 // Cutouts are captured from the vertex buffer, since their texture coordinates are only known once emitted.
 // Each vertex record in the VBO starts with the clip position followed by texture 0's coordinates.
-void Interpreter::CapturePostFxCutout(LoadedVertex* const v_arr[3], const float* triVbo, size_t vertexStride) {
+void Interpreter::CapturePostFxCutout(LoadedVertex* const v_arr[3], const float* triVbo, size_t vertexStride,
+                                      bool clampS, bool clampT) {
     if (mFbActive || mRenderingState.mTextures[0] == nullptr ||
         ClassifyCaster(mRsp->geometry_mode, mRdp->other_mode_l) != CasterKind::Cutout) {
         return;
     }
     uint32_t textureId = mRenderingState.mTextures[0]->second.texture_id;
     if (mPostFxCutoutBatches.empty() || mPostFxCutoutBatches.back().textureId != textureId) {
-        mPostFxCutoutBatches.push_back({ textureId, mPostFxCutoutVerts.size() / 5, 0 });
+        mPostFxCutoutBatches.push_back({ textureId, mPostFxCutoutVerts.size() / kPostFxCutoutVertexFloats, 0 });
     }
     for (int i = 0; i < 3; i++) {
+        // Texture 0's clamp bounds, when the shader emulates clamping, follow its coordinates
         const float* uv = &triVbo[i * vertexStride + 4];
+        float clampU = clampS ? uv[2] : 0.0f;
+        float clampV = clampT ? uv[clampS ? 3 : 2] : 0.0f;
         mPostFxCutoutVerts.insert(mPostFxCutoutVerts.end(), v_arr[i]->world, v_arr[i]->world + 3);
-        mPostFxCutoutVerts.insert(mPostFxCutoutVerts.end(), uv, uv + 2);
+        mPostFxCutoutVerts.insert(mPostFxCutoutVerts.end(), { uv[0], uv[1], clampU, clampV });
     }
     mPostFxCutoutBatches.back().vertCount += 3;
 }

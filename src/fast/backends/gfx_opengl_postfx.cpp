@@ -206,6 +206,7 @@ void PostFxOGL::CompileProgram(Program& p) {
     glAttachShader(program, fsId);
     glBindAttribLocation(program, 0, "aPos");
     glBindAttribLocation(program, 1, "aUv");
+    glBindAttribLocation(program, 2, "aClamp");
     glLinkProgram(program);
     glDeleteShader(vsId);
     glDeleteShader(fsId);
@@ -327,9 +328,12 @@ void PostFxOGL::EnsureResources(int width, int height, int shadowMapSize) {
         glBindVertexArray(mCutoutVao);
         glBindBuffer(GL_ARRAY_BUFFER, mCutoutVbo);
         glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 5 * sizeof(float), nullptr);
+        const GLsizei stride = kPostFxCutoutVertexFloats * sizeof(float);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, nullptr);
         glEnableVertexAttribArray(1);
-        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void*)(3 * sizeof(float)));
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, stride, (void*)(3 * sizeof(float)));
+        glEnableVertexAttribArray(2);
+        glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, stride, (void*)(5 * sizeof(float)));
     }
 
     // Scene copies match the game framebuffer's RGB8 so multisampled framebuffers can resolve into them
@@ -447,7 +451,8 @@ void PostFxOGL::RenderShadowMap(const PostFxFrame& frame) {
         const PostFxCutoutBatch& last = frame.cutoutBatches[frame.cutoutBatchCount - 1];
         cutoutVerts = last.firstVert + last.vertCount;
         glBindBuffer(GL_ARRAY_BUFFER, mCutoutVbo);
-        glBufferData(GL_ARRAY_BUFFER, cutoutVerts * 5 * sizeof(float), frame.cutoutVerts, GL_STREAM_DRAW);
+        glBufferData(GL_ARRAY_BUFFER, cutoutVerts * kPostFxCutoutVertexFloats * sizeof(float), frame.cutoutVerts,
+                     GL_STREAM_DRAW);
     }
 
     int size = mShadowMap.height;

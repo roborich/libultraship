@@ -418,7 +418,8 @@ class Interpreter {
     void LoadMatrix(const int32_t* addr, float matrix[4][4]) const;
     void RunPostFx(int stage, const PostFxParams* params);
     void CapturePostFxCaster(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3);
-    void CapturePostFxCutout(LoadedVertex* const v_arr[3], const float* triVbo, size_t vertexStride);
+    void CapturePostFxCutout(LoadedVertex* const v_arr[3], const float* triVbo, size_t vertexStride, bool clampS,
+                             bool clampT);
 
     // private: TODO make these private
     void Flush();
@@ -569,7 +570,7 @@ class Interpreter {
 
     bool mPostFxCapture = false;
     std::vector<float> mPostFxCasters;
-    std::vector<float> mPostFxCutoutVerts; // x, y, z, u, v
+    std::vector<float> mPostFxCutoutVerts; // kPostFxCutoutVertexFloats per vertex
     std::vector<PostFxCutoutBatch> mPostFxCutoutBatches;
 };
 

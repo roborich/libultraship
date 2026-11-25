@@ -33,20 +33,33 @@ void main() {
 static const char* kShadowCutoutVs = R"(
 in vec3 aPos;
 in vec2 aUv;
+in vec2 aClamp;
 uniform mat4 uLightViewProj;
 out vec2 vUv;
+out vec2 vClamp;
 void main() {
     vUv = aUv;
+    vClamp = aClamp;
     gl_Position = uLightViewProj * vec4(aPos, 1.0);
 }
 )";
 
 static const char* kShadowCutoutFs = R"(
 in vec2 vUv;
+in vec2 vClamp;
 uniform sampler2D uTex;
 out vec4 fragColor;
 void main() {
-    if (texture(uTex, vUv).a < 0.5) {
+    // Same emulated clamp as the game's shader, so coordinates past the edge don't wrap into other texels
+    vec2 uv = vUv;
+    vec2 minUv = 0.5 / vec2(textureSize(uTex, 0));
+    if (vClamp.x > 0.0) {
+        uv.x = clamp(uv.x, minUv.x, vClamp.x);
+    }
+    if (vClamp.y > 0.0) {
+        uv.y = clamp(uv.y, minUv.y, vClamp.y);
+    }
+    if (texture(uTex, uv).a < 0.5) {
         discard;
     }
     fragColor = vec4(1.0);

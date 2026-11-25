@@ -37,6 +37,9 @@ struct PostFxCutoutBatch {
 
 // Everything a post-fx stage needs from the interpreter, in the GL clip conventions the geometry was drawn with.
 // Matrices are N64 row-vector order (clip = [x y z 1] * m), so they upload to GLSL as-is for `m * v`.
+// x, y, z, u, v, then the emulated clamp bound for u and v (0 when that axis isn't clamped)
+constexpr size_t kPostFxCutoutVertexFloats = 7;
+
 struct PostFxFrame {
     int stage;
     const PostFxParams* params;
@@ -48,7 +51,7 @@ struct PostFxFrame {
     float fogColor[3];
     const float* casterTris; // World-space shadow caster triangles, xyz per vertex
     size_t casterVertCount;
-    const float* cutoutVerts; // x, y, z, u, v per vertex
+    const float* cutoutVerts; // kPostFxCutoutVertexFloats per vertex
     const PostFxCutoutBatch* cutoutBatches;
     size_t cutoutBatchCount;
 };
