@@ -467,6 +467,15 @@ uniform float uLightningStrength;
 
 out vec4 fragColor;
 
+// Light added to a surface eases into white past a knee instead of clipping, so bright surfaces keep their texture and
+// overlapping lights don't stack into a flat white patch
+vec3 SoftAdd(vec3 base, vec3 added) {
+    vec3 start = max(base, vec3(0.7));
+    vec3 room = max(1.0 - start, 1e-3);
+    vec3 over = max(base + added - start, 0.0);
+    return min(base + added, start) + room * (1.0 - exp(-over / room));
+}
+
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
     vec3 color = texelFetch(uSceneColor, p, 0).rgb;
@@ -532,7 +541,7 @@ void main() {
     point += lightning;
 
     float aoTerm = mix(1.0, ao, uAoStrength * fogKeep);
-    vec3 result = color * (lit + point) * aoTerm + bounce * (color + 0.05) * uBounceStrength * fogKeep;
+    vec3 result = SoftAdd(color * lit * aoTerm, color * point * aoTerm) + bounce * (color + 0.05) * uBounceStrength * fogKeep;
 
     if (uDebugView == 1) {
         result = vec3(visibility);
