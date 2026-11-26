@@ -97,6 +97,13 @@ uniform float uRainMapValid;
 uniform vec3 uLightningDir;
 uniform float uLightningFlash; // 0 when no strike is lighting the scene
 
+// Local lights (torches, flames, fairies) with the game's falloff, color * (1 - (d / r)^2)
+const int MAX_POINT_LIGHTS = 8;
+uniform int uPointCount;
+uniform vec3 uPointPos[MAX_POINT_LIGHTS];
+uniform vec3 uPointColor[MAX_POINT_LIGHTS];
+uniform float uPointRadius[MAX_POINT_LIGHTS];
+
 const float PI = 3.14159265;
 
 vec3 Unproject(vec2 fragCoord, float depth) {
@@ -252,6 +259,32 @@ float SampleShadow(sampler2DShadow shadowMap, vec3 world, vec3 normal, float noi
     farLit = mix(1.0, farLit, smoothstep(0.0, 0.08, farEdge));
     return nearEdge > 0.0 ? mix(farLit, nearLit, nearEdge / 0.1) : farLit;
 }
+
+// Glow in the air around each local light: the light scattered along the view ray up to the first surface, with a
+// soft core so it stays bright near the light and fades over its range. Integrated exactly, so it never flickers.
+vec3 Halos(vec3 dir, float sceneDist) {
+    vec3 total = vec3(0.0);
+    for (int i = 0; i < uPointCount; i++) {
+        float r = uPointRadius[i];
+        vec3 toLight = uPointPos[i] - uEye;
+        float along = dot(toLight, dir);
+        float h2 = max(dot(toLight, toLight) - along * along, 0.0);
+        if (h2 >= r * r) {
+            continue;
+        }
+        float halfChord = sqrt(r * r - h2);
+        float s0 = max(-along, -halfChord);
+        float s1 = min(sceneDist - along, halfChord);
+        if (s1 <= s0) {
+            continue;
+        }
+        float core = clamp(r * 0.06, 8.0, 60.0);
+        float k = sqrt(h2 + core * core);
+        float glow = core * (atan(s1 / k) - atan(s0 / k)) / k;
+        total += uPointColor[i] * glow * (1.0 - h2 / (r * r));
+    }
+    return total * 0.25;
+}
 )";
 
 // Opaque stage, pass 1: shadow, ambient occlusion, bounce and point light at half resolution.
@@ -266,12 +299,7 @@ uniform float uAoOn;
 uniform float uBounceOn;
 uniform float uAoRadius;
 
-const int MAX_POINT_LIGHTS = 8;
 const int MAX_POINT_SHADOWS = 4;
-uniform int uPointCount;
-uniform vec3 uPointPos[MAX_POINT_LIGHTS];
-uniform vec3 uPointColor[MAX_POINT_LIGHTS];
-uniform float uPointRadius[MAX_POINT_LIGHTS];
 uniform int uPointSlot[MAX_POINT_LIGHTS]; // Shadow atlas row, -1 without a shadow
 uniform mat4 uPointFaceViewProj[MAX_POINT_SHADOWS * 6];
 uniform sampler2DShadow uPointShadowMap;
@@ -534,12 +562,6 @@ uniform float uMistGroundY; // Where the mist settles
 uniform float uMistHeight;  // How quickly it thins above the ground
 uniform float uHaze;        // Glow around local lights
 
-const int MAX_POINT_LIGHTS = 8;
-uniform int uPointCount;
-uniform vec3 uPointPos[MAX_POINT_LIGHTS];
-uniform vec3 uPointColor[MAX_POINT_LIGHTS];
-uniform float uPointRadius[MAX_POINT_LIGHTS];
-
 out vec4 fragColor;
 
 const float MIST_RANGE = 5000.0;            // Farther away the game's own fog takes over
@@ -595,32 +617,6 @@ vec4 MarchMist(vec3 dir, float sceneDist, float noise) {
     return vec4(scatter, trans);
 }
 
-// Glow in the air around each local light: the light scattered along the view ray up to the first surface, with a
-// soft core so it stays bright near the light and fades over its range. Integrated exactly, so it never flickers.
-vec3 Halos(vec3 dir, float sceneDist) {
-    vec3 total = vec3(0.0);
-    for (int i = 0; i < uPointCount; i++) {
-        float r = uPointRadius[i];
-        vec3 toLight = uPointPos[i] - uEye;
-        float along = dot(toLight, dir);
-        float h2 = max(dot(toLight, toLight) - along * along, 0.0);
-        if (h2 >= r * r) {
-            continue;
-        }
-        float halfChord = sqrt(r * r - h2);
-        float s0 = max(-along, -halfChord);
-        float s1 = min(sceneDist - along, halfChord);
-        if (s1 <= s0) {
-            continue;
-        }
-        float core = clamp(r * 0.06, 8.0, 60.0);
-        float k = sqrt(h2 + core * core);
-        float glow = core * (atan(s1 / k) - atan(s0 / k)) / k;
-        total += uPointColor[i] * glow * (1.0 - h2 / (r * r));
-    }
-    return total * 0.25;
-}
-
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy) * 2;
     if (OutsideViewport(vec2(p) + 0.5)) {
@@ -657,6 +653,7 @@ uniform vec4 uWaterRect[16];
 uniform float uWaterY[16];
 uniform sampler2D uFogTex;
 uniform float uFogOn;
+uniform float uInlineHaze; // Halos drawn here when there is no mist pass to carry them
 uniform float uWetOn;
 uniform float uWetness;
 uniform float uRain;
@@ -941,6 +938,12 @@ void main() {
     if (uFogOn > 0.5) {
         vec4 fog = FogAt(p);
         color = uDebugView == 10 ? fog.rgb + vec3(0.0, 0.0, 1.0 - fog.a) : color * fog.a + fog.rgb;
+    }
+    if (uInlineHaze > 0.0) {
+        float frontDepth = texelFetch(uSceneDepth, p, 0).r;
+        vec3 front = Unproject(vec2(p) + 0.5, min(frontDepth, 0.9999));
+        float frontDist = IsSky(frontDepth) > 0.5 ? 1e9 : length(front - uEye);
+        color += Halos(normalize(front - uEye), frontDist) * uInlineHaze;
     }
     if (uGodRaysOn > 0.5 && uHasSun > 0.5 && uShadowsValid > 0.5) {
         color = ApplyGodRays(color, dir, sceneDist, noise);

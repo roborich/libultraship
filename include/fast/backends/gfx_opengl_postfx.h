@@ -73,7 +73,7 @@ class PostFxOGL {
     void RenderSkyMaps(const PostFxFrame& frame, bool rain, bool lightning);
     void SetPointLightUniforms(Program& p, const PostFxFrame& frame);
     void RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& frame);
-    bool RunFog(const PostFxFrame& frame);
+    void RunFog(const PostFxFrame& frame, float mist, float haze);
     void RunWorldStage(const FramebufferOGL& target, const PostFxFrame& frame);
     GLuint RunBloom(GLuint source, const PostFxSettings& settings);
     void DumpCapture(const FramebufferOGL& target);
