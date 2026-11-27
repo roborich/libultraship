@@ -2,6 +2,8 @@
 #pragma once
 
 #include <array>
+#include <chrono>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -10,21 +12,45 @@
 
 namespace Fast {
 
+struct PostFxOpaquePlan;
+struct PostFxWorldPlan;
+class PostFxDevTools;
+
 // Experimental deferred-style effects applied to the game framebuffer at G_POSTFX markers.
 // Owns all of its GL objects and restores any GL state it touches, so the backend's state caches stay valid.
 class PostFxOGL {
   public:
+    PostFxOGL();
+    ~PostFxOGL();
+    PostFxOGL(const PostFxOGL&) = delete;
+    PostFxOGL& operator=(const PostFxOGL&) = delete;
+
     void Apply(const FramebufferOGL& target, const PostFxFrame& frame);
+    // Attaches the G-buffer to the game framebuffer for the opaque world, then resolves and detaches it
+    bool BeginGBuffer(const FramebufferOGL& target);
+    void EndGBuffer(const FramebufferOGL& target);
 
   private:
+    friend class PostFxDevTools;
+
+    // Shared GLSL a program's fragment shader starts with
+    enum Prelude : uint32_t {
+        kCore = 1 << 0,
+        kShadows = 1 << 1,
+        kLights = 1 << 2,
+        kGBuffer = 1 << 3,
+    };
+
     struct Program {
-        std::string name;
-        const char* vsBody = nullptr;
-        const char* fsBody = nullptr;
-        bool withCommon = true;
+        const char* name;
+        const char* vsBody;
+        const char* fsBody;
+        uint32_t preludes;
         GLuint id = 0;
+        bool compiled = false; // Tried, whether or not it worked
         int64_t overrideMtime = -1;
-        std::unordered_map<std::string, GLint> uniforms;
+        // Keyed by the address of the name's string literal
+        std::unordered_map<const char*, GLint> uniforms;
 
         GLint Loc(const char* uniform);
     };
@@ -34,12 +60,23 @@ class PostFxOGL {
         int width = 0, height = 0;
     };
 
+    static constexpr int kMaxColorTargets = 3;
+
     struct Target {
         GLuint fbo = 0;
-        Texture color;
-        Texture color2; // Optional second and third MRT attachments
-        Texture color3;
-        Texture depth; // Optional depth-stencil attachment
+        std::array<Texture, kMaxColorTargets> colors;
+        Texture depth; // Optional depth attachment
+
+        const Texture& Color() const {
+            return colors[0];
+        }
+    };
+
+    // A depth-only render target holding several shadow views side by side
+    struct DepthAtlas {
+        GLuint fbo = 0;
+        Texture map;
+        bool complete = false;
     };
 
     struct SavedState {
@@ -47,104 +84,119 @@ class PostFxOGL {
         GLfloat polygonOffsetFactor, polygonOffsetUnits;
         GLint viewport[4], scissorBox[4];
         GLint boundTextures[16];
-        GLboolean blend, depthTest, scissorTest, cullFace, polygonOffset, depthMask;
+        GLboolean blend, depthTest, scissorTest, cullFace, polygonOffset, depthMask, depthClamp;
     };
 
     static SavedState SaveState();
     static void RestoreState(const SavedState& s);
+    static void SetPassState();
 
-    void EnsureResources(int width, int height, int shadowMapSize);
-    void EnsureTarget(Target& t, int width, int height, GLenum colorFormat, int colorCount, bool withDepth);
-    void EnsurePointShadowMap();
-    void EnsureSkyMap();
-    void EnsurePrograms();
+    bool Ready(Program& p);
     void CompileProgram(Program& p);
-    std::string LoadOverride(const std::string& name, int64_t* mtime) const;
+    void EnsureQuad();
+    void EnsureCasterBuffers();
+    void EnsureTarget(Target& t, int width, int height, std::initializer_list<GLenum> colorFormats, bool withDepth);
+    void EnsureDepthAtlas(DepthAtlas& atlas, int width, int height, const char* what);
+    bool EnsureGBuffer(int width, int height, uint32_t samples);
+    void AttachGBuffer(bool attach);
+    void ResolveGBuffer(const FramebufferOGL& target);
+    void DestroyTarget(Target& t);
+    void DestroyDepthAtlas(DepthAtlas& atlas);
 
-    void CaptureScene(const FramebufferOGL& source, Target& dest);
-    static float ComputeLightMatrix(const PostFxFrame& frame, const float dir[3], float radius, float depthRange,
-                                    int mapSize, float m[16]);
-    void BeginDepthPass();
+    void CaptureScene(const FramebufferOGL& source, Target& dest, bool color, bool depth);
+    void BeginDepthPass(const DepthAtlas& atlas, bool clampDepth);
+    void BeginDepthView(int x, int y, int size);
     void EndDepthPass();
     void UploadCasters(const PostFxFrame& frame);
-    void DrawCasters(const PostFxFrame& frame, const float viewProj[16], bool pointLight);
+    void DrawCasters(const PostFxFrame& frame, const float viewProj[16], bool pointLight, bool depthClamped);
     void RenderShadowMap(const PostFxFrame& frame);
     void RenderPointShadowMaps(const PostFxFrame& frame);
     void RenderSkyMaps(const PostFxFrame& frame, bool rain, bool lightning);
-    void SetPointLightUniforms(Program& p, const PostFxFrame& frame);
-    void RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& frame);
-    void RunFog(const PostFxFrame& frame, float mist, float haze);
-    void RunWorldStage(const FramebufferOGL& target, const PostFxFrame& frame);
-    GLuint RunBloom(GLuint source, const PostFxSettings& settings);
-    void DumpCapture(const FramebufferOGL& target);
-    void BeginTiming(int stage);
-    void EndTiming(int stage);
+    void RenderShadowInputs(const PostFxFrame& frame, const PostFxOpaquePlan& plan);
 
-    void UseProgram(Program& p, const PostFxFrame& frame);
+    void SetViewUniforms(Program& p, const PostFxFrame& frame);
+    void SetShadowUniforms(Program& p, const PostFxFrame& frame);
+    void SetGBufferUniforms(Program& p, const PostFxFrame& frame);
+    void SetPointLightUniforms(Program& p, const PostFxFrame& frame);
+    void SetWaterUniforms(Program& p, const PostFxParams& params);
     void BindTexture(int unit, GLuint texture);
     void DrawFullscreen(GLuint fbo, int width, int height);
 
-    Program mShadowProgram{ "shadow" };
-    Program mShadowCutoutProgram{ "shadow_cutout" };
-    Program mLightingProgram{ "lighting" };
-    Program mOpaqueCompositeProgram{ "opaque_composite" };
-    Program mFogProgram{ "fog" };
-    Program mWorldProgram{ "world" };
-    Program mDofProgram{ "dof" };
-    Program mBloomPrefilterProgram{ "bloom_prefilter" };
-    Program mBloomDownProgram{ "bloom_down" };
-    Program mBloomUpProgram{ "bloom_up" };
-    Program mFinalProgram{ "final" };
-    bool mProgramsInitialized = false;
-    uint32_t mReloadCheckCounter = 0;
+    void RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& frame);
+    void RunLightingPass(const PostFxFrame& frame, const PostFxOpaquePlan& plan);
+    void RunOpaqueComposite(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
+    void RunWorldStage(const FramebufferOGL& target, const PostFxFrame& frame);
+    void RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan);
+    GLuint RunWorldPass(const PostFxFrame& frame, const PostFxWorldPlan& plan, GLuint source, Target& dest);
+    GLuint RunDof(const PostFxFrame& frame, GLuint source, Target& dest);
+    GLuint RunBloom(GLuint source, const PostFxSettings& settings);
+    void RunFinal(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxWorldPlan& plan, GLuint source,
+                  GLuint bloom);
+
+    Program mShadowProgram;
+    Program mShadowCutoutProgram;
+    Program mGBufferResolveProgram;
+    Program mLightingProgram;
+    Program mOpaqueCompositeProgram;
+    Program mFogProgram;
+    Program mWorldProgram;
+    Program mDofProgram;
+    Program mBloomPrefilterProgram;
+    Program mBloomDownProgram;
+    Program mBloomUpProgram;
+    Program mFinalProgram;
+    std::array<Program*, 12> mPrograms;
 
     GLuint mVao = 0;
+    GLuint mMipSampler = 0; // Reads the scene copy's blurred mip levels for glossy reflections
     GLuint mCasterVao = 0;
     GLuint mCasterVbo = 0;
     GLuint mCutoutVao = 0;
     GLuint mCutoutVbo = 0;
+    GLint mMaxTextureSize = 0;
 
     int mWidth = 0, mHeight = 0;
     Target mOpaqueScene; // color + depth copy at the opaque stage
     Target mWorldScene;  // color + depth copy at the world stage
-    Target mLighting;    // MRT: AO/bounce, shadow terms and point light
-    Target mFog;         // Half resolution: rgb = light scattered by mist and haze, a = transmittance
+    Target mLighting;    // Half resolution MRT: local light and depth, bounce and AO, light direction and sun
+    Target mFog;         // Half resolution: rgb = light scattered by the air, a = transmittance
     Target mPingA, mPingB;
-    std::array<Target, 5> mBloomChain;
+    static constexpr int kBloomLevels = 5;
+    std::array<Target, kBloomLevels> mBloomChain;
 
-    GLuint mShadowFbo = 0;
-    Texture mShadowMap;
+    // Both sun shadow cascades side by side: [0] near and detailed, [1] far and coarse
+    static constexpr int kCascades = 2;
+    DepthAtlas mShadowAtlas;
     bool mShadowsValid = false;
-    bool mShadowFboComplete = false;
-    float mLightViewProj[2][16] = {};
-    float mShadowTexelWorld[2] = { 1.0f, 1.0f };
-    size_t mCutoutVertCount = 0;
+    float mLightViewProj[kCascades][16] = {};
+    float mShadowTexelWorld[kCascades] = { 1.0f, 1.0f };
 
     // Cube faces of up to POSTFX_MAX_POINT_SHADOWS lights in one atlas: a column per face, a row per light
-    GLuint mPointShadowFbo = 0;
-    Texture mPointShadowMap;
-    bool mPointShadowFboComplete = false;
+    DepthAtlas mPointShadowAtlas;
     float mPointFaceViewProj[POSTFX_MAX_POINT_SHADOWS * 6][16] = {};
     int mPointShadowSlot[POSTFX_MAX_POINT_LIGHTS] = {}; // Atlas row per light, -1 without a shadow
 
     // Two orthographic depth views side by side: [0] straight down, for where rain reaches, and [1] from the
     // current lightning strike
-    GLuint mSkyFbo = 0;
-    Texture mSkyMap;
-    bool mSkyFboComplete = false;
+    DepthAtlas mSkyAtlas;
     float mSkyViewProj[2][16] = {};
     bool mRainMapValid = false;
     bool mLightningMapValid = false;
 
-    uint32_t mFrame = 0;
+    // The opaque world's G-buffer from texture packs' LabPBR maps: [0] normal map tilt and AO, [1] material.
+    // Multisampled textures stand in while drawing when the game framebuffer uses MSAA.
+    std::array<Texture, 2> mGBuffer;
+    std::array<GLuint, 2> mGBufferMsaa{};
+    uint32_t mGBufferSamples = 0;
+    GLuint mGBufferResolveFbo = 0;
+    GLuint mGBufferCheckedFbo = 0; // Game framebuffer the current G-buffer is known to attach to
+    bool mGBufferValid = false;
 
-    struct StageTimer {
-        GLuint query = 0;
-        bool pending = false;
-        double totalMs = 0.0;
-        int samples = 0;
-    };
-    StageTimer mTimers[2];
+    uint32_t mFrame = 0;
+    std::chrono::steady_clock::time_point mStartTime;
+    float mTime = 0.0f; // Seconds, for animated effects
+
+    std::unique_ptr<PostFxDevTools> mDevTools;
 };
 
 } // namespace Fast

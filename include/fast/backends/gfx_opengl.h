@@ -32,7 +32,7 @@ class PostFxOGL;
 struct ShaderProgram {
     GLuint openglProgramId;
     uint8_t numInputs;
-    bool usedTextures[SHADER_MAX_TEXTURES];
+    bool usedTextures[SHADER_TEXTURE_SLOTS];
     uint8_t numFloats;
     GLint attribLocations[16];
     uint8_t attribSizes[16];
@@ -43,6 +43,8 @@ struct ShaderProgram {
     GLint texture_width_location;
     GLint texture_height_location;
     GLint texture_filtering_location;
+    GLint parallaxDepthLocation;
+    GLint materialMirrorLocation;
 };
 
 struct FramebufferOGL {
@@ -58,11 +60,14 @@ struct TextureInfo {
     uint16_t width;
     uint16_t height;
     uint16_t filtering;
+    bool mipmapped;
+    bool mirrorS, mirrorT; // The sampler mirrors every other repeat
 };
 
 class GfxRenderingAPIOGL final : public GfxRenderingAPI {
   public:
-    ~GfxRenderingAPIOGL() override = default;
+    GfxRenderingAPIOGL();
+    ~GfxRenderingAPIOGL() override;
     const char* GetName() override;
     int GetMaxTextureSize() override;
     GfxClipParameters GetClipParameters() override;
@@ -108,8 +113,12 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
     FilteringMode GetTextureFilter() override;
     void SetSrgbMode() override;
     ImTextureID GetTextureById(int id) override;
-    bool SupportsPostFx() override;
+    void UploadTextureMips(const TextureMipLevel* levels, size_t count) override;
+    PostFxCaps GetPostFxCaps() override;
     void ApplyPostFx(int fbId, const PostFxFrame& frame) override;
+    bool BeginPostFxGBuffer(int fbId, float parallaxDepth) override;
+    void EndPostFxGBuffer(int fbId) override;
+    void SetPostFxGBufferWrite(bool enable) override;
 
   private:
     void SetUniforms(ShaderProgram* prg) const;
@@ -117,14 +126,14 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
     void SetPerDrawUniforms();
 
     std::vector<TextureInfo> textures;
-    GLuint mCurrentTextureIds[SHADER_MAX_TEXTURES] = {};
-    GLuint mLastBoundTextures[SHADER_MAX_TEXTURES] = {};
+    GLuint mCurrentTextureIds[SHADER_TEXTURE_SLOTS] = {};
+    GLuint mLastBoundTextures[SHADER_TEXTURE_SLOTS] = {};
     uint8_t mCurrentTile;
     int8_t mLastActiveTexture = -1;
     int8_t mLastBlendEnabled = -1;
     int8_t mLastScissorEnabled = -1;
 
-    std::map<std::pair<uint64_t, uint32_t>, ShaderProgram> mShaderProgramPool;
+    std::map<std::pair<uint64_t, uint64_t>, ShaderProgram> mShaderProgramPool;
     ShaderProgram* mCurrentShaderProgram;
     ShaderProgram* mLastLoadedShader = nullptr;
 
@@ -145,7 +154,11 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
     GLuint mPixelDepthFb = 0;
     size_t mPixelDepthRbSize = 0;
 
-    std::shared_ptr<PostFxOGL> mPostFx;
+    std::unique_ptr<PostFxOGL> mPostFx;
+    bool mPostFxGBufferActive = false;
+    float mParallaxDepth = 0.0f;
+    PostFxOGL& PostFx();
+    void SetGBufferBlend(bool enable);
 };
 
 } // namespace Fast

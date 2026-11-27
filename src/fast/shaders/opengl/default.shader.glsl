@@ -49,6 +49,12 @@
         @end
     @end
 
+    @if(o_normal_map)
+        @{attr} vec3 aFromEye;
+        @{out} vec3 vFromEye;
+        @{update_floats(3)}
+    @end
+
     void main() {
         @for(i in 0..2)
             @if(o_textures[i])
@@ -73,6 +79,9 @@
         @for(i in 0..o_inputs)
             vInput@{i + 1} = aInput@{i + 1};
         @end
+        @if(o_normal_map)
+            vFromEye = aFromEye;
+        @end
         gl_Position = aVtxPos;
         @if(opengles)
             gl_Position.z *= 0.3f;
@@ -80,7 +89,11 @@
     }
 @else
     @if(core_opengl || opengles)
-    out vec4 vOutColor;
+    layout(location = 0) out vec4 vOutColor;
+    // Post-fx G-buffer, only attached while the opaque world draws: a normal map's tilt as a world-space offset
+    // along the surface plus its AO, and the material map. Zero means the surface has none.
+    layout(location = 1) out vec4 vOutNormal;
+    layout(location = 2) out vec4 vOutMaterial;
     @end
 
     @for(i in 0..2)
@@ -117,6 +130,162 @@
 
     @if(o_blend[0]) uniform sampler2D uTexBlend0;
     @if(o_blend[1]) uniform sampler2D uTexBlend1;
+
+    @if(o_normal_map)
+    uniform sampler2D uTexNormal0;
+    uniform vec2 uMaterialMirror; // 1 on each axis the texture mirrors every other repeat
+    @{attr} vec3 vFromEye; // World position relative to the eye
+
+    // How texture coordinates change along the surface, per world unit. Found from how they and the world position
+    // change across the screen, so models need no tangents.
+    void TextureGradients(vec2 uv, out vec3 gradU, out vec3 gradV) {
+        vec3 dp1 = dFdx(vFromEye);
+        vec3 dp2 = dFdy(vFromEye);
+        vec2 duv1 = dFdx(uv);
+        vec2 duv2 = dFdy(uv);
+        vec3 n = cross(dp1, dp2);
+        vec3 dp2perp = cross(dp2, n);
+        vec3 dp1perp = cross(n, dp1);
+        float invArea = 1.0 / max(dot(n, n), 1e-30);
+        gradU = (dp2perp * duv1.x + dp1perp * duv2.x) * invArea;
+        gradV = (dp2perp * duv1.y + dp1perp * duv2.y) * invArea;
+    }
+
+    @if(o_parallax)
+    uniform float uParallaxDepth;
+
+    float ParallaxDepthAt(vec2 uv, float lod) {
+        return 1.0 - textureLod(uTexNormal0, uv, lod).a;
+    }
+
+    // Where along a parallax shift the view ray meets the height map: 0 at the surface, 1 at the deepest. Steps cross
+    // about two texels each at the mip level sampled, marching a blurrier level where that would take too many, so
+    // thin grooves turn shallower at grazing angles rather than serrated. The step that crosses is then halved a few
+    // times and interpolated, which lands steep walls in place and keeps gentle slopes smooth.
+    float ParallaxCrossing(vec2 uv, vec2 shift, vec2 dx, vec2 dy) {
+        const int MAX_STEPS = 48;
+        const float MIN_STEPS = 3.0;
+        vec2 size = vec2(textureSize(uTexNormal0, 0));
+        vec2 dxTexels = dx * size;
+        vec2 dyTexels = dy * size;
+        float lod = max(0.5 * log2(max(max(dot(dxTexels, dxTexels), dot(dyTexels, dyTexels)), 1e-12)), 0.0);
+        float texels = length(shift * size);
+        lod = max(lod, log2(max(texels / (2.0 * float(MAX_STEPS)), 1e-6)));
+        float stepFrac = 1.0 / clamp(ceil(texels * exp2(-lod) * 0.5), MIN_STEPS, float(MAX_STEPS));
+
+        float prevFrac = 0.0;
+        float prevDepth = 0.0;
+        float frac = 0.0;
+        float depth = ParallaxDepthAt(uv, lod);
+        for (int i = 0; i < MAX_STEPS; i++) {
+            if (frac >= depth) {
+                break;
+            }
+            prevFrac = frac;
+            prevDepth = depth;
+            frac += stepFrac;
+            depth = ParallaxDepthAt(uv + shift * frac, lod);
+        }
+        if (frac <= 0.0) {
+            return 0.0;
+        }
+        for (int i = 0; i < 3; i++) {
+            float mid = 0.5 * (prevFrac + frac);
+            float midDepth = ParallaxDepthAt(uv + shift * mid, lod);
+            if (mid < midDepth) {
+                prevFrac = mid;
+                prevDepth = midDepth;
+            } else {
+                frac = mid;
+                depth = midDepth;
+            }
+        }
+        float above = prevDepth - prevFrac;
+        float below = frac - depth;
+        return mix(prevFrac, frac, above / max(above + below, 1e-5));
+    }
+
+    // Parallax occlusion: follows the view ray down into the surface, until it passes below the normal map's height
+    // (alpha, 255 at the surface), and has the textures sampled there instead
+    vec2 ParallaxUv(vec2 uv, vec3 gradU, vec3 gradV) {
+        // Screen-space derivatives come first, as they are undefined once a pixel has returned early
+        vec3 n = cross(dFdx(vFromEye), dFdy(vFromEye));
+        vec2 dx = dFdx(uv);
+        vec2 dy = dFdy(uv);
+        if (uParallaxDepth <= 0.0 || dot(n, n) < 1e-30) {
+            return uv;
+        }
+        vec3 v = normalize(vFromEye);
+        float facing = abs(dot(v, normalize(n)));
+        // Skipped where the depth would shift the texture by less than a pixel, and faded out edge-on
+        float pixels = uParallaxDepth / max(max(length(dx), length(dy)), 1e-8);
+        float fade = smoothstep(0.5, 2.0, pixels) * smoothstep(0.1, 0.25, facing);
+        if (fade <= 0.0) {
+            return uv;
+        }
+        float worldPerUv = inversesqrt(max(length(gradU) * length(gradV), 1e-30));
+        vec2 shift = vec2(dot(v, gradU), dot(v, gradV)) * (worldPerUv / facing * uParallaxDepth * fade);
+        return uv + shift * ParallaxCrossing(uv, shift, dx, dy);
+    }
+    @end
+
+    // LabPBR normal map: X right and Y down the image (DirectX), blue is AO. A mirrored repeat shows the image
+    // flipped, so its tilt along that axis flips back.
+    // Mip levels follow the unshifted coordinates, which change smoothly where parallax steps
+    vec4 NormalMapGBuffer(vec2 uv, vec2 uvRaw, vec3 gradU, vec3 gradV) {
+        vec4 map = textureGrad(uTexNormal0, uv, dFdx(uvRaw), dFdy(uvRaw));
+        vec2 xy = (map.rg * 2.0 - 1.0) * (1.0 - 2.0 * uMaterialMirror * mod(floor(uv), 2.0));
+        vec3 tDir = gradU * inversesqrt(max(dot(gradU, gradU), 1e-30));
+        vec3 bDir = gradV * inversesqrt(max(dot(gradV, gradV), 1e-30));
+        vec3 offset = tDir * xy.x + bDir * xy.y;
+        return vec4(clamp(offset * 0.5 + 0.5, 0.0, 1.0), max(map.b, 1.0 / 255.0));
+    }
+    @end
+
+    @if(o_specular_map)
+    uniform sampler2D uTexSpecular0;
+
+    // LabPBR material map: smoothness, F0 or metal, porosity or subsurface scattering, and emission (0 for none, as
+    // uploaded). Smoothness and emission are amounts and filter smoothly. F0 and porosity hold codes, which blending
+    // would turn into other materials, so they come from the nearest texel of the nearest mip level.
+    vec4 SpecularMapAt(vec2 uv, vec2 uvRaw) {
+        vec2 dx = dFdx(uvRaw);
+        vec2 dy = dFdy(uvRaw);
+        vec2 size = vec2(textureSize(uTexSpecular0, 0));
+        vec2 dxTexels = dx * size;
+        vec2 dyTexels = dy * size;
+        // The level follows the less squeezed axis, as anisotropic filtering does, so a floor seen at a grazing angle
+        // keeps its materials apart
+        const float MAX_ANISOTROPY_LEVELS = 4.0;
+        float lenX = dot(dxTexels, dxTexels);
+        float lenY = dot(dyTexels, dyTexels);
+        float lodMajor = 0.5 * log2(max(max(lenX, lenY), 1e-12));
+        float lodMinor = 0.5 * log2(max(min(lenX, lenY), 1e-12));
+        float lod = max(lodMinor, lodMajor - MAX_ANISOTROPY_LEVELS);
+        float level = clamp(floor(lod + 0.5), 0.0, floor(log2(max(size.x, size.y))));
+        vec2 levelSize = max(floor(size * exp2(-level)), vec2(1.0));
+        vec4 amounts = textureGrad(uTexSpecular0, uv, dx, dy);
+        vec4 codes = textureLod(uTexSpecular0, (floor(uv * levelSize) + 0.5) / levelSize, level);
+        return vec4(amounts.r, codes.g, codes.b, amounts.a);
+    }
+
+    // What the G-buffer holds of the map. Emission moves up a step so that zero there means no material map. LabPBR
+    // metals of 238 and up reflect in the texture's own color, which the lit frame no longer has: their code is
+    // spread over those values by how bright the texture is.
+    vec4 SpecularMapGBuffer(vec4 map, vec3 albedo) {
+        const float FIRST_ALBEDO_METAL = 238.0;
+        float f0 = map.g;
+        if (f0 > (FIRST_ALBEDO_METAL - 0.5) / 255.0) {
+            float luma = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
+            f0 = (FIRST_ALBEDO_METAL + floor(clamp(luma, 0.0, 1.0) * (255.0 - FIRST_ALBEDO_METAL) + 0.5)) / 255.0;
+        }
+        return vec4(map.r, f0, map.b, min(map.a, 254.0 / 255.0) + 1.0 / 255.0);
+    }
+
+    float SpecularMapEmission(vec4 map) {
+        return min(map.a * (255.0 / 254.0), 1.0);
+    }
+    @end
 
     uniform int frame_count;
     uniform float noise_scale;
@@ -172,15 +341,25 @@
 
                 vec2 texSize@{i} = TEX_SIZE(@{i});
 
+                @if(o_normal_map && i == o_material_tex)
+                    vec3 gradU, gradV;
+                    TextureGradients(vTexCoord@{i}, gradU, gradV);
+                @end
+                @if(o_parallax && i == o_material_tex)
+                    vec2 texCoord@{i} = ParallaxUv(vTexCoord@{i}, gradU, gradV);
+                @else
+                    vec2 texCoord@{i} = vTexCoord@{i};
+                @end
+
                 @if(!s && !t)
-                    vec2 vTexCoordAdj@{i} = vTexCoord@{i};
+                    vec2 vTexCoordAdj@{i} = texCoord@{i};
                 @else
                     @if(s && t)
-                        vec2 vTexCoordAdj@{i} = clamp(vTexCoord@{i}, 0.5 / texSize@{i}, vec2(vTexClampS@{i}, vTexClampT@{i}));
+                        vec2 vTexCoordAdj@{i} = clamp(texCoord@{i}, 0.5 / texSize@{i}, vec2(vTexClampS@{i}, vTexClampT@{i}));
                     @elseif(s)
-                        vec2 vTexCoordAdj@{i} = vec2(clamp(vTexCoord@{i}.s, 0.5 / texSize@{i}.s, vTexClampS@{i}), vTexCoord@{i}.t);
+                        vec2 vTexCoordAdj@{i} = vec2(clamp(texCoord@{i}.s, 0.5 / texSize@{i}.s, vTexClampS@{i}), texCoord@{i}.t);
                     @else
-                        vec2 vTexCoordAdj@{i} = vec2(vTexCoord@{i}.s, clamp(vTexCoord@{i}.t, 0.5 / texSize@{i}.t, vTexClampT@{i}));
+                        vec2 vTexCoordAdj@{i} = vec2(texCoord@{i}.s, clamp(texCoord@{i}.t, 0.5 / texSize@{i}.t, vTexClampT@{i}));
                     @end
                 @end
 
@@ -204,6 +383,14 @@
                     texVal@{i} = mix(texVal@{i}, blendVal@{i}, maskVal@{i}.a);
                 @end
             @end
+        @end
+
+        // Post-fx G-buffer values are found here, as screen-space derivatives are undefined after a discard
+        @if(o_normal_map)
+            vec4 normalOut = NormalMapGBuffer(vTexCoordAdj@{o_material_tex}, vTexCoord@{o_material_tex}, gradU, gradV);
+        @end
+        @if(o_specular_map)
+            vec4 specularMap = SpecularMapAt(vTexCoordAdj@{o_material_tex}, vTexCoord@{o_material_tex});
         @end
 
         @if(o_alpha) 
@@ -251,6 +438,10 @@
 
         texel = WRAP(texel, -0.51, 1.51);
         texel = clamp(texel, 0.0, 1.0);
+        @if(o_specular_map)
+            // Emissive parts of the texture glow in its own color, whatever light the game gives them
+            texel.rgb = mix(texel.rgb, texVal@{o_material_tex}.rgb, SpecularMapEmission(specularMap));
+        @end
         // TODO discard if alpha is 0?
         @if(o_fog)
             @if(o_alpha)
@@ -288,6 +479,17 @@
 
         @if(srgb_mode)
             @{vOutColor} = fromLinear(@{vOutColor});
+        @end
+
+        @if(o_normal_map)
+            @{vOutNormal} = normalOut;
+        @else
+            @{vOutNormal} = vec4(0.0);
+        @end
+        @if(o_specular_map)
+            @{vOutMaterial} = SpecularMapGBuffer(specularMap, texVal@{o_material_tex}.rgb);
+        @else
+            @{vOutMaterial} = vec4(0.0);
         @end
 
         @if(o_prim_depth)

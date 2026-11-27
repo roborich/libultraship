@@ -25,6 +25,7 @@ typedef enum PostFxDebugView {
     POSTFX_DEBUG_POINT_LIGHTS,
     POSTFX_DEBUG_WETNESS,
     POSTFX_DEBUG_FOG,
+    POSTFX_DEBUG_MATERIALS,
 } PostFxDebugView;
 
 typedef struct PostFxWaterPlane {
@@ -37,8 +38,9 @@ typedef struct PostFxPointLight {
     float pos[3];
     float color[3];
     float radius;
-    // Last game tick's values, blended toward pos and radius on interpolated frames
+    // Last game tick's values, blended toward pos, color and radius on interpolated frames
     float prevPos[3];
+    float prevColor[3];
     float prevRadius;
     uint8_t castsShadow; // At most POSTFX_MAX_POINT_SHADOWS lights per frame
 } PostFxPointLight;
@@ -59,7 +61,11 @@ typedef struct PostFxSettings {
     uint8_t lightning;
     uint8_t groundMist;
     uint8_t lightHalos;
-    uint8_t debugView; // PostFxDebugView
+    uint8_t materialMaps; // LabPBR normal and material maps from texture packs
+    uint8_t normalMaps;   // Their "_n" maps
+    uint8_t specularMaps; // Their "_s" maps
+    uint8_t parallax;     // Parallax occlusion from normal map heights
+    uint8_t debugView;    // PostFxDebugView
 
     int32_t shadowMapSize;
     float shadowStrength;
@@ -86,6 +92,9 @@ typedef struct PostFxSettings {
     float mistDensity;
     float mistHeight; // World units over which the mist thins out above the ground
     float haloStrength;
+    float normalMapStrength;
+    float specularStrength; // Highlights and reflections from material maps
+    float parallaxDepth;    // Surface depth that normal map heights span, relative to the default
 } PostFxSettings;
 
 typedef struct PostFxParams {
@@ -103,7 +112,6 @@ typedef struct PostFxParams {
     float ambientColor[3];
     uint8_t hasSun;      // Outdoors with a sky light; gates shadows and god rays
     float focusDistance; // World units from the eye to the focus point (DoF)
-    float time;          // Seconds, for animated effects
 
     int32_t numWaterPlanes;
     PostFxWaterPlane waterPlanes[POSTFX_MAX_WATER_PLANES];

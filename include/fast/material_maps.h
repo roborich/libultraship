@@ -1,0 +1,65 @@
+#pragma once
+
+#include <future>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+#include "fast/backends/gfx_rendering_api.h"
+#include "fast/resource/type/Texture.h"
+
+namespace Fast {
+
+// A texture's LabPBR companion textures from a texture pack, each null where the pack has none
+struct MaterialMaps {
+    std::shared_ptr<Fast::Texture> normal;   // "_n"
+    std::shared_ptr<Fast::Texture> specular; // "_s"
+    bool hasHeight = false;                  // The normal map's alpha holds heights for parallax
+};
+
+// A texture's mip levels, largest first, and the pixels of the levels built here
+struct MipChain {
+    std::vector<TextureMipLevel> levels;
+    std::vector<std::vector<uint8_t>> storage;
+};
+
+// Averages each 2x2 block, which suits a normal map's tilt, AO and height
+MipChain BuildNormalMapMips(const uint8_t* rgba, uint32_t width, uint32_t height);
+
+// A LabPBR material map's green and blue hold codes rather than amounts: named metals from 230 up in green, and
+// porosity up to 64 against subsurface scattering above it in blue. Averaging across those would invent materials, so
+// smaller levels keep whichever kind fills most of each block. Emission's 255 ("none") becomes 0 so it averages too.
+MipChain BuildSpecularMapMips(const uint8_t* rgba, uint32_t width, uint32_t height);
+
+// Finds texture packs' LabPBR maps, which sit next to the texture they belong to at the same path plus "_n" or "_s".
+// They load in the background, and the texture draws without them until they are ready.
+class MaterialMapCache {
+  public:
+    // The maps of the texture at texPath, or null while they load and when it has none
+    const MaterialMaps* Find(std::string_view texPath);
+    // Invalidates every pointer Find returned
+    void Clear();
+
+  private:
+    using Future = std::shared_future<std::shared_ptr<Ship::IResource>>;
+
+    struct Entry {
+        Future normal;
+        Future specular;
+        MaterialMaps maps;
+        bool loaded = false;
+    };
+
+    struct PathHash {
+        using is_transparent = void;
+        size_t operator()(std::string_view path) const {
+            return std::hash<std::string_view>()(path);
+        }
+    };
+
+    std::unordered_map<std::string, Entry, PathHash, std::equal_to<>> mEntries;
+};
+
+} // namespace Fast

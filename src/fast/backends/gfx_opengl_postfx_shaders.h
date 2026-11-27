@@ -1,6 +1,6 @@
 #pragma once
 
-// Built-in GLSL for the experimental post-fx passes. Each fragment body is appended to kPostFxCommon.
+// Built-in GLSL for the experimental post-fx passes. Each fragment body follows the preludes its program asks for.
 // Set LUS_POSTFX_SHADER_DIR to a folder holding <name>.glsl files to override (and hot-reload) any of them.
 
 namespace Fast::PostFxShaders {
@@ -66,7 +66,22 @@ void main() {
 }
 )";
 
-static const char* kPostFxCommon = R"(
+// Multisampled G-buffer targets hold codes, which averaging samples would corrupt, so one sample is kept
+static const char* kGBufferResolveFs = R"(
+uniform sampler2DMS uNormalSamples;
+uniform sampler2DMS uMaterialSamples;
+layout(location = 0) out vec4 outNormal;
+layout(location = 1) out vec4 outMaterial;
+void main() {
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    outNormal = texelFetch(uNormalSamples, p, 0);
+    outMaterial = texelFetch(uMaterialSamples, p, 0);
+}
+)";
+
+// The camera, the game's fog and light, and the helpers every pass shares.
+// DEPTH_SCALE is how much of the depth range the game's shader draws into.
+static const char* kPreludeCore = R"(
 in vec2 vUv;
 
 uniform mat4 uViewProj;
@@ -81,42 +96,55 @@ uniform float uTime;
 uniform int uFrame;
 uniform int uDebugView;
 
-// Two shadow cascades side by side in one atlas: [0] near and detailed, [1] far and coarse
-uniform mat4 uLightViewProj[2];
 uniform vec3 uLightDir;
 uniform vec3 uLightColor;
 uniform vec3 uAmbientColor;
 uniform float uHasSun;
-uniform float uShadowSoftness;
-uniform float uShadowTexel[2];
-
-// Two orthographic depth views side by side: [0] straight down, for where rain reaches, [1] from the lightning
-uniform sampler2DShadow uSkyMap;
-uniform mat4 uSkyViewProj[2];
-uniform float uRainMapValid;
-uniform vec3 uLightningDir;
-uniform float uLightningFlash; // 0 when no strike is lighting the scene
-
-// Local lights (torches, flames, fairies) with the game's falloff, color * (1 - (d / r)^2)
-const int MAX_POINT_LIGHTS = 8;
-uniform int uPointCount;
-uniform vec3 uPointPos[MAX_POINT_LIGHTS];
-uniform vec3 uPointColor[MAX_POINT_LIGHTS];
-uniform float uPointRadius[MAX_POINT_LIGHTS];
 
 const float PI = 3.14159265;
+const float GOLDEN_ANGLE = 2.39996;
+const float NO_SURFACE = 1e9; // Distance and view depth of the sky
+
+// PostFxDebugView
+const int DEBUG_NONE = 0;
+const int DEBUG_SHADOW = 1;
+const int DEBUG_AO = 2;
+const int DEBUG_GI = 3;
+const int DEBUG_NORMALS = 4;
+const int DEBUG_WORLD_POS = 5;
+const int DEBUG_WATER = 6;
+const int DEBUG_SHADOW_MAP = 7;
+const int DEBUG_POINT_LIGHTS = 8;
+const int DEBUG_WETNESS = 9;
+const int DEBUG_FOG = 10;
+const int DEBUG_MATERIALS = 11;
+
+vec4 ClipAt(vec2 fragCoord, float depth) {
+    vec2 ndc = (fragCoord - uViewport.xy) / uViewport.zw * 2.0 - 1.0;
+    return vec4(ndc, (depth * 2.0 - 1.0) / DEPTH_SCALE, 1.0);
+}
+
+// xyz = world position, w = linear view depth
+vec4 UnprojectDepth(vec2 fragCoord, float depth) {
+    vec4 w = uClipToWorld * ClipAt(fragCoord, depth);
+    return vec4(w.xyz, 1.0) / w.w;
+}
 
 vec3 Unproject(vec2 fragCoord, float depth) {
-    vec2 ndc = (fragCoord - uViewport.xy) / uViewport.zw * 2.0 - 1.0;
-    vec4 w = uClipToWorld * vec4(ndc, depth * 2.0 - 1.0, 1.0);
-    return w.xyz / w.w;
+    return UnprojectDepth(fragCoord, depth).xyz;
+}
+
+// Linear view depth alone, which takes one row of the matrix
+float LinearDepth(vec2 fragCoord, float depth) {
+    vec4 row = vec4(uClipToWorld[0].w, uClipToWorld[1].w, uClipToWorld[2].w, uClipToWorld[3].w);
+    return 1.0 / dot(row, ClipAt(fragCoord, depth));
 }
 
 // xy = framebuffer pixel, z = depth [0, 1], w = clip w (linear view depth)
 vec4 Project(vec3 world) {
     vec4 clip = uViewProj * vec4(world, 1.0);
     vec3 ndc = clip.xyz / clip.w;
-    return vec4((ndc.xy * 0.5 + 0.5) * uViewport.zw + uViewport.xy, ndc.z * 0.5 + 0.5, clip.w);
+    return vec4((ndc.xy * 0.5 + 0.5) * uViewport.zw + uViewport.xy, ndc.z * DEPTH_SCALE * 0.5 + 0.5, clip.w);
 }
 
 float ViewDepth(vec3 world) {
@@ -134,8 +162,21 @@ bool OutsideViewport(vec2 fragCoord) {
     return any(lessThan(fragCoord, uViewport.xy)) || any(greaterThanEqual(fragCoord, uViewport.xy + uViewport.zw));
 }
 
-float IsSky(float depth) {
-    return step(0.99999, depth);
+bool IsSky(float depth) {
+    return depth >= 0.99999;
+}
+
+// The view ray through a pixel, and how far along it the surface at that depth is
+struct ViewRay {
+    vec3 dir;
+    float dist;
+};
+
+ViewRay RayThrough(vec2 fragCoord, float depth) {
+    // The sky has no position, so its ray aims at a point just short of the far plane
+    vec3 toSurface = Unproject(fragCoord, min(depth, 0.5 + 0.4999 * DEPTH_SCALE)) - uEye;
+    float dist = length(toSurface);
+    return ViewRay(toSurface / dist, IsSky(depth) ? NO_SURFACE : dist);
 }
 
 float Hash12(vec2 p) {
@@ -156,14 +197,95 @@ float InterleavedGradientNoise(vec2 fragCoord) {
     return fract(52.9829189 * fract(dot(fragCoord, vec2(0.06711056, 0.00583715))));
 }
 
+// Per-pixel noise that also changes every frame, for effects whose grain should not sit still
+float FrameNoise(vec2 fragCoord) {
+    return InterleavedGradientNoise(fragCoord + float(uFrame % 64) * 5.588238);
+}
+
 float Luma(vec3 c) {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
-vec2 Rotate(vec2 v, float a) {
+mat2 Rotation(float a) {
     float s = sin(a), c = cos(a);
-    return vec2(c * v.x - s * v.y, s * v.x + c * v.y);
+    return mat2(c, s, -s, c);
 }
+
+// Schlick's fresnel weight: 0 head-on, 1 at a grazing angle
+float FresnelWeight(float cosTheta) {
+    float f = 1.0 - clamp(cosTheta, 0.0, 1.0);
+    float f2 = f * f;
+    return f2 * f2 * f;
+}
+
+// Henyey-Greenstein scattering toward the viewer, relative to scattering evenly in every direction
+float Phase(float g, float cosTheta) {
+    return (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * cosTheta, 1.5);
+}
+
+// A value past the knee eases toward the limit instead of clipping at it
+vec3 SoftKnee(vec3 value, vec3 knee, vec3 limit) {
+    vec3 room = max(limit - knee, 1e-3);
+    vec3 over = max(value - knee, 0.0);
+    return min(value, knee) + room * (1.0 - exp(-over / room));
+}
+
+vec3 SkyColor(vec3 dir) {
+    vec3 zenith = uFogColor * vec3(0.75, 0.85, 1.1) + vec3(0.02, 0.04, 0.08);
+    return mix(uFogColor, zenith, clamp(dir.y * 1.5, 0.0, 1.0));
+}
+
+// xyz = world position, w = linear view depth of a depth texture's pixel
+vec4 PosAt(sampler2D depthTex, ivec2 p) {
+    ivec2 q = clamp(p, ivec2(0), ivec2(uTexSize) - 1);
+    return UnprojectDepth(vec2(q) + 0.5, texelFetch(depthTex, q, 0).r);
+}
+
+// The surface normal from its depth. Picks the flatter neighbor on each axis so silhouettes don't smear normals;
+// at the edge of the texture there is only one.
+vec3 ReconstructNormal(sampler2D depthTex, ivec2 p, vec4 center) {
+    ivec2 last = ivec2(uTexSize) - 1;
+    vec4 l = PosAt(depthTex, p + ivec2(-1, 0));
+    vec4 r = PosAt(depthTex, p + ivec2(1, 0));
+    vec4 d = PosAt(depthTex, p + ivec2(0, -1));
+    vec4 u = PosAt(depthTex, p + ivec2(0, 1));
+    bool left = p.x >= last.x || (p.x > 0 && abs(l.w - center.w) < abs(r.w - center.w));
+    bool down = p.y >= last.y || (p.y > 0 && abs(d.w - center.w) < abs(u.w - center.w));
+    vec3 dx = left ? center.xyz - l.xyz : r.xyz - center.xyz;
+    vec3 dy = down ? center.xyz - d.xyz : u.xyz - center.xyz;
+    vec3 c = cross(dx, dy);
+    float len2 = dot(c, c);
+    if (len2 <= 0.0) {
+        return normalize(uEye - center.xyz);
+    }
+    vec3 n = c * inversesqrt(len2);
+    return dot(n, uEye - center.xyz) < 0.0 ? -n : n;
+}
+)";
+
+// The sun's shadow cascades, and the sky map's views of where rain and lightning reach
+static const char* kPreludeShadows = R"(
+// Two shadow cascades side by side in one atlas: [0] near and detailed, [1] far and coarse
+uniform mat4 uLightViewProj[2];
+uniform float uShadowSoftness;
+uniform float uShadowTexel[2];
+uniform float uShadowsValid;
+
+// Two orthographic depth views side by side: [0] straight down, for where rain reaches, [1] from the lightning
+uniform sampler2DShadow uSkyMap;
+uniform mat4 uSkyViewProj[2];
+uniform float uRainMapValid;
+uniform vec3 uLightningDir;
+uniform float uLightningFlash; // 0 when no strike is lighting the scene
+
+const float FAR_CASCADE_BIAS = 0.001;
+const float SKY_MAP_BIAS = 0.0004;
+
+const vec2 kDisk12[12] = vec2[](vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.696, 0.457), vec2(-0.203, 0.621),
+                                vec2(0.962, -0.195), vec2(0.473, -0.480), vec2(0.519, 0.767), vec2(0.185, -0.893),
+                                vec2(0.507, 0.064), vec2(0.896, 0.412), vec2(-0.322, -0.933), vec2(-0.792, -0.598));
+const vec2 kDisk8[8] = vec2[](vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.203, 0.621), vec2(0.962, -0.195),
+                              vec2(0.519, 0.767), vec2(0.185, -0.893), vec2(0.896, 0.412), vec2(-0.792, -0.598));
 
 vec3 ShadowCoord(int cascade, vec3 world) {
     vec4 lp = uLightViewProj[cascade] * vec4(world, 1.0);
@@ -176,34 +298,54 @@ float CascadeEdge(vec3 uvz) {
     return uvz.z > 1.0 ? -1.0 : min(e.x, e.y);
 }
 
-// Single hardware-compared tap, clamped inside the cascade's half of the atlas
-float ShadowTap(sampler2DShadow shadowMap, int cascade, vec2 uv, float z) {
-    vec2 texel = vec2(1.0) / vec2(textureSize(shadowMap, 0));
-    vec2 atlasUv = vec2((clamp(uv.x, 0.0, 1.0) + float(cascade)) * 0.5, clamp(uv.y, 0.0, 1.0));
-    float lo = float(cascade) * 0.5 + texel.x;
-    atlasUv.x = clamp(atlasUv.x, lo, lo + 0.5 - 2.0 * texel.x);
-    return texture(shadowMap, vec3(atlasUv, z));
+// Single hardware-compared tap, clamped inside one half of a two-view atlas. atlasTexel is a texel of the atlas.
+float AtlasTap(sampler2DShadow atlas, int view, vec2 uv, float z, float atlasTexel) {
+    float lo = float(view) * 0.5 + atlasTexel;
+    float x = clamp((clamp(uv.x, 0.0, 1.0) + float(view)) * 0.5, lo, lo + 0.5 - 2.0 * atlasTexel);
+    return textureLod(atlas, vec3(x, clamp(uv.y, 0.0, 1.0), z), 0.0);
+}
+
+// A single tap of the far cascade, for effects that march through the air. 1 when lit or outside the cascade.
+float FarCascadeTap(sampler2DShadow shadowMap, vec3 world, float atlasTexel) {
+    vec3 uvz = ShadowCoord(1, world);
+    return CascadeEdge(uvz) > 0.0 ? AtlasTap(shadowMap, 1, uvz.xy, uvz.z - FAR_CASCADE_BIAS, atlasTexel) : 1.0;
 }
 
 // Hardware-compared PCF over a rotated Poisson disk. Returns 1 when fully lit.
-float SampleCascade(sampler2DShadow shadowMap, int cascade, vec3 world, vec3 normal, float nDotL, float noise) {
+float SampleCascade(sampler2DShadow shadowMap, int cascade, vec3 world, vec3 normal, float nDotL, mat2 rot) {
     vec3 offsetPos = world + normal * uShadowTexel[cascade] * (1.5 + 2.0 * (1.0 - abs(nDotL)));
     vec3 uvz = ShadowCoord(cascade, offsetPos);
-
-    const vec2 disk[12] = vec2[](vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.696, 0.457),
-                                 vec2(-0.203, 0.621), vec2(0.962, -0.195), vec2(0.473, -0.480),
-                                 vec2(0.519, 0.767), vec2(0.185, -0.893), vec2(0.507, 0.064),
-                                 vec2(0.896, 0.412), vec2(-0.322, -0.933), vec2(-0.792, -0.598));
     // In cascade space a texel is twice as wide as in the atlas
-    vec2 texel = vec2(2.0, 1.0) / vec2(textureSize(shadowMap, 0));
+    vec2 atlasTexel = vec2(1.0) / vec2(textureSize(shadowMap, 0));
+    vec2 texel = atlasTexel * vec2(2.0, 1.0);
     float bias = texel.y * 0.5;
-    float angle = noise * 2.0 * PI;
     float lit = 0.0;
     for (int i = 0; i < 12; i++) {
-        vec2 o = Rotate(disk[i], angle) * uShadowSoftness * texel;
-        lit += ShadowTap(shadowMap, cascade, uvz.xy + o, uvz.z - bias);
+        vec2 o = rot * kDisk12[i] * uShadowSoftness * texel;
+        lit += AtlasTap(shadowMap, cascade, uvz.xy + o, uvz.z - bias, atlasTexel.x);
     }
     return lit / 12.0;
+}
+
+// Uses the near cascade where it covers the point, cross-fading into the far one near its border
+float SampleShadow(sampler2DShadow shadowMap, vec3 world, vec3 normal, float noise) {
+    const float NEAR_BLEND = 0.1; // Width of the cross-fade, in the near cascade's [0, 1] space
+    const float FAR_FADE = 0.08;  // Width over which shadows fade out at the far cascade's border
+    float nDotL = dot(normal, uLightDir);
+    mat2 rot = Rotation(noise * 2.0 * PI);
+    float nearEdge = CascadeEdge(ShadowCoord(0, world));
+    float nearLit = nearEdge > 0.0 ? SampleCascade(shadowMap, 0, world, normal, nDotL, rot) : 1.0;
+    if (nearEdge > NEAR_BLEND) {
+        return nearLit;
+    }
+
+    float farEdge = CascadeEdge(ShadowCoord(1, world));
+    if (farEdge <= 0.0) {
+        return 1.0;
+    }
+    float farLit = SampleCascade(shadowMap, 1, world, normal, nDotL, rot);
+    farLit = mix(1.0, farLit, smoothstep(0.0, FAR_FADE, farEdge));
+    return nearEdge > 0.0 ? mix(farLit, nearLit, nearEdge / NEAR_BLEND) : farLit;
 }
 
 // How open a point is toward one of the sky map's views: 1 when nothing above it blocks that view
@@ -213,52 +355,24 @@ float SkyVisibility(int view, vec3 world, float radiusTexels, float noise) {
     if (CascadeEdge(uvz) <= 0.0) {
         return 1.0;
     }
-    const vec2 disk[8] = vec2[](vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.203, 0.621), vec2(0.962, -0.195),
-                                vec2(0.519, 0.767), vec2(0.185, -0.893), vec2(0.896, 0.412), vec2(-0.792, -0.598));
-    vec2 texel = vec2(2.0, 1.0) / vec2(textureSize(uSkyMap, 0));
-    float angle = noise * 2.0 * PI;
+    vec2 atlasTexel = vec2(1.0) / vec2(textureSize(uSkyMap, 0));
+    vec2 radius = atlasTexel * vec2(2.0, 1.0) * radiusTexels;
+    mat2 rot = Rotation(noise * 2.0 * PI);
     float lit = 0.0;
     for (int i = 0; i < 8; i++) {
-        lit += ShadowTap(uSkyMap, view, uvz.xy + Rotate(disk[i], angle) * radiusTexels * texel, uvz.z - 0.0004);
+        lit += AtlasTap(uSkyMap, view, uvz.xy + rot * kDisk8[i] * radius, uvz.z - SKY_MAP_BIAS, atlasTexel.x);
     }
     return lit / 8.0;
 }
+)";
 
-vec3 PosFromDepth(sampler2D depthTex, ivec2 p) {
-    ivec2 q = clamp(p, ivec2(0), ivec2(uTexSize) - 1);
-    return Unproject(vec2(q) + 0.5, texelFetch(depthTex, q, 0).r);
-}
-
-// Picks the flatter neighbor on each axis so silhouettes don't smear normals
-vec3 ReconstructNormal(sampler2D depthTex, ivec2 p, vec3 center) {
-    vec3 l = PosFromDepth(depthTex, p + ivec2(-1, 0));
-    vec3 r = PosFromDepth(depthTex, p + ivec2(1, 0));
-    vec3 d = PosFromDepth(depthTex, p + ivec2(0, -1));
-    vec3 u = PosFromDepth(depthTex, p + ivec2(0, 1));
-    float z = ViewDepth(center);
-    vec3 dx = abs(ViewDepth(l) - z) < abs(ViewDepth(r) - z) ? center - l : r - center;
-    vec3 dy = abs(ViewDepth(d) - z) < abs(ViewDepth(u) - z) ? center - d : u - center;
-    vec3 n = normalize(cross(dx, dy));
-    return dot(n, uEye - center) < 0.0 ? -n : n;
-}
-
-// Uses the near cascade where it covers the point, cross-fading into the far one near its border
-float SampleShadow(sampler2DShadow shadowMap, vec3 world, vec3 normal, float noise) {
-    float nDotL = dot(normal, uLightDir);
-    float nearEdge = CascadeEdge(ShadowCoord(0, world));
-    float nearLit = nearEdge > 0.0 ? SampleCascade(shadowMap, 0, world, normal, nDotL, noise) : 1.0;
-    if (nearEdge > 0.1) {
-        return nearLit;
-    }
-
-    float farEdge = CascadeEdge(ShadowCoord(1, world));
-    if (farEdge <= 0.0) {
-        return 1.0;
-    }
-    float farLit = SampleCascade(shadowMap, 1, world, normal, nDotL, noise);
-    farLit = mix(1.0, farLit, smoothstep(0.0, 0.08, farEdge));
-    return nearEdge > 0.0 ? mix(farLit, nearLit, nearEdge / 0.1) : farLit;
-}
+// Local lights (torches, flames, fairies) with the game's falloff, color * (1 - (d / r)^2)
+static const char* kPreludeLights = R"(
+const int MAX_POINT_LIGHTS = 8;
+uniform int uPointCount;
+uniform vec3 uPointPos[MAX_POINT_LIGHTS];
+uniform vec3 uPointColor[MAX_POINT_LIGHTS];
+uniform float uPointRadius[MAX_POINT_LIGHTS];
 
 // Glow in the air around each local light: the light scattered along the view ray up to the first surface, with a
 // soft core so it stays bright near the light and fades over its range. Integrated exactly, so it never flickers.
@@ -287,9 +401,151 @@ vec3 Halos(vec3 dir, float sceneDist) {
 }
 )";
 
-// Opaque stage, pass 1: shadow, ambient occlusion, bounce and point light at half resolution.
-// Out0: rgb = bounce light, a = AO (1 = open). Out1: r = sun visibility (1 = lit), g = n.l, b = view depth,
-// a = lightning. Out2: rgb = point light.
+// The G-buffer texture packs' LabPBR maps are drawn into: [normal] rgb = the normal map's tilt as a world-space offset
+// along the surface, a = its AO; [material] the "_s" map with emission moved up a step. Zero alpha means no map.
+static const char* kPreludeGBuffer = R"(
+uniform sampler2D uGBufferNormal;
+uniform sampler2D uGBufferMaterial;
+uniform float uGBufferValid;
+uniform float uNormalMapStrength;
+uniform float uSpecularStrength;
+
+struct GBufferTexel {
+    vec4 normal;
+    vec4 material;
+};
+
+GBufferTexel GBufferAt(ivec2 p) {
+    if (uGBufferValid < 0.5) {
+        return GBufferTexel(vec4(0.0), vec4(0.0));
+    }
+    return GBufferTexel(texelFetch(uGBufferNormal, p, 0), texelFetch(uGBufferMaterial, p, 0));
+}
+
+bool HasMaps(GBufferTexel g) {
+    return g.normal.a > 0.0 || g.material.a > 0.0;
+}
+
+// The surface normal with its texture's normal map applied, rebuilt around n, the normal without the map
+vec3 MappedNormal(GBufferTexel g, vec3 n) {
+    if (g.normal.a <= 0.0) {
+        return n;
+    }
+    vec3 offset = g.normal.rgb * 2.0 - 1.0;
+    offset -= n * dot(offset, n);
+    float tilt = min(dot(offset, offset), 1.0);
+    // Never fully flat against the surface, so the sum can't vanish
+    return normalize(n * sqrt(max(1.0 - tilt, 1e-4)) + offset * uNormalMapStrength);
+}
+
+// Occlusion painted into the normal map, 1 without one
+float MappedAo(GBufferTexel g) {
+    return g.normal.a <= 0.0 ? 1.0 : mix(1.0, g.normal.a, min(uNormalMapStrength, 1.0));
+}
+
+// How much the normal map's tilt changes between neighboring pixels. Detail finer than a pixel can't show as sharp
+// highlights without flickering, so it widens them instead (geometric specular anti-aliasing).
+float NormalMapVariance(GBufferTexel g, ivec2 p) {
+    if (g.normal.a <= 0.0) {
+        return 0.0;
+    }
+    ivec2 last = textureSize(uGBufferNormal, 0) - 1;
+    vec4 x = texelFetch(uGBufferNormal, min(p + ivec2(1, 0), last), 0);
+    vec4 y = texelFetch(uGBufferNormal, min(p + ivec2(0, 1), last), 0);
+    vec3 dx = x.a > 0.0 ? (x.rgb - g.normal.rgb) * 2.0 : vec3(0.0);
+    vec3 dy = y.a > 0.0 ? (y.rgb - g.normal.rgb) * 2.0 : vec3(0.0);
+    return 0.25 * (dot(dx, dx) + dot(dy, dy)) * uNormalMapStrength * uNormalMapStrength;
+}
+
+// A texture's LabPBR material map, decoded. Surfaces without one are rough and dull, which leaves them as they were.
+struct Material {
+    bool valid;
+    float smoothness; // Perceptual
+    float alpha;      // GGX roughness
+    vec3 f0;          // Reflectance head-on; metals reflect in color
+    bool metal;
+    float porosity;
+    float sss; // Subsurface scattering: how much light passes through
+    float emission;
+};
+
+// LabPBR's F0 values: up to 229 are reflectances, 230 to 237 name metals, and from 238 up the metal reflects in its
+// texture's color, here with the brightness of that color in the code
+const float FIRST_METAL = 230.0;
+const float FIRST_ALBEDO_METAL = 238.0;
+const float LAST_POROSITY = 64.0; // Above it, blue is subsurface scattering
+const float MAX_SPECULAR_VARIANCE = 0.18;
+
+const vec3 kMetalF0[8] = vec3[8](vec3(0.56, 0.57, 0.58), // Iron
+                                 vec3(1.00, 0.71, 0.29), // Gold
+                                 vec3(0.91, 0.92, 0.92), // Aluminum
+                                 vec3(0.55, 0.56, 0.55), // Chrome
+                                 vec3(0.95, 0.64, 0.54), // Copper
+                                 vec3(0.63, 0.63, 0.63), // Lead
+                                 vec3(0.67, 0.64, 0.59), // Platinum
+                                 vec3(0.95, 0.93, 0.88)  // Silver
+);
+
+// litColor is the surface as the game drew it, the only color left of it. A metal reflecting in its own color takes
+// the hue from it and the brightness from its code, so it reflects the same in shade as in the sun.
+Material MaterialFrom(GBufferTexel g, ivec2 p, vec3 litColor) {
+    Material m = Material(false, 0.0, 1.0, vec3(0.04), false, 0.0, 0.0, 0.0);
+    if (g.material.a <= 0.0) {
+        return m;
+    }
+    m.valid = true;
+    m.smoothness = g.material.r;
+    float alpha = max((1.0 - m.smoothness) * (1.0 - m.smoothness), 0.02);
+    m.alpha = sqrt(min(alpha * alpha + min(2.0 * NormalMapVariance(g, p), MAX_SPECULAR_VARIANCE), 1.0));
+    float f0 = floor(g.material.g * 255.0 + 0.5);
+    if (f0 >= FIRST_ALBEDO_METAL) {
+        m.metal = true;
+        float brightness = (f0 - FIRST_ALBEDO_METAL) / (255.0 - FIRST_ALBEDO_METAL);
+        m.f0 = clamp(litColor / max(Luma(litColor), 1e-3) * brightness, 0.0, 1.0);
+    } else if (f0 >= FIRST_METAL) {
+        m.metal = true;
+        m.f0 = kMetalF0[int(f0 - FIRST_METAL)];
+    } else {
+        m.f0 = vec3(g.material.g);
+    }
+    float b = g.material.b * 255.0;
+    bool porous = b < LAST_POROSITY + 0.5;
+    m.porosity = porous ? b / LAST_POROSITY : 0.0;
+    m.sss = porous ? 0.0 : (b - LAST_POROSITY - 1.0) / (255.0 - LAST_POROSITY - 1.0);
+    m.emission = max(g.material.a * 255.0 - 1.0, 0.0) / 254.0;
+    return m;
+}
+
+// GGX reflectance toward v of light arriving along l, with Schlick fresnel and Smith visibility. The light's own
+// falloff with the angle it arrives at is left to the caller.
+vec3 SpecularLobe(vec3 n, vec3 v, vec3 l, float alpha, vec3 f0) {
+    float nl = max(dot(n, l), 0.0);
+    if (nl <= 0.0) {
+        return vec3(0.0);
+    }
+    vec3 h = normalize(v + l);
+    float nv = max(dot(n, v), 1e-3);
+    float nh = max(dot(n, h), 0.0);
+    float a2 = alpha * alpha;
+    float d = nh * nh * (a2 - 1.0) + 1.0;
+    float k = alpha * 0.5;
+    float vis = 0.25 / ((nl * (1.0 - k) + k) * (nv * (1.0 - k) + k));
+    vec3 fresnel = f0 + (1.0 - f0) * FresnelWeight(dot(v, h));
+    return min(a2 / (PI * d * d) * vis * fresnel, vec3(16.0));
+}
+
+// How much more (or less) light from dir the mapped surface catches than the flat one. The game's own lighting
+// already shades the flat surface, so the map only scales it.
+float NormalMapShade(vec3 mapped, vec3 n, vec3 dir) {
+    const float k = 0.3; // Keeps light at grazing angles from blowing the ratio up
+    return clamp((max(dot(mapped, dir), 0.0) + k) / (max(dot(n, dir), 0.0) + k), 0.3, 1.7);
+}
+)";
+
+// Opaque stage, pass 1: shadow, ambient occlusion, bounce and local light at half resolution.
+// outLight: rgb = light from local lights and lightning, a = view depth.
+// outBounce: rgb = bounce light, a = AO (1 = open).
+// outSun: rgb = the direction local light comes from (0.5 at rest), a = sun visibility (1 = lit).
 static const char* kLightingFs = R"(
 uniform sampler2D uSceneColor;
 uniform sampler2D uSceneDepth;
@@ -298,23 +554,20 @@ uniform float uShadowsOn;
 uniform float uAoOn;
 uniform float uBounceOn;
 uniform float uAoRadius;
+uniform float uPointScale;     // Strength of local lights, with how much they stand out in this scene's light
+uniform vec3 uLightningLight;  // Color of the strike at its current brightness
 
 const int MAX_POINT_SHADOWS = 4;
 uniform int uPointSlot[MAX_POINT_LIGHTS]; // Shadow atlas row, -1 without a shadow
 uniform mat4 uPointFaceViewProj[MAX_POINT_SHADOWS * 6];
 uniform sampler2DShadow uPointShadowMap;
 
-layout(location = 0) out vec4 outAo;
-layout(location = 1) out vec4 outShadow;
-layout(location = 2) out vec4 outPoint;
+layout(location = 0) out vec4 outLight;
+layout(location = 1) out vec4 outBounce;
+layout(location = 2) out vec4 outSun;
 
-float DepthAt(ivec2 p) {
-    return texelFetch(uSceneDepth, clamp(p, ivec2(0), ivec2(uTexSize) - 1), 0).r;
-}
-
-vec3 PosAt(ivec2 p) {
-    return Unproject(vec2(p) + 0.5, DepthAt(p));
-}
+const float SKY_VIEW_DEPTH = 60000.0; // Fits a half float
+const float SELF_SHADOW_START = -0.02; // n.l where a face turned from the sun starts to catch its light
 
 // The cube face looking along the major axis of the light-to-point direction
 int CubeFace(vec3 d) {
@@ -329,7 +582,9 @@ int CubeFace(vec3 d) {
 }
 
 // PCF in one light's row of the cube face atlas. Returns 1 when fully lit.
-float SamplePointShadow(int light, vec3 pos, vec3 n, float noise) {
+float SamplePointShadow(int light, vec3 pos, vec3 n, mat2 rot) {
+    const float BIAS = 0.0002;
+    const float RADIUS_TEXELS = 1.5;
     int slot = uPointSlot[light];
     vec3 lightPos = uPointPos[light];
     float faceTexels = float(textureSize(uPointShadowMap, 0).y) / float(MAX_POINT_SHADOWS);
@@ -340,22 +595,19 @@ float SamplePointShadow(int light, vec3 pos, vec3 n, float noise) {
     vec4 clip = uPointFaceViewProj[slot * 6 + face] * vec4(p, 1.0);
     vec3 uvz = clip.xyz / clip.w * 0.5 + 0.5;
 
-    const vec2 disk[8] = vec2[](vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.203, 0.621), vec2(0.962, -0.195),
-                                vec2(0.519, 0.767), vec2(0.185, -0.893), vec2(0.896, 0.412), vec2(-0.792, -0.598));
     vec2 tile = vec2(1.0 / 6.0, 1.0 / float(MAX_POINT_SHADOWS));
     float faceTexel = 1.0 / faceTexels;
-    float angle = noise * 2.0 * PI;
     float lit = 0.0;
     for (int i = 0; i < 8; i++) {
-        vec2 uv = clamp(uvz.xy + Rotate(disk[i], angle) * 1.5 * faceTexel, faceTexel, 1.0 - faceTexel);
+        vec2 uv = clamp(uvz.xy + rot * kDisk8[i] * RADIUS_TEXELS * faceTexel, faceTexel, 1.0 - faceTexel);
         vec2 atlasUv = (vec2(float(face), float(slot)) + uv) * tile;
-        lit += texture(uPointShadowMap, vec3(atlasUv, uvz.z - 0.0002));
+        lit += textureLod(uPointShadowMap, vec3(atlasUv, uvz.z - BIAS), 0.0);
     }
     return lit / 8.0;
 }
 
-// Local lights with the game's falloff, color * (1 - (d / r)^2), lighting faces turned toward them
-vec3 PointLight(vec3 pos, vec3 n, float noise) {
+// Local lights lighting faces turned toward them. dirSum gathers where the light comes from, weighted by brightness.
+vec3 PointLight(vec3 pos, vec3 n, mat2 rot, inout vec3 dirSum) {
     vec3 total = vec3(0.0);
     for (int i = 0; i < uPointCount; i++) {
         vec3 toLight = uPointPos[i] - pos;
@@ -364,14 +616,17 @@ vec3 PointLight(vec3 pos, vec3 n, float noise) {
         if (falloff <= 0.0) {
             continue;
         }
-        float nDotL = clamp(dot(n, toLight / max(dist, 1e-3)), 0.0, 1.0);
+        vec3 dir = toLight / max(dist, 1e-3);
+        float nDotL = clamp(dot(n, dir), 0.0, 1.0);
         if (nDotL <= 0.0) {
             continue;
         }
-        float visibility = uPointSlot[i] >= 0 ? SamplePointShadow(i, pos, n, noise) : 1.0;
-        total += uPointColor[i] * falloff * nDotL * visibility;
+        float visibility = uPointSlot[i] >= 0 ? SamplePointShadow(i, pos, n, rot) : 1.0;
+        vec3 light = uPointColor[i] * falloff * nDotL * visibility;
+        total += light;
+        dirSum += dir * Luma(light);
     }
-    return total;
+    return total * uPointScale;
 }
 
 // A lightning strike lights everything turned toward it that it can see
@@ -383,72 +638,82 @@ float Lightning(vec3 pos, vec3 n, float noise) {
     return nDotL * SkyVisibility(1, pos + n * 8.0, 1.0, noise);
 }
 
+// Occlusion (a) and the light bouncing off the occluders (rgb), from hemisphere samples around n that are rotated
+// per pixel and resolved by the composite's blur
+vec4 BounceAndAo(vec4 pos, vec3 n, float noise) {
+    const int SAMPLES = 12;
+    const float DEPTH_BIAS = 2.0;
+    vec3 t = normalize(abs(n.y) < 0.99 ? cross(n, vec3(0.0, 1.0, 0.0)) : cross(n, vec3(1.0, 0.0, 0.0)));
+    vec3 b = cross(n, t);
+    float occlusion = 0.0;
+    float weightSum = 0.0;
+    vec3 bounce = vec3(0.0);
+    for (int i = 0; i < SAMPLES; i++) {
+        float fi = (float(i) + noise) / float(SAMPLES);
+        float r = sqrt(fi);
+        float a = fi * float(SAMPLES) * GOLDEN_ANGLE;
+        vec3 dir = (t * cos(a) * r + b * sin(a) * r + n * sqrt(1.0 - r * r)) * uAoRadius * mix(0.15, 1.0, fi * fi);
+        vec4 sp = Project(pos.xyz + dir);
+        if (sp.x < 0.0 || sp.y < 0.0 || sp.x >= uTexSize.x || sp.y >= uTexSize.y) {
+            continue;
+        }
+        ivec2 sPix = ivec2(sp.xy);
+        vec4 hit = PosAt(uSceneDepth, sPix);
+        weightSum += 1.0;
+        if (hit.w >= sp.w - DEPTH_BIAS) {
+            continue;
+        }
+        float occluded = smoothstep(0.0, 1.0, uAoRadius / max(abs(pos.w - hit.w), 1e-3));
+        occlusion += occluded;
+        if (uBounceOn > 0.5 && occluded > 0.0) {
+            // Light bouncing off the occluder, weighted by how much it faces us
+            float cosTheta = max(dot(normalize(hit.xyz - pos.xyz + 1e-4), n), 0.0);
+            bounce += texelFetch(uSceneColor, sPix, 0).rgb * occluded * cosTheta;
+        }
+    }
+    return weightSum > 0.0 ? vec4(bounce, weightSum - occlusion) / weightSum : vec4(0.0, 0.0, 0.0, 1.0);
+}
+
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy) * 2;
-    float depth = DepthAt(p);
-    if (IsSky(depth) > 0.5 || OutsideViewport(vec2(p) + 0.5)) {
-        outAo = vec4(0.0, 0.0, 0.0, 1.0);
-        outShadow = vec4(1.0, 1.0, 60000.0, 0.0);
-        outPoint = vec4(0.0);
+    float depth = texelFetch(uSceneDepth, clamp(p, ivec2(0), ivec2(uTexSize) - 1), 0).r;
+    outLight = vec4(0.0, 0.0, 0.0, SKY_VIEW_DEPTH);
+    outBounce = vec4(0.0, 0.0, 0.0, 1.0);
+    outSun = vec4(0.5, 0.5, 0.5, 1.0);
+    if (IsSky(depth) || OutsideViewport(vec2(p) + 0.5)) {
+        return;
+    }
+    vec4 pos = UnprojectDepth(vec2(p) + 0.5, depth);
+    outLight.a = min(pos.w, SKY_VIEW_DEPTH);
+    // Nothing shows on surfaces the game's fog has swallowed
+    if (FogFactor(pos.xyz) >= 0.999 && uDebugView == DEBUG_NONE) {
         return;
     }
 
-    vec3 pos = Unproject(vec2(p) + 0.5, depth);
     vec3 n = ReconstructNormal(uSceneDepth, p, pos);
     float noise = InterleavedGradientNoise(gl_FragCoord.xy);
 
     float visibility = 1.0;
-    float nDotL = dot(n, uLightDir);
     if (uShadowsOn > 0.5 && uHasSun > 0.5) {
-        visibility = SampleShadow(uShadowMap, pos, n, noise);
-        // Faces turned from the light are in their own shadow
-        visibility *= smoothstep(-0.02, 0.12, nDotL);
+        // Faces turned from the light are in their own shadow, whatever the shadow map says
+        float nDotL = dot(n, uLightDir);
+        visibility = nDotL > SELF_SHADOW_START
+                         ? SampleShadow(uShadowMap, pos.xyz, n, noise) * smoothstep(SELF_SHADOW_START, 0.12, nDotL)
+                         : 0.0;
     }
-
-    float ao = 1.0;
-    vec3 bounce = vec3(0.0);
     if (uAoOn > 0.5 || uBounceOn > 0.5) {
-        // Hemisphere samples around n, rotated per pixel and resolved by the composite blur
-        vec3 t = normalize(abs(n.y) < 0.99 ? cross(n, vec3(0.0, 1.0, 0.0)) : cross(n, vec3(1.0, 0.0, 0.0)));
-        vec3 b = cross(n, t);
-        float viewZ = ViewDepth(pos);
-        const int SAMPLES = 12;
-        float occlusion = 0.0;
-        float weightSum = 0.0;
-        for (int i = 0; i < SAMPLES; i++) {
-            float fi = float(i) + noise;
-            float r = sqrt(fi / float(SAMPLES));
-            float a = fi * 2.39996;
-            float h = sqrt(1.0 - r * r);
-            float scale = mix(0.15, 1.0, (fi / float(SAMPLES)) * (fi / float(SAMPLES)));
-            vec3 dir = (t * cos(a) * r + b * sin(a) * r + n * h) * uAoRadius * scale;
-            vec3 s = pos + dir;
-            vec4 sp = Project(s);
-            if (sp.x < 0.0 || sp.y < 0.0 || sp.x >= uTexSize.x || sp.y >= uTexSize.y) {
-                continue;
-            }
-            ivec2 sPix = ivec2(sp.xy);
-            vec3 hit = PosAt(sPix);
-            float hitZ = ViewDepth(hit);
-            float range = smoothstep(0.0, 1.0, uAoRadius / max(abs(viewZ - hitZ), 1e-3));
-            float occluded = (hitZ < sp.w - 2.0) ? range : 0.0;
-            occlusion += occluded;
-            weightSum += 1.0;
-
-            // Light bouncing off the occluder, weighted by how much it faces us
-            vec3 toHit = hit - pos;
-            float cosTheta = max(dot(normalize(toHit + 1e-4), n), 0.0);
-            bounce += texelFetch(uSceneColor, sPix, 0).rgb * occluded * cosTheta;
-        }
-        if (weightSum > 0.0) {
-            ao = 1.0 - occlusion / weightSum;
-            bounce /= weightSum;
-        }
+        outBounce = BounceAndAo(pos, n, noise);
     }
 
-    outAo = vec4(bounce, ao);
-    outShadow = vec4(visibility, nDotL * 0.5 + 0.5, min(ViewDepth(pos), 60000.0), Lightning(pos, n, noise));
-    outPoint = vec4(PointLight(pos, n, noise), 1.0);
+    vec3 dirSum = vec3(0.0);
+    vec3 light = PointLight(pos.xyz, n, Rotation(noise * 2.0 * PI), dirSum);
+    vec3 lightning = uLightningLight * Lightning(pos.xyz, n, noise);
+    light += lightning;
+    dirSum += uLightningDir * Luma(lightning);
+    float dirLen = length(dirSum);
+
+    outLight.rgb = light;
+    outSun = vec4(dirLen > 1e-6 ? dirSum / dirLen * 0.5 + 0.5 : vec3(0.5), visibility);
 }
 )";
 
@@ -456,168 +721,239 @@ void main() {
 static const char* kOpaqueCompositeFs = R"(
 uniform sampler2D uSceneColor;
 uniform sampler2D uSceneDepth;
-uniform sampler2D uAoTex;
-uniform sampler2D uShadowTex;
-uniform sampler2D uPointTex;
-uniform float uPointStrength;
+uniform sampler2D uLightTex;
+uniform sampler2D uBounceTex;
+uniform sampler2D uSunTex;
+uniform float uLocalLightOn;
 uniform float uShadowStrength;
 uniform float uAoStrength;
 uniform float uBounceStrength;
-uniform float uLightningStrength;
 
 out vec4 fragColor;
 
-// Light added to a surface eases into white past a knee instead of clipping, so bright surfaces keep their texture and
-// overlapping lights don't stack into a flat white patch
-vec3 SoftAdd(vec3 base, vec3 added) {
-    vec3 start = max(base, vec3(0.7));
-    vec3 room = max(1.0 - start, 1e-3);
-    vec3 over = max(base + added - start, 0.0);
-    return min(base + added, start) + room * (1.0 - exp(-over / room));
+const float LIGHT_KNEE = 0.7;  // Where added light starts easing into white
+const float METAL_DIFFUSE = 0.75;// Share of its diffuse light a polished metal keeps
+
+// The half resolution lighting terms at a full resolution pixel
+struct Lighting {
+    vec3 light;    // Local lights and lightning
+    vec3 lightDir; // Where that light comes from, or zero
+    vec3 bounce;
+    float ao;
+    float visibility; // Of the sun
+};
+
+// Depth-aware 4x4 tent filter of the half resolution terms, which also smooths their per-pixel noise. Half
+// resolution pixel q was lit at full resolution pixel 2q.
+Lighting UpsampleLighting(ivec2 p, float viewZ) {
+    bool useBounce = uAoStrength > 0.0 || uBounceStrength > 0.0;
+    ivec2 halfSize = textureSize(uLightTex, 0);
+    vec2 center = vec2(p) * 0.5;
+    ivec2 base = ivec2(floor(center)) - 1;
+    float depthScale = 1.0 / max(viewZ * 0.02, 1.0);
+    vec4 lightSum = vec4(0.0);
+    vec4 bounceSum = vec4(0.0);
+    vec4 sunSum = vec4(0.0);
+    float wSum = 0.0;
+    for (int y = 0; y < 4; y++) {
+        for (int x = 0; x < 4; x++) {
+            ivec2 q = base + ivec2(x, y);
+            vec2 tent = max(1.0 - abs(vec2(q) - center) * 0.5, 0.0);
+            q = clamp(q, ivec2(0), halfSize - 1);
+            vec4 light = texelFetch(uLightTex, q, 0);
+            float dz = (light.a - viewZ) * depthScale;
+            float closeness = 1.0 / (1.0 + dz * dz);
+            float w = tent.x * tent.y * closeness * closeness;
+            lightSum += light * w;
+            sunSum += texelFetch(uSunTex, q, 0) * w;
+            if (useBounce) {
+                bounceSum += texelFetch(uBounceTex, q, 0) * w;
+            }
+            wSum += w;
+        }
+    }
+    if (wSum < 1e-3) {
+        // No neighbor at this depth (thin silhouettes): fall back to the nearest texel
+        ivec2 q = clamp(p / 2, ivec2(0), halfSize - 1);
+        lightSum = texelFetch(uLightTex, q, 0);
+        sunSum = texelFetch(uSunTex, q, 0);
+        bounceSum = texelFetch(uBounceTex, q, 0);
+        wSum = 1.0;
+    }
+    vec3 dir = sunSum.rgb / wSum * 2.0 - 1.0;
+    Lighting l;
+    l.light = lightSum.rgb / wSum * uLocalLightOn;
+    l.lightDir = dot(dir, dir) > 0.04 ? normalize(dir) : vec3(0.0);
+    l.bounce = useBounce ? bounceSum.rgb / wSum : vec3(0.0);
+    l.ao = useBounce ? bounceSum.a / wSum : 1.0;
+    l.visibility = sunSum.a / wSum;
+    return l;
+}
+
+// Highlights from the sun and local lights, light through thin materials, and nothing darkening the parts that glow
+vec3 ApplyMaterial(vec3 result, vec3 color, Material mat, Lighting l, vec3 mapped, vec3 v, float keep) {
+    vec3 spec = vec3(0.0);
+    if (uHasSun > 0.5) {
+        spec += SpecularLobe(mapped, v, uLightDir, mat.alpha, mat.f0) * max(dot(mapped, uLightDir), 0.0) *
+                uLightColor * l.visibility;
+    }
+    if (l.lightDir != vec3(0.0)) {
+        // Local light already carries how squarely it lands on the surface
+        spec += SpecularLobe(mapped, v, l.lightDir, mat.alpha, mat.f0) * l.light;
+    }
+    result += spec * uSpecularStrength * keep;
+    // Thin, translucent materials let sunlight through: they glow when it is behind them, and some of it reaches
+    // them in shadow
+    if (mat.sss > 0.0 && uHasSun > 0.5) {
+        float behind = pow(max(dot(-v, uLightDir), 0.0), 3.0);
+        result += color * uLightColor * mat.sss * (0.15 + 0.85 * behind) * mix(0.35, 1.0, l.visibility) * keep;
+    }
+    return mix(result, color, mat.emission);
+}
+
+vec3 DebugView(vec3 result, Lighting l, vec3 mapped, vec3 pos, Material mat) {
+    if (uDebugView == DEBUG_SHADOW) {
+        return vec3(l.visibility);
+    } else if (uDebugView == DEBUG_AO) {
+        return vec3(l.ao);
+    } else if (uDebugView == DEBUG_GI) {
+        return l.bounce;
+    } else if (uDebugView == DEBUG_NORMALS) {
+        return mapped * 0.5 + 0.5;
+    } else if (uDebugView == DEBUG_WORLD_POS) {
+        return fract(pos / 100.0);
+    } else if (uDebugView == DEBUG_POINT_LIGHTS) {
+        return l.light;
+    } else if (uDebugView == DEBUG_MATERIALS) {
+        // Smoothness in red, reflectance in green (full for metals), porosity or subsurface scattering in blue, and
+        // emission in white
+        vec3 view = vec3(mat.smoothness, mat.metal ? 1.0 : min(mat.f0.g * 5.0, 1.0), mat.porosity + mat.sss);
+        return mat.valid ? view + mat.emission : vec3(0.0);
+    }
+    return result;
 }
 
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
     vec3 color = texelFetch(uSceneColor, p, 0).rgb;
     float depth = texelFetch(uSceneDepth, p, 0).r;
-    if ((IsSky(depth) > 0.5 && uDebugView == 0) || OutsideViewport(gl_FragCoord.xy)) {
+    if ((IsSky(depth) && uDebugView == DEBUG_NONE) || OutsideViewport(gl_FragCoord.xy)) {
         fragColor = vec4(color, 1.0);
         return;
     }
 
-    vec3 pos = Unproject(vec2(p) + 0.5, depth);
-    float viewZ = ViewDepth(pos);
-
-    // Depth-aware 4x4 upsample of the half resolution terms, which also smooths their per-pixel noise
-    ivec2 halfSize = textureSize(uShadowTex, 0);
-    ivec2 base = ivec2(floor((vec2(p) + 0.5) * 0.5 - 0.5));
-    vec4 aoSum = vec4(0.0);
-    vec3 pointSum = vec3(0.0);
-    float shadowSum = 0.0;
-    float lightningSum = 0.0;
-    float wSum = 1e-4;
-    for (int y = -1; y < 3; y++) {
-        for (int x = -1; x < 3; x++) {
-            ivec2 q = clamp(base + ivec2(x, y), ivec2(0), halfSize - 1);
-            vec4 sh = texelFetch(uShadowTex, q, 0);
-            float w = exp(-abs(sh.b - viewZ) / max(viewZ * 0.02, 1.0));
-            aoSum += texelFetch(uAoTex, q, 0) * w;
-            pointSum += texelFetch(uPointTex, q, 0).rgb * w;
-            shadowSum += sh.r * w;
-            lightningSum += sh.a * w;
-            wSum += w;
-        }
-    }
-    if (wSum < 0.01) {
-        // No neighbor at this depth (thin silhouettes): fall back to the nearest texel
-        ivec2 q = clamp(ivec2(vec2(p) * 0.5), ivec2(0), halfSize - 1);
-        aoSum = texelFetch(uAoTex, q, 0);
-        pointSum = texelFetch(uPointTex, q, 0).rgb;
-        shadowSum = texelFetch(uShadowTex, q, 0).r;
-        lightningSum = texelFetch(uShadowTex, q, 0).a;
-        wSum = 1.0;
-    }
-    vec4 aoBounce = aoSum / wSum;
-    float visibility = shadowSum / wSum;
-    float ao = aoBounce.a;
-    vec3 bounce = aoBounce.rgb;
+    vec4 pos = UnprojectDepth(vec2(p) + 0.5, depth);
+    Lighting l = UpsampleLighting(p, pos.w);
 
     // Effects fade into the N64 fog the same way the geometry does
-    float fogKeep = 1.0 - FogFactor(pos);
+    float fogKeep = 1.0 - FogFactor(pos.xyz);
 
     // In shadow a surface keeps only its ambient share of the light
     vec3 total = uAmbientColor + uLightColor + vec3(1e-3);
-    vec3 shadowTint = clamp(uAmbientColor / total, 0.0, 1.0);
-    shadowTint = mix(vec3(1.0), shadowTint, uShadowStrength);
-    vec3 lit = mix(shadowTint, vec3(1.0), visibility);
-    lit = mix(vec3(1.0), lit, fogKeep);
+    vec3 shadowTint = mix(vec3(1.0), clamp(uAmbientColor / total, 0.0, 1.0), uShadowStrength);
+    vec3 lit = mix(shadowTint, vec3(1.0), l.visibility);
 
-    // Local lights add to the light a surface already has, so they stand out more in a dim scene: night, or indoors.
-    // Gauged from the ambient light alone, which is the same on both sides of a shadow edge.
-    float pointGain = clamp(0.5 / max(Luma(uAmbientColor), 1e-3), 1.0, 4.0);
-    vec3 point = pointSum / wSum * uPointStrength * pointGain * fogKeep;
-    // Cold white light from the strike, which casts its own hard shadows
-    vec3 lightning = vec3(0.8, 0.87, 1.0) * 1.6 * uLightningFlash * uLightningStrength * (lightningSum / wSum) * fogKeep;
-    point += lightning;
-
-    float aoTerm = mix(1.0, ao, uAoStrength * fogKeep);
-    vec3 result = SoftAdd(color * lit * aoTerm, color * point * aoTerm) + bounce * (color + 0.05) * uBounceStrength * fogKeep;
-
-    if (uDebugView == 1) {
-        result = vec3(visibility);
-    } else if (uDebugView == 2) {
-        result = vec3(ao);
-    } else if (uDebugView == 3) {
-        result = bounce;
-    } else if (uDebugView == 4) {
-        result = texelFetch(uShadowTex, ivec2(vec2(p) * 0.5), 0).ggg;
-    } else if (uDebugView == 5) {
-        result = fract(pos / 100.0);
-    } else if (uDebugView == 8) {
-        result = point;
+    // Normal maps shade at full resolution, around the flat normal the half resolution terms were lit with
+    GBufferTexel g = GBufferAt(p);
+    bool mapped = HasMaps(g);
+    vec3 n = mapped || uDebugView == DEBUG_NORMALS ? ReconstructNormal(uSceneDepth, p, pos) : vec3(0.0, 1.0, 0.0);
+    vec3 mappedN = MappedNormal(g, n);
+    Material mat = MaterialFrom(g, p, color);
+    if (g.normal.a > 0.0) {
+        // Ambient light comes mostly from the sky above, so bumps facing up catch more of it; direct sun follows its
+        // direction instead
+        float ambientShade = clamp((0.6 + 0.4 * mappedN.y) / (0.6 + 0.4 * n.y), 0.5, 1.5);
+        float sunShare = uHasSun > 0.5 ? Luma(clamp(uLightColor / total, 0.0, 1.0)) * l.visibility : 0.0;
+        float sunShade = uHasSun > 0.5 ? NormalMapShade(mappedN, n, uLightDir) : 1.0;
+        lit *= mix(ambientShade, sunShade, sunShare);
+        if (l.lightDir != vec3(0.0)) {
+            l.light *= NormalMapShade(mappedN, n, l.lightDir);
+        }
     }
-    fragColor = vec4(result, 1.0);
+    lit = mix(vec3(1.0), lit, fogKeep);
+    l.light *= fogKeep;
+
+    float aoTerm = mix(1.0, l.ao, uAoStrength * fogKeep) * mix(1.0, MappedAo(g), fogKeep);
+    // A polished metal has little diffuse color of its own; reflections stand in for it
+    float diffuse = mat.metal ? mix(1.0, METAL_DIFFUSE, mat.smoothness * fogKeep) : 1.0;
+    vec3 base = color * lit * aoTerm * diffuse;
+    // Light added to a surface eases into white instead of clipping, so bright surfaces keep their texture and
+    // overlapping lights don't stack into a flat white patch
+    vec3 result = SoftKnee(base + color * l.light * aoTerm * diffuse, max(base, vec3(LIGHT_KNEE)), vec3(1.0)) +
+                  l.bounce * (color + 0.05) * uBounceStrength * fogKeep;
+
+    if (mat.valid) {
+        result = ApplyMaterial(result, color, mat, l, mappedN, normalize(uEye - pos.xyz), aoTerm * fogKeep);
+    }
+    fragColor = vec4(DebugView(result, l, mappedN, pos.xyz, mat), 1.0);
 }
 )";
 
-// World stage, pass 0: ground mist and the glow of local lights in the air, at half resolution.
+// World stage, pass 0: ground mist, the glow of local lights in the air and volumetric sun light, at half resolution.
 // rgb = light scattered toward the eye, a = transmittance (how much of the scene still shows through).
 static const char* kFogFs = R"(
 uniform sampler2D uSceneDepth;
 uniform sampler2DShadow uShadowMap;
-uniform float uShadowsValid;
-uniform float uMist;        // Scene mist times the density setting
-uniform float uMistGroundY; // Where the mist settles
-uniform float uMistHeight;  // How quickly it thins above the ground
-uniform float uHaze;        // Glow around local lights
+uniform float uMist;           // Scene mist times the density setting
+uniform float uMistGroundY;    // Where the mist settles
+uniform float uMistHeight;     // How quickly it thins above the ground
+uniform float uHaze;           // Glow around local lights
+uniform float uGodRayStrength; // 0 when off
+uniform float uShadowDistance;
 
 out vec4 fragColor;
 
 const float MIST_RANGE = 5000.0;            // Farther away the game's own fog takes over
-const float MIST_EXTINCTION = 1.0 / 1800.0;  // At full density, at the ground
+const float MIST_EXTINCTION = 1.0 / 1800.0; // At full density, at the ground
+const float MIST_REFERENCE_HEIGHT = 70.0;   // Mist height the density setting is tuned at
+const float MIST_TOP = 4.6;                 // Mist heights above the ground where the layer has thinned to 1%
 
 // A layer hugging the ground that drifts and thins in patches
 float MistDensity(vec3 p) {
     float layer = exp(-max(p.y - uMistGroundY, 0.0) / uMistHeight);
-    if (layer < 0.01) {
-        return 0.0;
-    }
     vec2 drift = uTime * vec2(9.0, 4.0);
     float n = ValueNoise((p.xz + drift) / 420.0) * 0.65 + ValueNoise((p.xz - drift * 1.7) / 130.0 + p.y / 200.0) * 0.35;
     // Flattening the layer packs the same mist closer to the ground; raising it spreads it out more gently
-    float thickness = uMistHeight < 70.0 ? 70.0 / uMistHeight : sqrt(70.0 / uMistHeight);
+    float ratio = MIST_REFERENCE_HEIGHT / uMistHeight;
+    float thickness = ratio > 1.0 ? ratio : sqrt(ratio);
     return uMist * MIST_EXTINCTION * thickness * layer * mix(0.15, 1.85, n);
 }
 
-// Henyey-Greenstein, relative to scattering evenly in every direction
-float Phase(float g, float cosTheta) {
-    return (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * cosTheta, 1.5);
+// The stretch of a ray from the eye that lies under the top of the mist layer: x = start, y = end
+vec2 MistSpan(vec3 dir, float maxDist) {
+    float top = uMistGroundY + MIST_TOP * uMistHeight;
+    float toTop = top - uEye.y;
+    if (abs(dir.y) < 1e-5) {
+        return toTop > 0.0 ? vec2(0.0, maxDist) : vec2(0.0);
+    }
+    float t = toTop / dir.y;
+    // Looking down from above the layer the ray enters it at t; looking up from inside it leaves at t
+    vec2 span = dir.y < 0.0 ? vec2(max(t, 0.0), maxDist) : vec2(0.0, min(t, maxDist));
+    return span.y > span.x ? span : vec2(0.0);
 }
 
 // Mist lit like the surfaces around it: ambient light from all around, and the sun through its shadow map
-vec4 MarchMist(vec3 dir, float sceneDist, float noise) {
-    float dist = min(sceneDist, MIST_RANGE);
+vec4 MarchMist(vec3 dir, float sceneDist, float noise, float atlasTexel) {
     const int STEPS = 12;
-    float stepLen = dist / float(STEPS);
+    vec2 span = MistSpan(dir, min(sceneDist, MIST_RANGE));
+    if (span.y <= span.x) {
+        return vec4(0.0, 0.0, 0.0, 1.0);
+    }
+    float stepLen = (span.y - span.x) / float(STEPS);
     vec3 ambient = mix(uAmbientColor, uFogColor, 0.5);
     bool sun = uHasSun > 0.5 && uLightDir.y > 0.0;
-    vec3 sunLight = uLightColor * Phase(0.45, dot(dir, uLightDir));
+    vec3 sunLight = uLightColor * Phase(0.45, dot(dir, uLightDir)) * 0.5;
     vec3 scatter = vec3(0.0);
     float trans = 1.0;
     for (int i = 0; i < STEPS; i++) {
-        vec3 p = uEye + dir * (stepLen * (float(i) + noise));
+        vec3 p = uEye + dir * (span.x + stepLen * (float(i) + noise));
         float density = MistDensity(p);
         if (density < 1e-7) {
             continue;
         }
         vec3 light = ambient;
         if (sun) {
-            float visible = 1.0;
-            if (uShadowsValid > 0.5) {
-                vec3 uvz = ShadowCoord(1, p);
-                visible = CascadeEdge(uvz) > 0.0 ? ShadowTap(uShadowMap, 1, uvz.xy, uvz.z - 0.001) : 1.0;
-            }
-            light += sunLight * visible * 0.5;
+            light += sunLight * (uShadowsValid > 0.5 ? FarCascadeTap(uShadowMap, p, atlasTexel) : 1.0);
         }
         float absorbed = 1.0 - exp(-density * stepLen);
         scatter += trans * absorbed * light;
@@ -626,43 +962,59 @@ vec4 MarchMist(vec3 dir, float sceneDist, float noise) {
     return vec4(scatter, trans);
 }
 
+// Sun light scattered toward the eye by the air it passes through, where the shadow map lets it
+vec3 GodRays(vec3 dir, float sceneDist, float noise, float atlasTexel) {
+    const int STEPS = 20;
+    float maxDist = min(sceneDist, uShadowDistance);
+    float stepLen = maxDist / float(STEPS);
+    float lit = 0.0;
+    for (int i = 0; i < STEPS; i++) {
+        lit += FarCascadeTap(uShadowMap, uEye + dir * (stepLen * (float(i) + noise)), atlasTexel);
+    }
+    float phase = Phase(0.55, dot(dir, uLightDir)) / (4.0 * PI);
+    float density = 1.0 - exp(-maxDist / (uShadowDistance * 1.5));
+    return uLightColor * (lit / float(STEPS)) * phase * density * uGodRayStrength * 0.5;
+}
+
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy) * 2;
+    fragColor = vec4(0.0, 0.0, 0.0, 1.0);
     if (OutsideViewport(vec2(p) + 0.5)) {
-        fragColor = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
     float depth = texelFetch(uSceneDepth, clamp(p, ivec2(0), ivec2(uTexSize) - 1), 0).r;
-    vec3 far = Unproject(vec2(p) + 0.5, min(depth, 0.9999));
-    vec3 dir = normalize(far - uEye);
-    float sceneDist = IsSky(depth) > 0.5 ? 1e9 : length(far - uEye);
-    float noise = InterleavedGradientNoise(gl_FragCoord.xy + float(uFrame % 64) * 5.588238);
+    ViewRay ray = RayThrough(vec2(p) + 0.5, depth);
+    float noise = FrameNoise(gl_FragCoord.xy);
+    float atlasTexel = 1.0 / float(textureSize(uShadowMap, 0).x);
 
-    vec4 mist = uMist > 0.0 ? MarchMist(dir, sceneDist, noise) : vec4(0.0, 0.0, 0.0, 1.0);
-    vec3 halos = uHaze > 0.0 ? Halos(dir, sceneDist) * uHaze : vec3(0.0);
-    fragColor = vec4(mist.rgb + halos, mist.a);
+    if (uMist > 0.0) {
+        fragColor = MarchMist(ray.dir, ray.dist, noise, atlasTexel);
+    }
+    if (uHaze > 0.0) {
+        fragColor.rgb += Halos(ray.dir, ray.dist) * uHaze;
+    }
+    if (uGodRayStrength > 0.0) {
+        fragColor.rgb += GodRays(ray.dir, ray.dist, noise, atlasTexel);
+    }
 }
 )";
 
-// World stage, pass 1: wet surfaces, water reflections, mist and volumetric sun light
+// World stage, pass 1: material and wet reflections, water, and the half resolution fog laid over them
 static const char* kWorldFs = R"(
 uniform sampler2D uSceneColor;
 uniform sampler2D uSceneDepth;
 uniform sampler2D uOpaqueDepth;
 uniform sampler2DShadow uShadowMap;
 uniform float uWaterOn;
-uniform float uGodRaysOn;
-uniform float uShadowsValid;
 uniform float uWaterReflectivity;
 uniform float uWaterWaves;
-uniform float uGodRayStrength;
-uniform float uShadowDistance;
 uniform int uNumWater;
 uniform vec4 uWaterRect[16];
 uniform float uWaterY[16];
 uniform sampler2D uFogTex;
 uniform float uFogOn;
-uniform float uInlineHaze; // Halos drawn here when there is no mist pass to carry them
+uniform float uInlineHaze; // Halos drawn here when there is no fog pass to carry them
+uniform float uMaterialsOn;
 uniform float uWetOn;
 uniform float uWetness;
 uniform float uRain;
@@ -670,15 +1022,15 @@ uniform float uPuddleAmount;
 
 out vec4 fragColor;
 
+const int SURFACE_TRACE_STEPS = 28;
+const int WATER_TRACE_STEPS = 40;
+const float MIN_TRACED_REFLECTION = 0.08; // Fainter reflections only show the sky
+const float MAX_REFLECTION_LOD = 6.0;     // Blurriest level of the scene copy that glossy reflections read
+
 float OpaqueViewDepthAt(vec2 pix) {
     ivec2 q = clamp(ivec2(pix), ivec2(0), ivec2(uTexSize) - 1);
     float d = texelFetch(uOpaqueDepth, q, 0).r;
-    return IsSky(d) > 0.5 ? 1e9 : ViewDepth(Unproject(vec2(q) + 0.5, d));
-}
-
-vec3 SkyColor(vec3 dir) {
-    vec3 zenith = uFogColor * vec3(0.75, 0.85, 1.1) + vec3(0.02, 0.04, 0.08);
-    return mix(uFogColor, zenith, clamp(dir.y * 1.5, 0.0, 1.0));
+    return IsSky(d) ? NO_SURFACE : LinearDepth(vec2(q) + 0.5, d);
 }
 
 vec3 WaveNormal(vec2 xz) {
@@ -694,20 +1046,24 @@ vec3 WaveNormal(vec2 xz) {
     return normalize(vec3(dx * uWaterWaves, 1.0, dz * uWaterWaves));
 }
 
-vec3 TraceReflection(vec3 origin, vec3 dir, int steps, out float hit) {
+// Screen-space reflection ray march. A spread above 0 is a glossy reflection, which blurs what it sees more the farther
+// it travels, by reading smaller mip levels of the scene.
+vec3 TraceReflection(vec3 origin, vec3 dir, int steps, float spread, out float hit) {
+    const float FIRST_STEP = 8.0;
+    const float STEP_GROWTH = 1.12;
     hit = 0.0;
-    float stepLen = 8.0;
+    float stepLen = FIRST_STEP;
     vec3 prev = origin;
     vec3 pos = origin;
     for (int i = 0; i < steps; i++) {
         pos += dir * stepLen;
-        stepLen *= 1.12;
+        stepLen *= STEP_GROWTH;
         vec4 sp = Project(pos);
         if (sp.w <= 0.0 || sp.x < 0.0 || sp.y < 0.0 || sp.x >= uTexSize.x || sp.y >= uTexSize.y) {
             break;
         }
-        float sceneZ = OpaqueViewDepthAt(sp.xy);
-        float diff = sp.w - sceneZ;
+        float diff = sp.w - OpaqueViewDepthAt(sp.xy);
+        // Behind the scene, but not so far behind that the ray has passed under something else
         if (diff > 0.0 && diff < stepLen * 2.0 + 20.0) {
             // Binary refine between the last miss and this hit
             vec3 a = prev, b = pos;
@@ -724,6 +1080,13 @@ vec3 TraceReflection(vec3 origin, vec3 dir, int steps, out float hit) {
             vec2 uv = hp.xy / uTexSize;
             vec2 edge = smoothstep(vec2(0.0), vec2(0.1), uv) * smoothstep(vec2(0.0), vec2(0.1), 1.0 - uv);
             hit = edge.x * edge.y;
+            if (spread > 0.0) {
+                float coneRadius = length(b - origin) * spread;
+                vec3 toHit = normalize(b - uEye);
+                vec3 side = normalize(cross(toHit, abs(toHit.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+                float pixels = length(Project(b + side * coneRadius).xy - hp.xy);
+                return textureLod(uSceneColor, uv, min(log2(max(pixels, 1.0)), MAX_REFLECTION_LOD)).rgb;
+            }
             return texelFetch(uSceneColor, ivec2(hp.xy), 0).rgb;
         }
         prev = pos;
@@ -731,19 +1094,19 @@ vec3 TraceReflection(vec3 origin, vec3 dir, int steps, out float hit) {
     return vec3(0.0);
 }
 
-vec3 ApplyWater(vec3 color, vec3 dir, float sceneDist, float noise) {
-    float best = sceneDist + 4.0;
+vec3 ApplyWater(vec3 color, ViewRay ray, float noise) {
+    float best = ray.dist + 4.0;
     int found = -1;
     for (int i = 0; i < 16; i++) {
         if (i >= uNumWater) {
             break;
         }
         float y = uWaterY[i];
-        if (uEye.y <= y || dir.y > -1e-4) {
+        if (uEye.y <= y || ray.dir.y > -1e-4) {
             continue;
         }
-        float t = (y - uEye.y) / dir.y;
-        vec3 h = uEye + dir * t;
+        float t = (y - uEye.y) / ray.dir.y;
+        vec3 h = uEye + ray.dir * t;
         vec4 r = uWaterRect[i];
         if (t > 0.0 && t < best && h.x >= r.x && h.x <= r.z && h.z >= r.y && h.z <= r.w) {
             best = t;
@@ -751,34 +1114,32 @@ vec3 ApplyWater(vec3 color, vec3 dir, float sceneDist, float noise) {
         }
     }
     if (found < 0) {
-        return uDebugView == 6 ? vec3(0.0) : color;
+        return uDebugView == DEBUG_WATER ? vec3(0.0) : color;
     }
 
-    vec3 hitPos = uEye + dir * best;
+    vec3 hitPos = uEye + ray.dir * best;
     vec3 n = WaveNormal(hitPos.xz);
-    vec3 r = reflect(dir, n);
+    vec3 r = reflect(ray.dir, n);
     r.y = abs(r.y);
 
     float hit;
-    vec3 refl = TraceReflection(hitPos + r * 2.0, r, 40, hit);
+    vec3 refl = TraceReflection(hitPos + r * 2.0, r, WATER_TRACE_STEPS, 0.0, hit);
     refl = mix(SkyColor(r), refl, hit);
 
-    float cosTheta = clamp(dot(-dir, n), 0.0, 1.0);
-    float fresnel = 0.02 + 0.98 * pow(1.0 - cosTheta, 5.0);
+    float fresnel = 0.02 + 0.98 * FresnelWeight(dot(-ray.dir, n));
     float amount = clamp(uWaterReflectivity * mix(0.2, 1.0, fresnel), 0.0, 1.0);
 
     vec3 result = mix(color, refl, amount);
 
     if (uHasSun > 0.5 && uShadowsValid > 0.5) {
-        vec3 h = normalize(uLightDir - dir);
+        vec3 h = normalize(uLightDir - ray.dir);
         float spec = pow(max(dot(n, h), 0.0), 1500.0) * 3.0 * fresnel + pow(max(dot(n, h), 0.0), 80.0) * 0.08;
         float vis = SampleShadow(uShadowMap, hitPos, vec3(0.0, 1.0, 0.0), noise);
         result += uLightColor * spec * vis * step(0.0, uLightDir.y);
     }
 
-    float fogKeep = 1.0 - FogFactor(hitPos);
-    result = mix(color, result, fogKeep);
-    return uDebugView == 6 ? vec3(amount, hit, 0.0) : result;
+    result = mix(color, result, 1.0 - FogFactor(hitPos));
+    return uDebugView == DEBUG_WATER ? vec3(amount, hit, 0.0) : result;
 }
 
 // How much water stands on the ground here, fixed in the world: broad pools with finer patches through them
@@ -822,72 +1183,182 @@ vec2 RippleSlope(vec2 xz) {
     return slope;
 }
 
-// Rain soaks surfaces open to the sky and darkens them. Where water stands on the ground it reflects: a thin, uneven film
-// around the edges and rippling puddles in the deepest spots. Fewer puddles shrink both into scattered patches.
-vec3 ApplyWet(vec3 color, ivec2 p, vec3 dir, float noise) {
-    float depth = texelFetch(uOpaqueDepth, p, 0).r;
-    if (IsSky(depth) > 0.5) {
-        return uDebugView == 9 ? vec3(0.0) : color;
-    }
-    vec3 pos = Unproject(vec2(p) + 0.5, depth);
-    // Leave translucent surfaces drawn in front alone
-    float frontDepth = texelFetch(uSceneDepth, p, 0).r;
-    if (ViewDepth(Unproject(vec2(p) + 0.5, frontDepth)) < ViewDepth(pos) - 2.0) {
-        return uDebugView == 9 ? vec3(0.0) : color;
-    }
+// The opaque surface a pixel shows, with its texture pack maps
+struct Surface {
+    bool visible; // Not the sky, and not behind a translucent surface
+    vec3 pos;
+    vec3 n;      // Without the normal map
+    vec3 mapped; // With it
+    Material mat;
+    float fogKeep;
+};
 
-    vec3 n = ReconstructNormal(uOpaqueDepth, p, pos);
+Surface SurfaceAt(ivec2 p, vec3 color) {
+    Surface s;
+    s.visible = false;
+    float depth = texelFetch(uOpaqueDepth, p, 0).r;
+    if (IsSky(depth)) {
+        return s;
+    }
+    vec4 pos = UnprojectDepth(vec2(p) + 0.5, depth);
+    float frontDepth = texelFetch(uSceneDepth, p, 0).r;
+    if (LinearDepth(vec2(p) + 0.5, frontDepth) < pos.w - 2.0) {
+        return s;
+    }
+    GBufferTexel g = GBufferAt(p);
+    s.visible = true;
+    s.pos = pos.xyz;
+    s.n = ReconstructNormal(uOpaqueDepth, p, pos);
+    s.mapped = MappedNormal(g, s.n);
+    s.mat = MaterialFrom(g, p, color);
+    s.fogKeep = 1.0 - FogFactor(pos.xyz);
+    return s;
+}
+
+// One layer of reflection over a surface
+struct Reflection {
+    vec3 amount; // How much of the surface it replaces
+    vec3 n;
+    vec3 dir;
+    float spread;  // Of a glossy reflection, 0 for a mirror
+    vec3 fallback; // What it shows where the scene can't be traced
+    bool trace;
+};
+
+Reflection NoReflection() {
+    return Reflection(vec3(0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 1.0, 0.0), 0.0, vec3(0.0), false);
+}
+
+// Smooth and metal surfaces from material maps reflect the scene and sky; rougher ones scatter the reflection
+Reflection MaterialReflection(Surface s, vec3 color, vec3 viewDir) {
+    Reflection r = NoReflection();
+    // From the roughness after anti-aliasing, so detail too fine to resolve fades the reflection out
+    float sharpness = smoothstep(0.35, 0.75, 1.0 - sqrt(s.mat.alpha)) * uSpecularStrength;
+    if (!s.mat.valid || sharpness <= 0.0 || s.mat.emission > 0.5) {
+        return r;
+    }
+    r.n = s.mapped;
+    r.dir = reflect(viewDir, r.n);
+    r.spread = s.mat.alpha;
+    vec3 grazing = max(vec3(1.0 - s.mat.alpha), s.mat.f0);
+    vec3 fresnel = s.mat.f0 + (grazing - s.mat.f0) * FresnelWeight(dot(-viewDir, r.n));
+    r.amount = clamp(fresnel * sharpness, 0.0, 1.0);
+    // Off screen, rays toward the horizon would see more of the town than the sky, which the surface's own color
+    // stands in for
+    r.fallback = mix(color, SkyColor(r.dir), smoothstep(0.0, 0.5, r.dir.y));
+    // What a ray heading back toward the camera would see is off screen, so those fall back too
+    float facing = smoothstep(-0.7, -0.3, dot(r.dir, viewDir));
+    r.trace = max(r.amount.r, max(r.amount.g, r.amount.b)) > 0.05 && facing > 0.0;
+    return r;
+}
+
+// How wet a surface is, and the water standing on it
+struct Wetness {
+    float wet;    // Soaked
+    float film;   // Thin water over uneven ground
+    float puddle; // Level, rippling water
+};
+
+// Rain soaks surfaces open to the sky. Where water stands on the ground it reflects: a thin, uneven film around the
+// edges and rippling puddles in the deepest spots. Fewer puddles shrink both into scattered patches.
+Wetness WetnessAt(Surface s, float noise) {
     // Rain is tested from well above the surface, so people and other low things don't leave dry spots under them;
     // roofs and awnings are higher. Covered ground still stays half damp from splashes.
     float exposure =
-        uRainMapValid > 0.5 ? SkyVisibility(0, pos + n * 6.0 + vec3(0.0, 150.0, 0.0), 2.5, noise) : 1.0;
-    float wet = uWetness * mix(0.5, 1.0, exposure) * mix(0.25, 1.0, smoothstep(-0.2, 0.9, n.y));
-    float water = StandingWater(pos.xz);
-    float puddleStart = mix(0.85, 0.45, uPuddleAmount);
-    float filmStart = puddleStart - mix(0.06, 0.22, uPuddleAmount);
-    float soak = exposure * smoothstep(0.4, 1.0, uWetness);
-    float puddle = smoothstep(puddleStart, puddleStart + 0.04, water) * smoothstep(0.96, 0.995, n.y) * soak;
-    float film = smoothstep(filmStart, puddleStart, water) * smoothstep(0.6, 0.95, n.y) * soak;
-    if (uDebugView == 9) {
-        return vec3(wet, puddle, film);
+        uRainMapValid > 0.5 ? SkyVisibility(0, s.pos + s.n * 6.0 + vec3(0.0, 150.0, 0.0), 2.5, noise) : 1.0;
+    Wetness w;
+    w.wet = uWetness * mix(0.5, 1.0, exposure) * mix(0.25, 1.0, smoothstep(-0.2, 0.9, s.n.y));
+    w.film = 0.0;
+    w.puddle = 0.0;
+    // Water only stands on ground that is close to level
+    if (s.n.y > 0.6) {
+        float water = StandingWater(s.pos.xz);
+        float puddleStart = mix(0.85, 0.45, uPuddleAmount);
+        float filmStart = puddleStart - mix(0.06, 0.22, uPuddleAmount);
+        float soak = exposure * smoothstep(0.4, 1.0, uWetness);
+        w.puddle = smoothstep(puddleStart, puddleStart + 0.04, water) * smoothstep(0.96, 0.995, s.n.y) * soak;
+        w.film = smoothstep(filmStart, puddleStart, water) * smoothstep(0.6, 0.95, s.n.y) * soak;
     }
-    if (wet <= 0.002) {
-        return color;
-    }
-
-    // Soaked surfaces are darker and a little richer, standing water darker still
-    vec3 result = color * mix(1.0, 0.6, wet) * mix(1.0, 0.85, film) * mix(1.0, 0.75, puddle);
-    result = max(mix(vec3(Luma(result)), result, 1.0 + 0.2 * wet), 0.0);
-
-    // Puddles lie level and ripple; the film follows the bumps of the ground beneath it
-    vec2 slope = puddle > 0.0 ? RippleSlope(pos.xz) * 0.35 * puddle : vec2(0.0);
-    slope += FilmSlope(pos.xz) * 0.12 * (1.0 - puddle);
-    vec3 rn = normalize(mix(n, vec3(0.0, 1.0, 0.0), puddle) + vec3(-slope.x, 0.0, -slope.y));
-    float cosTheta = clamp(dot(-dir, rn), 0.0, 1.0);
-    float fresnel = 0.02 + 0.98 * pow(1.0 - cosTheta, 5.0);
-    // Merely damp surfaces keep only a faint glancing sheen
-    float amount = max(fresnel * 0.08 * wet, max(mix(0.05, 0.55, fresnel) * film, mix(0.4, 1.0, fresnel) * 0.9 * puddle));
-
-    // Faint sheens only show the sky; tracing the scene is kept for reflections strong enough to see
-    vec3 r = reflect(dir, rn);
-    r.y = abs(r.y);
-    vec3 refl = SkyColor(r);
-    if (amount > 0.08) {
-        float hit;
-        vec3 traced = TraceReflection(pos + rn * 2.0, r, 28, hit);
-        refl = mix(refl, traced, hit);
-    }
-    result = mix(result, refl, amount);
-
-    float fogKeep = 1.0 - FogFactor(pos);
-    return mix(color, result, fogKeep);
+    return w;
 }
 
-// Depth-aware upsample of the half resolution mist, so it doesn't bleed across silhouettes
+// Soaked surfaces are darker and a little richer, standing water darker still. With a material map, porous surfaces
+// soak up more and darken further, while dense ones stay lighter.
+vec3 Soak(vec3 color, Surface s, Wetness w) {
+    float soaked = s.mat.valid ? mix(0.8, 0.45, s.mat.porosity) : 0.6;
+    vec3 result = color * mix(1.0, soaked, w.wet) * mix(1.0, 0.85, w.film) * mix(1.0, 0.75, w.puddle);
+    return max(mix(vec3(Luma(result)), result, 1.0 + 0.2 * w.wet), 0.0);
+}
+
+// The water on a wet surface mirrors the scene. Puddles lie level and ripple; the film follows the bumps of the
+// ground beneath it. Merely damp surfaces keep only a faint glancing sheen, stronger on dense materials.
+Reflection WetReflection(Surface s, Wetness w, vec3 viewDir) {
+    Reflection r = NoReflection();
+    vec2 slope = w.puddle > 0.0 ? RippleSlope(s.pos.xz) * 0.35 * w.puddle : vec2(0.0);
+    if (w.film > 0.0 || w.puddle > 0.0) {
+        slope += FilmSlope(s.pos.xz) * 0.12 * (1.0 - w.puddle);
+    }
+    r.n = normalize(mix(s.mapped, vec3(0.0, 1.0, 0.0), w.puddle) + vec3(-slope.x, 0.0, -slope.y));
+    float fresnel = 0.02 + 0.98 * FresnelWeight(dot(-viewDir, r.n));
+    float sheen = s.mat.valid ? mix(3.0, 0.7, s.mat.porosity) : 1.0;
+    float amount = max(fresnel * 0.08 * sheen * w.wet,
+                       max(mix(0.05, 0.55, fresnel) * w.film, mix(0.4, 1.0, fresnel) * 0.9 * w.puddle));
+    r.amount = vec3(amount);
+    r.dir = reflect(viewDir, r.n);
+    r.dir.y = abs(r.dir.y);
+    r.fallback = SkyColor(r.dir);
+    r.trace = amount > MIN_TRACED_REFLECTION;
+    return r;
+}
+
+vec3 Reflect(vec3 color, Reflection r, vec3 traced, float hit) {
+    vec3 seen = mix(r.fallback, traced, hit);
+    return color * (1.0 - r.amount) + seen * r.amount;
+}
+
+// Material reflections, then rain's on top. Only one of them is traced through the scene: the water where it is
+// strong enough to see, since it covers the material under it.
+vec3 ApplySurface(vec3 color, ivec2 p, vec3 viewDir, float noise) {
+    Surface s = SurfaceAt(p, color);
+    if (!s.visible) {
+        return uDebugView == DEBUG_WETNESS ? vec3(0.0) : color;
+    }
+    bool materials = uMaterialsOn > 0.5 && uDebugView == DEBUG_NONE;
+    Reflection material = materials ? MaterialReflection(s, color, viewDir) : NoReflection();
+    Wetness w = Wetness(0.0, 0.0, 0.0);
+    Reflection water = NoReflection();
+    if (uWetOn > 0.5) {
+        w = WetnessAt(s, noise);
+        if (uDebugView == DEBUG_WETNESS) {
+            return vec3(w.wet, w.puddle, w.film);
+        }
+        if (w.wet > 0.002) {
+            water = WetReflection(s, w, viewDir);
+        }
+    }
+    material.trace = material.trace && !water.trace;
+
+    float hit = 0.0;
+    vec3 traced = vec3(0.0);
+    if (water.trace) {
+        traced = TraceReflection(s.pos + water.n * 2.0, water.dir, SURFACE_TRACE_STEPS, 0.0, hit);
+    } else if (material.trace) {
+        traced = TraceReflection(s.pos + material.n * 2.0, material.dir, SURFACE_TRACE_STEPS, material.spread, hit);
+        hit *= smoothstep(-0.7, -0.3, dot(material.dir, viewDir));
+    }
+
+    vec3 result = Reflect(color, material, traced, material.trace ? hit : 0.0);
+    if (w.wet > 0.002) {
+        result = Reflect(Soak(result, s, w), water, traced, water.trace ? hit : 0.0);
+    }
+    return mix(color, result, s.fogKeep);
+}
+
+// Depth-aware upsample of the half resolution fog, so it doesn't bleed across silhouettes
 vec4 FogAt(ivec2 p) {
-    float z = ViewDepth(PosFromDepth(uSceneDepth, p));
+    float z = PosAt(uSceneDepth, p).w;
     ivec2 halfSize = textureSize(uFogTex, 0);
-    vec2 f = (vec2(p) + 0.5) * 0.5 - 0.5;
+    vec2 f = vec2(p) * 0.5;
     ivec2 base = ivec2(floor(f));
     vec2 t = fract(f);
     vec4 sum = vec4(0.0);
@@ -895,7 +1366,8 @@ vec4 FogAt(ivec2 p) {
     for (int y = 0; y < 2; y++) {
         for (int x = 0; x < 2; x++) {
             ivec2 q = clamp(base + ivec2(x, y), ivec2(0), halfSize - 1);
-            float zq = ViewDepth(PosFromDepth(uSceneDepth, q * 2));
+            ivec2 full = min(q * 2, ivec2(uTexSize) - 1);
+            float zq = LinearDepth(vec2(full) + 0.5, texelFetch(uSceneDepth, full, 0).r);
             float bilinear = (x == 0 ? 1.0 - t.x : t.x) * (y == 0 ? 1.0 - t.y : t.y);
             float w = bilinear * exp(-abs(zq - z) / max(z * 0.03, 1.0)) + 1e-5;
             sum += texelFetch(uFogTex, q, 0) * w;
@@ -905,26 +1377,6 @@ vec4 FogAt(ivec2 p) {
     return sum / wSum;
 }
 
-vec3 ApplyGodRays(vec3 color, vec3 dir, float sceneDist, float noise) {
-    const int STEPS = 20;
-    float maxDist = min(sceneDist, uShadowDistance);
-    float stepLen = maxDist / float(STEPS);
-    float lit = 0.0;
-    for (int i = 0; i < STEPS; i++) {
-        vec3 p = uEye + dir * (stepLen * (float(i) + noise));
-        vec3 uvz = ShadowCoord(1, p);
-        lit += CascadeEdge(uvz) > 0.0 ? ShadowTap(uShadowMap, 1, uvz.xy, uvz.z - 0.001) : 1.0;
-    }
-    lit /= float(STEPS);
-
-    // Henyey-Greenstein forward scattering toward the sun
-    float g = 0.55;
-    float cosTheta = dot(dir, uLightDir);
-    float phase = (1.0 - g * g) / (4.0 * PI * pow(1.0 + g * g - 2.0 * g * cosTheta, 1.5));
-    float density = 1.0 - exp(-maxDist / (uShadowDistance * 1.5));
-    return color + uLightColor * lit * phase * density * uGodRayStrength * 0.5;
-}
-
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
     vec3 color = texelFetch(uSceneColor, p, 0).rgb;
@@ -932,30 +1384,22 @@ void main() {
         fragColor = vec4(color, 1.0);
         return;
     }
-    float opaqueDepth = texelFetch(uOpaqueDepth, p, 0).r;
-    vec3 farPos = Unproject(vec2(p) + 0.5, min(opaqueDepth, 0.9999));
-    vec3 dir = normalize(farPos - uEye);
-    float sceneDist = IsSky(opaqueDepth) > 0.5 ? 1e9 : length(farPos - uEye);
-    float noise = InterleavedGradientNoise(gl_FragCoord.xy + float(uFrame % 64) * 5.588238);
+    ViewRay ray = RayThrough(vec2(p) + 0.5, texelFetch(uOpaqueDepth, p, 0).r);
+    float noise = FrameNoise(gl_FragCoord.xy);
 
-    if (uWetOn > 0.5) {
-        color = ApplyWet(color, p, dir, noise);
+    if (uMaterialsOn > 0.5 || uWetOn > 0.5) {
+        color = ApplySurface(color, p, ray.dir, noise);
     }
     if (uWaterOn > 0.5) {
-        color = ApplyWater(color, dir, sceneDist, noise);
+        color = ApplyWater(color, ray, noise);
     }
     if (uFogOn > 0.5) {
         vec4 fog = FogAt(p);
-        color = uDebugView == 10 ? fog.rgb + vec3(0.0, 0.0, 1.0 - fog.a) : color * fog.a + fog.rgb;
+        color = uDebugView == DEBUG_FOG ? fog.rgb + vec3(0.0, 0.0, 1.0 - fog.a) : color * fog.a + fog.rgb;
     }
     if (uInlineHaze > 0.0) {
-        float frontDepth = texelFetch(uSceneDepth, p, 0).r;
-        vec3 front = Unproject(vec2(p) + 0.5, min(frontDepth, 0.9999));
-        float frontDist = IsSky(frontDepth) > 0.5 ? 1e9 : length(front - uEye);
-        color += Halos(normalize(front - uEye), frontDist) * uInlineHaze;
-    }
-    if (uGodRaysOn > 0.5 && uHasSun > 0.5 && uShadowsValid > 0.5) {
-        color = ApplyGodRays(color, dir, sceneDist, noise);
+        ViewRay front = RayThrough(vec2(p) + 0.5, texelFetch(uSceneDepth, p, 0).r);
+        color += Halos(front.dir, front.dist) * uInlineHaze;
     }
     fragColor = vec4(color, 1.0);
 }
@@ -973,7 +1417,7 @@ out vec4 fragColor;
 
 float CocAt(ivec2 q) {
     float d = texelFetch(uSceneDepth, q, 0).r;
-    float z = IsSky(d) > 0.5 ? 1e6 : ViewDepth(Unproject(vec2(q) + 0.5, d));
+    float z = IsSky(d) ? 1e6 : LinearDepth(vec2(q) + 0.5, d);
     float diff = abs(z - uFocusDistance);
     return smoothstep(uFocusRange * 0.5, uFocusRange * 4.0, diff) * uMaxRadius;
 }
@@ -987,14 +1431,18 @@ void main() {
         return;
     }
 
+    // Taps spiral outward by the golden angle from a start that differs per pixel
     const int TAPS = 32;
     vec3 sum = center;
     float wSum = 1.0;
-    float rot = InterleavedGradientNoise(gl_FragCoord.xy) * 2.0 * PI;
+    mat2 turn = Rotation(GOLDEN_ANGLE);
+    vec2 dir = Rotation(InterleavedGradientNoise(gl_FragCoord.xy) * 2.0 * PI) * vec2(1.0, 0.0);
+    ivec2 lo = ivec2(uViewport.xy);
+    ivec2 hi = ivec2(uViewport.xy + uViewport.zw) - 1;
     for (int i = 1; i < TAPS; i++) {
+        dir = turn * dir;
         float r = sqrt(float(i) / float(TAPS)) * coc;
-        float a = float(i) * 2.39996 + rot;
-        ivec2 q = clamp(p + ivec2(vec2(cos(a), sin(a)) * r), ivec2(uViewport.xy), ivec2(uViewport.xy + uViewport.zw) - 1);
+        ivec2 q = clamp(p + ivec2(dir * r), lo, hi);
         // Only taps that are themselves blurred this much may spread, so sharp subjects don't bleed
         float w = smoothstep(r * 0.6, r, CocAt(q));
         sum += texelFetch(uSceneColor, q, 0).rgb * w;
@@ -1005,12 +1453,13 @@ void main() {
 )";
 
 static const char* kBloomPrefilterFs = R"(
+in vec2 vUv;
 uniform sampler2D uSource;
 uniform float uThreshold;
 out vec4 fragColor;
 void main() {
     vec3 c = texture(uSource, vUv).rgb;
-    float l = Luma(c);
+    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
     float knee = 0.15;
     float soft = clamp(l - uThreshold + knee, 0.0, 2.0 * knee);
     soft = soft * soft / (4.0 * knee + 1e-4);
@@ -1020,6 +1469,7 @@ void main() {
 )";
 
 static const char* kBloomDownFs = R"(
+in vec2 vUv;
 uniform sampler2D uSource;
 out vec4 fragColor;
 void main() {
@@ -1034,6 +1484,7 @@ void main() {
 )";
 
 static const char* kBloomUpFs = R"(
+in vec2 vUv;
 uniform sampler2D uSource;
 out vec4 fragColor;
 void main() {
@@ -1064,14 +1515,10 @@ uniform float uSaturation;
 uniform float uWarmth;
 uniform float uVignetteOn;
 uniform float uVignetteStrength;
+uniform float uSoftClip; // The image can hold values brighter than white
 uniform sampler2D uShadowRaw;
 
 out vec4 fragColor;
-
-vec3 SoftClip(vec3 c) {
-    vec3 over = max(c - 0.8, 0.0);
-    return min(c, 0.8) + 0.2 * (1.0 - exp(-over / 0.2));
-}
 
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
@@ -1097,14 +1544,16 @@ void main() {
         c = pow(max(g, 0.0), vec3(2.2));
     }
 
-    c = SoftClip(c);
+    if (uSoftClip > 0.5) {
+        c = SoftKnee(c, vec3(0.8), vec3(1.0));
+    }
 
     if (uVignetteOn > 0.5) {
         vec2 d = (uv - 0.5) * vec2(uViewport.z / uViewport.w, 1.0);
         c *= 1.0 - uVignetteStrength * smoothstep(0.35, 1.1, length(d) * 1.2);
     }
 
-    if (uDebugView == 7) {
+    if (uDebugView == DEBUG_SHADOW_MAP) {
         vec2 inset = (gl_FragCoord.xy - uViewport.xy) / (uViewport.w * 0.45) * vec2(0.5, 1.0);
         if (inset.x < 1.0 && inset.y < 1.0) {
             c = vec3(pow(texture(uShadowRaw, inset).r, 8.0));

@@ -14,6 +14,8 @@
 
 #include "fast/lus_gbi.h"
 #include "fast/types.h"
+#include "fast/material_maps.h"
+#include "fast/postfx_capture.h"
 #include "fast/ucodehandlers.h"
 #include "backends/gfx_rendering_api.h"
 #include "fast/debug/GfxDebugger.h"
@@ -80,11 +82,15 @@ enum class ShaderOpts {
     TEXEL0_BLEND,
     TEXEL1_BLEND,
     PRIM_DEPTH,
-    PRISM_SHADER, // 16-bit width
+    PRISM_SHADER,                        // 16-bit width
+    MATERIAL_NORMAL = PRISM_SHADER + 16, // LabPBR normal map, written to the post-fx G-buffer
+    MATERIAL_SPECULAR,                   // LabPBR material ("specular") map, likewise
+    MATERIAL_TEXEL1,                     // The maps belong to texture 1 rather than texture 0
+    MATERIAL_PARALLAX,                   // Parallax occlusion from the normal map's heights
     MAX
 };
 
-#define SHADER_OPT(opt) ((uint64_t)(1 << static_cast<int>(ShaderOpts::opt)))
+#define SHADER_OPT(opt) ((uint64_t)1 << static_cast<int>(ShaderOpts::opt))
 #endif
 
 struct ColorCombinerKey {
@@ -101,6 +107,10 @@ struct ColorCombinerKey {
 #define SHADER_FIRST_TEXTURE 0
 #define SHADER_FIRST_MASK_TEXTURE 2
 #define SHADER_FIRST_REPLACEMENT_TEXTURE 4
+// Post-fx material maps bind past the combiner's own textures, on backends that draw them
+#define SHADER_NORMAL_TEXTURE SHADER_MAX_TEXTURES
+#define SHADER_SPECULAR_TEXTURE (SHADER_MAX_TEXTURES + 1)
+#define SHADER_TEXTURE_SLOTS (SHADER_MAX_TEXTURES + 2)
 
 struct CCFeatures {
     int c[2][2][4];
@@ -116,6 +126,10 @@ struct CCFeatures {
     bool usedTextures[2];
     bool used_masks[2];
     bool used_blend[2];
+    bool used_normal_map;   // LabPBR normal map
+    bool used_specular_map; // LabPBR material map
+    bool used_parallax;     // Parallax occlusion from the normal map
+    int material_tex;       // Texture the maps belong to
     bool clamp[2][2];
     int numInputs;
     bool do_single[2][2];
@@ -136,7 +150,7 @@ class GfxWindowBackend;
 
 constexpr size_t MAX_SEGMENT_POINTERS = 16;
 constexpr size_t SHADER_ID_SHIFT = 17;
-constexpr int16_t ShaderIdUnmask(int id) {
+constexpr int16_t ShaderIdUnmask(uint64_t id) {
     return (id >> SHADER_ID_SHIFT) & 0xFFFF;
 }
 
@@ -216,8 +230,8 @@ struct RGBA {
 
 struct LoadedVertex {
     float x, y, z, w;
-    float world[3]; // Only filled while capturing post-fx shadow casters
-    bool billboard; // Transformed by a camera-facing matrix, while capturing
+    float world[3]; // Only filled while post-fx captures the world
+    bool billboard; // Transformed by a camera-facing matrix, likewise
     float u, v;
     struct RGBA color;
     uint8_t clip_rej;
@@ -287,6 +301,7 @@ struct RDP {
         struct RawTexMetadata raw_tex_metadata;
         bool masked;
         bool blended;
+        const MaterialMaps* material_maps; // Null without any
     } loaded_texture[2];
     struct {
         uint8_t fmt;
@@ -351,13 +366,23 @@ struct ColorCombiner {
     uint8_t shader_input_mapping[2][7];
 };
 
+// How a triangle uses its texture's LabPBR maps
+struct MaterialDraw {
+    bool gbufferWrite = false;             // The triangle is an opaque world surface, filling the G-buffer
+    int tex = -1;                          // Texture the maps belong to, or -1 without any
+    const Fast::Texture* normal = nullptr; // Maps of the kinds that are turned on
+    const Fast::Texture* specular = nullptr;
+    uint64_t shaderOpts = 0; // SHADER_OPT(MATERIAL_*) bits of the program that draws them
+};
+
 struct RenderingState {
     uint8_t depth_test_and_mask; // 1: depth test, 2: depth mask
     bool decal_mode;
     bool alpha_blend;
+    bool gbuffer_write; // Post-fx G-buffer targets take this draw's output
     struct XYWidthHeight viewport, scissor;
     struct ShaderProgram* mShaderProgram;
-    TextureCacheNode* mTextures[SHADER_MAX_TEXTURES];
+    TextureCacheNode* mTextures[SHADER_TEXTURE_SLOTS];
 };
 
 struct FBInfo {
@@ -417,11 +442,7 @@ class Interpreter {
     void SetMsaaLevel(uint32_t level);
     void GetCurDimensions(uint32_t* width, uint32_t* height);
 
-    void LoadMatrix(const int32_t* addr, float matrix[4][4]) const;
     void RunPostFx(int stage, const PostFxParams* params);
-    void CapturePostFxCaster(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3);
-    void CapturePostFxCutout(LoadedVertex* const v_arr[3], const float* triVbo, size_t vertexStride, bool clampS,
-                             bool clampT);
 
     // private: TODO make these private
     void Flush();
@@ -445,6 +466,18 @@ class Interpreter {
     void ImportTextureImg(int tile, bool importReplacement);
     void ImportTexture(int i, int tile, bool importReplacement);
     void ImportTextureMask(int i, int tile);
+    void LoadMatrix(const int32_t* addr, float matrix[4][4]) const;
+    void ResetPostFx();
+    void BeginPostFxWorld(const PostFxParams* params);
+    void EndPostFxOpaque();
+    void EndPostFxGBuffer();
+    bool BuildPostFxFrame(int stage, const PostFxParams* params, PostFxFrame& frame) const;
+    const MaterialMaps* FindMaterialMaps(std::string_view texPath);
+    void ClearMaterialMaps();
+    MaterialDraw SelectMaterialDraw(const ColorCombiner* comb, bool opaqueSurface);
+    ShaderProgram* MaterialShaderProgram(const ColorCombiner* comb, uint32_t tm, uint64_t materialOpts);
+    void BindMaterialMap(int slot, const Fast::Texture* map, bool specular, uint8_t cms, uint8_t cmt);
+    void SetGBufferWrite(bool enable);
     void CalculateNormalDir(const F3DLight_t*, float coeffs[3]);
     // Opt-in memoization of OTR texture-path resolution, keyed by display-list
     // pointer and dropped with the texture cache. Safe for ports whose display
@@ -570,14 +603,16 @@ class Interpreter {
     // DrawAndRunGraphicsCommands call, like mInterpolationIndex.
     float mInterpolationT = 1.0f;
 
-    bool mPostFxCapture = false;
-    std::vector<float> mPostFxCasters;
-    std::vector<float> mPostFxBillboardCasters; // Appended to mPostFxCasters when capture ends
-    size_t mPostFxPointCasterVertCount = 0;
-    const uint8_t* mPostFxBillboardMtx = nullptr;
-    size_t mPostFxBillboardMtxBytes = 0;
-    std::vector<float> mPostFxCutoutVerts; // kPostFxCutoutVertexFloats per vertex
-    std::vector<PostFxCutoutBatch> mPostFxCutoutBatches;
+    PostFxCapture mPostFx;
+    PostFxCaps mPostFxCaps;
+    MaterialMapCache mMaterialMaps;
+    int mPostFxGBufferFb = -1; // Framebuffer the opaque world writes its G-buffer into, or -1
+    // The material map variant of a shader program last drawn with
+    struct {
+        const ColorCombiner* comb = nullptr;
+        uint64_t opts = 0;
+        ShaderProgram* prg = nullptr;
+    } mPrevMaterialProgram;
 };
 
 void gfx_set_target_ucode(UcodeHandlers ucode);

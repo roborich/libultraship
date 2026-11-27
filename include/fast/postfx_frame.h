@@ -1,0 +1,94 @@
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "fast/postfx.h"
+
+namespace Fast {
+
+// What a rendering backend can do of the post-fx pipeline
+struct PostFxCaps {
+    bool effects = false;      // The post-fx stages themselves
+    bool materialMaps = false; // The G-buffer that LabPBR maps from texture packs are drawn into
+};
+
+struct PostFxBounds {
+    float min[3];
+    float max[3];
+};
+
+// A run of solid shadow caster triangles drawn together, small enough to cull as one
+struct PostFxCasterChunk {
+    size_t firstVert;
+    size_t vertCount;
+    PostFxBounds bounds;
+};
+
+// A run of alpha-tested shadow caster triangles sharing one texture. Batches of one texture follow each other.
+struct PostFxCutoutBatch {
+    uint32_t textureId;
+    bool billboard; // Drawn with a camera-facing matrix
+    size_t firstVert;
+    size_t vertCount;
+    PostFxBounds bounds;
+};
+
+// x, y, z, u, v, then the emulated clamp bound for u and v (0 when that axis isn't clamped)
+constexpr size_t kPostFxCutoutVertexFloats = 7;
+
+// Everything a post-fx stage needs from the interpreter, in the GL clip conventions the geometry was drawn with.
+// Matrices are N64 row-vector order (clip = [x y z 1] * m), so they upload to GLSL as-is for `m * v`.
+struct PostFxFrame {
+    int stage;
+    const PostFxParams* params;
+    float viewProj[4][4];    // World -> clip as rasterized (aspect and y-flip applied)
+    float clipToWorld[4][4]; // Inverse of viewProj
+    float eye[3];
+    int viewport[4]; // x, y, width, height in framebuffer pixels
+    float fogMul, fogOffset;
+    float fogColor[3];
+    const float* casterTris; // World-space shadow caster triangles, xyz per vertex
+    size_t casterVertCount;
+    const PostFxCasterChunk* casterChunks;
+    size_t casterChunkCount;
+    size_t pointCasterChunkCount; // Leading chunks that shadow point lights; camera-facing billboards follow
+    const float* cutoutVerts;     // kPostFxCutoutVertexFloats per vertex
+    size_t cutoutVertCount;
+    const PostFxCutoutBatch* cutoutBatches;
+    size_t cutoutBatchCount;
+    // params' point lights at this rendered frame's point between game ticks
+    int numPointLights;
+    PostFxPointLight pointLights[POSTFX_MAX_POINT_LIGHTS];
+    bool materialMaps; // The G-buffer holds LabPBR maps this frame
+    bool specularMaps; // ...including material maps
+};
+
+// Which effects need the world's shadow casters captured, shared by the interpreter and the backends
+inline bool PostFxWantsRainMap(const PostFxParams& p) {
+    return p.settings.wetSurfaces && p.wetness > 0.0f;
+}
+
+inline bool PostFxWantsLightningMap(const PostFxParams& p) {
+    return p.settings.lightning && p.lightningFlash > 0.0f;
+}
+
+inline bool PostFxWantsSunShadowMap(const PostFxParams& p) {
+    return (p.settings.shadows || p.settings.godRays) && p.hasSun;
+}
+
+inline bool PostFxWantsPointShadows(const PostFxSettings& s) {
+    return s.pointLights && s.pointShadows;
+}
+
+// Lightning can strike at any point of a stormy frame, so its casters are captured throughout
+inline bool PostFxWantsCasters(const PostFxParams& p) {
+    return PostFxWantsSunShadowMap(p) || PostFxWantsPointShadows(p.settings) || PostFxWantsRainMap(p) ||
+           (p.settings.lightning && p.stormy);
+}
+
+inline bool PostFxWantsMaterialMaps(const PostFxSettings& s) {
+    return s.materialMaps && (s.normalMaps || s.specularMaps);
+}
+
+} // namespace Fast

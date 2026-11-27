@@ -5,7 +5,7 @@
 #include <unordered_map>
 #include <set>
 #include "imconfig.h"
-#include "fast/postfx.h"
+#include "fast/postfx_frame.h"
 
 namespace Fast {
 struct ShaderProgram;
@@ -28,37 +28,10 @@ struct hash_pair_ff {
     }
 };
 
-// A run of alpha-tested shadow caster triangles sharing one texture
-struct PostFxCutoutBatch {
-    uint32_t textureId;
-    bool billboard; // Drawn with a camera-facing matrix
-    size_t firstVert;
-    size_t vertCount;
-};
-
-// Everything a post-fx stage needs from the interpreter, in the GL clip conventions the geometry was drawn with.
-// Matrices are N64 row-vector order (clip = [x y z 1] * m), so they upload to GLSL as-is for `m * v`.
-// x, y, z, u, v, then the emulated clamp bound for u and v (0 when that axis isn't clamped)
-constexpr size_t kPostFxCutoutVertexFloats = 7;
-
-struct PostFxFrame {
-    int stage;
-    const PostFxParams* params;
-    float viewProj[4][4];    // World -> clip as rasterized (aspect and y-flip applied)
-    float clipToWorld[4][4]; // Inverse of viewProj
-    float eye[3];
-    int viewport[4]; // x, y, width, height in framebuffer pixels
-    float fogMul, fogOffset;
-    float fogColor[3];
-    const float* casterTris; // World-space shadow caster triangles, xyz per vertex
-    size_t casterVertCount;
-    size_t pointCasterVertCount; // Leading casters that shadow point lights; camera-facing billboards follow
-    const float* cutoutVerts;    // kPostFxCutoutVertexFloats per vertex
-    const PostFxCutoutBatch* cutoutBatches;
-    size_t cutoutBatchCount;
-    // params' point lights at this rendered frame's point between game ticks
-    int numPointLights;
-    PostFxPointLight pointLights[POSTFX_MAX_POINT_LIGHTS];
+// One level of a texture's mip chain
+struct TextureMipLevel {
+    const uint8_t* rgba;
+    uint32_t width, height;
 };
 
 class GfxRenderingAPI {
@@ -113,10 +86,24 @@ class GfxRenderingAPI {
     virtual void SetSrgbMode() = 0;
     virtual ImTextureID GetTextureById(int id) = 0;
     virtual void SetCurrentPrimDepth(float depth) = 0;
-    virtual bool SupportsPostFx() {
-        return false;
+    // Uploads the selected texture with its whole mip chain, largest level first, and has it filtered across levels:
+    // for textures with detail finer than the screen shows
+    virtual void UploadTextureMips(const TextureMipLevel* levels, size_t count) {
+    }
+
+    virtual PostFxCaps GetPostFxCaps() {
+        return {};
     }
     virtual void ApplyPostFx(int fbId, const PostFxFrame& frame) {
+    }
+    // Extra render targets the opaque world draws texture packs' material maps into, read by the opaque post-fx
+    // stage. parallaxDepth is how deep normal map heights cut into surfaces, in texture widths.
+    virtual bool BeginPostFxGBuffer(int fbId, float parallaxDepth) {
+        return false;
+    }
+    virtual void EndPostFxGBuffer(int fbId) {
+    }
+    virtual void SetPostFxGBufferWrite(bool enable) {
     }
 
   protected:

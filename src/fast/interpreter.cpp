@@ -116,7 +116,7 @@ constexpr size_t MAX_TRI_BUFFER = 256;
 Interpreter::Interpreter() {
     mRsp = new RSP();
     mRdp = new RDP();
-    mBufVbo = new float[MAX_TRI_BUFFER * (32 * 3)];
+    mBufVbo = new float[MAX_TRI_BUFFER * (40 * 3)];
 }
 
 Interpreter::~Interpreter() {
@@ -481,6 +481,7 @@ void Interpreter::TextureCacheClear() {
     mTextureCache.map.clear();
     mTextureCache.lru.clear();
     mResolvedResourceCache.clear();
+    ClearMaterialMaps();
     // Pre-allocate buckets so the map never rehashes during normal operation.
     // Rehashing invalidates all iterators, including those stored in LRU entries.
     mTextureCache.map.reserve(TEXTURE_CACHE_MAX_SIZE);
@@ -490,6 +491,14 @@ void Interpreter::TextureCacheClear() {
 
 void Interpreter::ShaderCacheClear() {
     mRapi->ClearShaderCache();
+    mPrevMaterialProgram = {};
+}
+
+// Loaded textures point into the cache
+void Interpreter::ClearMaterialMaps() {
+    mMaterialMaps.Clear();
+    mRdp->loaded_texture[0].material_maps = nullptr;
+    mRdp->loaded_texture[1].material_maps = nullptr;
 }
 
 bool Interpreter::TextureCacheLookup(int i, const TextureCacheKey& key) {
@@ -508,7 +517,7 @@ bool Interpreter::TextureCacheLookup(int i, const TextureCacheKey& key) {
         // Remove the texture that was least recently used
         it = mTextureCache.lru.front().it;
         mTextureCache.free_texture_ids.push_back(it->second.texture_id);
-        for (int j = 0; j < SHADER_MAX_TEXTURES; j++) {
+        for (int j = 0; j < SHADER_TEXTURE_SLOTS; j++) {
             if (mRenderingState.mTextures[j] == &*it)
                 mRenderingState.mTextures[j] = nullptr;
         }
@@ -535,6 +544,10 @@ bool Interpreter::TextureCacheLookup(int i, const TextureCacheKey& key) {
     return false;
 }
 
+const MaterialMaps* Interpreter::FindMaterialMaps(std::string_view texPath) {
+    return mPostFx.MaterialMapsOn() ? mMaterialMaps.Find(texPath) : nullptr;
+}
+
 std::string_view Interpreter::GetBaseTexturePath(std::string_view path) {
     if (path.starts_with(Ship::IResource::gAltAssetPrefix)) {
         return path.substr(Ship::IResource::gAltAssetPrefix.length());
@@ -550,7 +563,7 @@ void Interpreter::TextureCacheDelete(const uint8_t* origAddr) {
         bool again = false;
         for (auto it = mTextureCache.map.begin(bucket); it != mTextureCache.map.end(bucket); ++it) {
             if (it->first.texture_addr == origAddr) {
-                for (int j = 0; j < SHADER_MAX_TEXTURES; j++) {
+                for (int j = 0; j < SHADER_TEXTURE_SLOTS; j++) {
                     if (mRenderingState.mTextures[j] == &*it)
                         mRenderingState.mTextures[j] = nullptr;
                 }
@@ -1390,6 +1403,97 @@ void Interpreter::ImportTexture(int i, int tile, bool importReplacement) {
     }
 }
 
+enum class CasterKind { None, Solid, Cutout };
+
+// Depth-writing, unblended geometry casts shadows. Alpha-tested (cutout) geometry needs its texture to do so.
+static CasterKind ClassifyCaster(uint32_t geometryMode, uint32_t otherModeL) {
+    bool depthWrite = (geometryMode & G_ZBUFFER) && (otherModeL & Z_CMP) && (otherModeL & Z_UPD);
+    bool decal = (otherModeL & ZMODE_DEC) == ZMODE_DEC;
+    bool blended = ((otherModeL & (3 << 20)) == (G_BL_CLR_MEM << 20) && (otherModeL & (3 << 16)) == (G_BL_1MA << 16)) ||
+                   ((otherModeL & (3 << 22)) == (G_BL_CLR_MEM << 22) && (otherModeL & (3 << 18)) == (G_BL_1MA << 18));
+    bool cutout =
+        (otherModeL & CVG_X_ALPHA) == CVG_X_ALPHA || (otherModeL & (3U << G_MDSFT_ALPHACOMPARE)) == G_AC_THRESHOLD;
+    if (!depthWrite || decal || blended) {
+        return CasterKind::None;
+    }
+    return cutout ? CasterKind::Cutout : CasterKind::Solid;
+}
+
+// Opaque world surfaces fill the post-fx G-buffer while one is attached, and those with LabPBR maps write them. The
+// maps are texture 0's, else texture 1's. Only textures the combiner samples count, since a texture slot keeps
+// whatever an earlier draw loaded into it.
+MaterialDraw Interpreter::SelectMaterialDraw(const ColorCombiner* comb, bool opaqueSurface) {
+    MaterialDraw draw;
+    if (!opaqueSurface || !mPostFx.InOpaqueWorld() || !mPostFx.MaterialMapsOn()) {
+        return draw;
+    }
+    draw.gbufferWrite = mPostFxGBufferFb >= 0;
+    for (int i = 0; i < 2; i++) {
+        const MaterialMaps* maps = mRdp->loaded_texture[i].material_maps;
+        if (maps == nullptr || !comb->usedTextures[i]) {
+            continue;
+        }
+        const Fast::Texture* normal = mPostFx.NormalMapsOn() ? maps->normal.get() : nullptr;
+        const Fast::Texture* specular = mPostFx.SpecularMapsOn() ? maps->specular.get() : nullptr;
+        if (normal == nullptr && specular == nullptr) {
+            continue;
+        }
+        // Seeing maps is what attaches the G-buffer, from the next frame on
+        mPostFx.NoteMaterialMapDrawn(specular != nullptr && draw.gbufferWrite);
+        if (draw.gbufferWrite) {
+            draw.tex = i;
+            draw.normal = normal;
+            draw.specular = specular;
+            draw.shaderOpts =
+                (normal != nullptr ? SHADER_OPT(MATERIAL_NORMAL) : 0) |
+                (specular != nullptr ? SHADER_OPT(MATERIAL_SPECULAR) : 0) | (i == 1 ? SHADER_OPT(MATERIAL_TEXEL1) : 0) |
+                (normal != nullptr && maps->hasHeight && mPostFx.ParallaxOn() ? SHADER_OPT(MATERIAL_PARALLAX) : 0);
+        }
+        break;
+    }
+    return draw;
+}
+
+// The variant of a combiner's shader that also draws material maps. Runs of triangles share one.
+ShaderProgram* Interpreter::MaterialShaderProgram(const ColorCombiner* comb, uint32_t tm, uint64_t materialOpts) {
+    uint64_t opts = materialOpts | tm * SHADER_OPT(TEXEL0_CLAMP_S);
+    if (mPrevMaterialProgram.comb != comb || mPrevMaterialProgram.opts != opts) {
+        mPrevMaterialProgram = { comb, opts, LookupOrCreateShaderProgram(comb->shader_id0, comb->shader_id1 | opts) };
+    }
+    return mPrevMaterialProgram.prg;
+}
+
+// Binds a material map to its texture unit, wrapping like the texture it belongs to. Maps are always filtered
+// smoothly: their detail is finer than the color texture's, which three-point filtering would turn into blocks.
+void Interpreter::BindMaterialMap(int slot, const Fast::Texture* map, bool specular, uint8_t cms, uint8_t cmt) {
+    TextureCacheNode* bound = mRenderingState.mTextures[slot];
+    if (bound == nullptr || bound->first.texture_addr != map->ImageData) {
+        Flush();
+        TextureCacheKey key = { map->ImageData, {}, 0, 0, 0, 0 };
+        if (!TextureCacheLookup(slot, key)) {
+            MipChain mips = specular ? BuildSpecularMapMips(map->ImageData, map->Width, map->Height)
+                                     : BuildNormalMapMips(map->ImageData, map->Width, map->Height);
+            mRapi->UploadTextureMips(mips.levels.data(), mips.levels.size());
+        }
+        bound = mRenderingState.mTextures[slot];
+    }
+    if (!bound->second.linear_filter || cms != bound->second.cms || cmt != bound->second.cmt) {
+        Flush();
+        mRapi->SetSamplerParameters(slot, true, cms, cmt);
+        bound->second.linear_filter = true;
+        bound->second.cms = cms;
+        bound->second.cmt = cmt;
+    }
+}
+
+void Interpreter::SetGBufferWrite(bool enable) {
+    if (enable != mRenderingState.gbuffer_write) {
+        Flush();
+        mRapi->SetPostFxGBufferWrite(enable);
+        mRenderingState.gbuffer_write = enable;
+    }
+}
+
 void Interpreter::ImportTextureMask(int i, int tile) {
     uint32_t tmemIndex = mRdp->texture_tile[tile].tmem_index;
     RawTexMetadata metadata = mRdp->loaded_texture[tmemIndex].raw_tex_metadata;
@@ -1517,9 +1621,7 @@ void Interpreter::GfxSpMatrix(uint8_t parameters, const int32_t* addr) {
     const int8_t mtx_load = get_attr(MTX_LOAD);
     const int8_t mtx_push = get_attr(MTX_PUSH);
 
-    const uint8_t* bytes = (const uint8_t*)addr;
-    bool billboard =
-        mPostFxCapture && bytes >= mPostFxBillboardMtx && bytes < mPostFxBillboardMtx + mPostFxBillboardMtxBytes;
+    bool billboard = mPostFx.IsBillboardMatrix(addr);
 
     if (parameters & mtx_projection) {
         if (parameters & mtx_load) {
@@ -1589,6 +1691,9 @@ void Interpreter::AdjustWidthHeightForScale(uint32_t& width, uint32_t& height, u
 }
 
 void Interpreter::GfxSpVertex(size_t n_vertices, size_t dest_index, const F3DVtx* vertices) {
+    // Post-fx shadow casters and normal-mapped surfaces need world positions
+    const bool postFxWorld = mPostFx.CapturingCasters() || mPostFxGBufferFb >= 0;
+
     for (size_t i = 0; i < n_vertices; i++, dest_index++) {
         const F3DVtx_t* v = &vertices[i].v;
         const F3DVtx_tn* vn = &vertices[i].n;
@@ -1608,18 +1713,15 @@ void Interpreter::GfxSpVertex(size_t n_vertices, size_t dest_index, const F3DVtx
                   v->ob[2] * mRsp->MP_matrix[2][3] + mRsp->MP_matrix[3][3];
 
         float world_pos[3] = { 0.0 };
-        if (mRsp->geometry_mode & G_LIGHTING_POSITIONAL) {
+        if ((mRsp->geometry_mode & G_LIGHTING_POSITIONAL) || postFxWorld) {
             float(*mtx)[4] = mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1];
             world_pos[0] = v->ob[0] * mtx[0][0] + v->ob[1] * mtx[1][0] + v->ob[2] * mtx[2][0] + mtx[3][0];
             world_pos[1] = v->ob[0] * mtx[0][1] + v->ob[1] * mtx[1][1] + v->ob[2] * mtx[2][1] + mtx[3][1];
             world_pos[2] = v->ob[0] * mtx[0][2] + v->ob[1] * mtx[1][2] + v->ob[2] * mtx[2][2] + mtx[3][2];
         }
 
-        if (mPostFxCapture) {
-            float(*mtx)[4] = mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1];
-            for (int j = 0; j < 3; j++) {
-                d->world[j] = v->ob[0] * mtx[0][j] + v->ob[1] * mtx[1][j] + v->ob[2] * mtx[2][j] + mtx[3][j];
-            }
+        if (postFxWorld) {
+            memcpy(d->world, world_pos, sizeof(world_pos));
             d->billboard = mRsp->modelview_billboard[mRsp->modelview_matrix_stack_size - 1];
         }
 
@@ -1795,22 +1897,6 @@ void Interpreter::GfxSpModifyVertex(uint16_t vtx_idx, uint8_t where, uint32_t va
     v->v = t;
 }
 
-enum class CasterKind { None, Solid, Cutout };
-
-// Depth-writing, unblended geometry casts shadows. Alpha-tested (cutout) geometry needs its texture to do so.
-static CasterKind ClassifyCaster(uint32_t geometryMode, uint32_t otherModeL) {
-    bool depthWrite = (geometryMode & G_ZBUFFER) && (otherModeL & Z_CMP) && (otherModeL & Z_UPD);
-    bool decal = (otherModeL & ZMODE_DEC) == ZMODE_DEC;
-    bool blended = ((otherModeL & (3 << 20)) == (G_BL_CLR_MEM << 20) && (otherModeL & (3 << 16)) == (G_BL_1MA << 16)) ||
-                   ((otherModeL & (3 << 22)) == (G_BL_CLR_MEM << 22) && (otherModeL & (3 << 18)) == (G_BL_1MA << 18));
-    bool cutout =
-        (otherModeL & CVG_X_ALPHA) == CVG_X_ALPHA || (otherModeL & (3U << G_MDSFT_ALPHACOMPARE)) == G_AC_THRESHOLD;
-    if (!depthWrite || decal || blended) {
-        return CasterKind::None;
-    }
-    return cutout ? CasterKind::Cutout : CasterKind::Solid;
-}
-
 void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bool is_rect) {
     struct LoadedVertex* v1 = &mRsp->loaded_vertices[vtx1_idx];
     struct LoadedVertex* v2 = &mRsp->loaded_vertices[vtx2_idx];
@@ -1819,9 +1905,12 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
 
     // if (rand()%2) return;
 
-    // Shadow casters are captured before view culling, since geometry outside the view still casts into it
-    if (mPostFxCapture && !is_rect) {
-        CapturePostFxCaster(v1, v2, v3);
+    // Post-fx shadow casters are captured before view culling, since geometry outside the view still casts into it
+    const CasterKind caster =
+        is_rect || mFbActive ? CasterKind::None : ClassifyCaster(mRsp->geometry_mode, mRdp->other_mode_l);
+    const bool captureCaster = mPostFx.CapturingCasters() && caster != CasterKind::None;
+    if (captureCaster && caster == CasterKind::Solid) {
+        mPostFx.AddCaster(v1->world, v2->world, v3->world, v1->billboard);
     }
 
     // The whole triangle lies outside the visible area
@@ -1864,8 +1953,8 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
 
     // Hidden cutout triangles still need their texture and coordinates for the post-fx shadow map, so they go through
     // the usual setup while capturing and are dropped from the vertex buffer afterwards
-    bool shadowOnly = offscreen && mPostFxCapture && !is_rect &&
-                      ClassifyCaster(mRsp->geometry_mode, mRdp->other_mode_l) == CasterKind::Cutout;
+    const bool captureCutout = captureCaster && caster == CasterKind::Cutout;
+    bool shadowOnly = offscreen && captureCutout;
     if (offscreen && !shadowOnly) {
         return;
     }
@@ -1961,7 +2050,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
     if (!mShaderStack.empty()) {
         cc_options |= (mShaderStack.top() << SHADER_ID_SHIFT);
     } else {
-        cc_options |= -1 << SHADER_ID_SHIFT;
+        cc_options |= (uint64_t)0xFFFF << SHADER_ID_SHIFT;
     }
 
     if (mRdp->loaded_texture[0].masked) {
@@ -1976,12 +2065,12 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
     if (mRdp->loaded_texture[1].blended) {
         cc_options |= SHADER_OPT(TEXEL1_BLEND);
     }
-
     ColorCombinerKey key;
     key.combine_mode = mRdp->combine_mode;
     key.options = cc_options;
 
     ColorCombiner* comb = LookupOrCreateColorCombiner(key);
+    const MaterialDraw material = SelectMaterialDraw(comb, caster != CasterKind::None);
 
     uint32_t tm = 0;
     uint32_t tex_width[2], tex_height[2], tex_width2[2], tex_height2[2];
@@ -2106,10 +2195,18 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
                 mRenderingState.mTextures[i]->second.cms = cms;
                 mRenderingState.mTextures[i]->second.cmt = cmt;
             }
+
+            if (i == material.tex && material.normal != nullptr) {
+                BindMaterialMap(SHADER_NORMAL_TEXTURE, material.normal, false, cms, cmt);
+            }
+            if (i == material.tex && material.specular != nullptr) {
+                BindMaterialMap(SHADER_SPECULAR_TEXTURE, material.specular, true, cms, cmt);
+            }
         }
     }
 
-    struct ShaderProgram* prg = comb->prg[tm];
+    struct ShaderProgram* prg =
+        material.shaderOpts != 0 ? MaterialShaderProgram(comb, tm, material.shaderOpts) : comb->prg[tm];
     if (prg == NULL) {
         comb->prg[tm] = prg =
             LookupOrCreateShaderProgram(comb->shader_id0, comb->shader_id1 | tm * SHADER_OPT(TEXEL0_CLAMP_S));
@@ -2125,13 +2222,19 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
         mRapi->SetUseAlpha(use_alpha);
         mRenderingState.alpha_blend = use_alpha;
     }
+    if (mPostFxGBufferFb >= 0) {
+        SetGBufferWrite(material.gbufferWrite);
+    }
     uint8_t numInputs;
     bool usedTextures[2];
 
     mRapi->ShaderGetInfo(prg, &numInputs, usedTextures);
+    // Decided the way the shader's own features are, which can count a texture the combiner doesn't
+    bool normalMapped = material.normal != nullptr && usedTextures[material.tex];
 
     struct GfxClipParameters clip_parameters = mRapi->GetClipParameters();
     size_t triVboStart = mBufVboLen;
+    PostFxCutoutVertex cutoutTri[3];
 
     for (int i = 0; i < 3; i++) {
         float z = v_arr[i]->z, w = v_arr[i]->w;
@@ -2185,13 +2288,23 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
 
             bool clampS = tm & (1 << 2 * t);
             bool clampT = tm & (1 << 2 * t + 1);
+            float clampU = clampS ? (tex_width2[t] - 0.5f) / tex_width[t] : 0.0f;
+            float clampV = clampT ? (tex_height2[t] - 0.5f) / tex_height[t] : 0.0f;
 
             if (clampS) {
-                mBufVbo[mBufVboLen++] = (tex_width2[t] - 0.5f) / tex_width[t];
+                mBufVbo[mBufVboLen++] = clampU;
             }
 
             if (clampT) {
-                mBufVbo[mBufVboLen++] = (tex_height2[t] - 0.5f) / tex_height[t];
+                mBufVbo[mBufVboLen++] = clampV;
+            }
+
+            if (t == 0 && captureCutout) {
+                cutoutTri[i] = { { v_arr[i]->world[0], v_arr[i]->world[1], v_arr[i]->world[2] },
+                                 u / tex_width[t],
+                                 v / tex_height[t],
+                                 clampU,
+                                 clampV };
             }
         }
 
@@ -2306,6 +2419,13 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
             }
         }
 
+        if (normalMapped) {
+            const float* eye = mPostFx.Eye();
+            mBufVbo[mBufVboLen++] = v_arr[i]->world[0] - eye[0];
+            mBufVbo[mBufVboLen++] = v_arr[i]->world[1] - eye[1];
+            mBufVbo[mBufVboLen++] = v_arr[i]->world[2] - eye[2];
+        }
+
         // struct RGBA *color = &v_arr[i]->color;
         // mBufVbo[mBufVboLen++] = color->r / 255.0f;
         // mBufVbo[mBufVboLen++] = color->g / 255.0f;
@@ -2313,8 +2433,8 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
         // mBufVbo[mBufVboLen++] = color->a / 255.0f;
     }
 
-    if (mPostFxCapture && !is_rect && usedTextures[0]) {
-        CapturePostFxCutout(v_arr, &mBufVbo[triVboStart], (mBufVboLen - triVboStart) / 3, tm & 1, tm & 2);
+    if (captureCutout && usedTextures[0] && mRenderingState.mTextures[0] != nullptr) {
+        mPostFx.AddCutout(mRenderingState.mTextures[0]->second.texture_id, v_arr[0]->billboard, cutoutTri);
     }
     if (shadowOnly) {
         mBufVboLen = triVboStart;
@@ -2685,6 +2805,7 @@ void Interpreter::GfxDpLoadBlock(uint8_t tile, uint32_t uls, uint32_t ult, uint3
         mRdp->loaded_texture[mRdp->texture_tile[tile].tmem_index].masked = false;
         mRdp->loaded_texture[mRdp->texture_tile[tile].tmem_index].blended = false;
     }
+    mRdp->loaded_texture[mRdp->texture_tile[tile].tmem_index].material_maps = FindMaterialMaps(texPath);
 
     mRdp->textures_changed[mRdp->texture_tile[tile].tmem_index] = true;
 }
@@ -2755,6 +2876,7 @@ void Interpreter::GfxDpLoadTile(uint8_t tile, uint32_t uls, uint32_t ult, uint32
         mRdp->loaded_texture[mRdp->texture_tile[tile].tmem_index].masked = false;
         mRdp->loaded_texture[mRdp->texture_tile[tile].tmem_index].blended = false;
     }
+    mRdp->loaded_texture[mRdp->texture_tile[tile].tmem_index].material_maps = FindMaterialMaps(texPath);
 
     mRdp->texture_tile[tile].uls = uls;
     mRdp->texture_tile[tile].ult = ult;
@@ -3555,130 +3677,60 @@ bool gfx_movemem_handler_otr(F3DGfx** cmd0) {
     return false;
 }
 
-static bool InvertMatrix(const float in[4][4], float out[4][4]) {
-    double m[16], inv[16];
-    for (int i = 0; i < 16; i++) {
-        m[i] = in[i / 4][i % 4];
+// At the default depth, a normal map's heights span 3% of its texture's width
+constexpr float kParallaxDepthScale = 0.03f;
+
+void Interpreter::EndPostFxGBuffer() {
+    if (mPostFxGBufferFb >= 0) {
+        mRapi->EndPostFxGBuffer(mPostFxGBufferFb);
+        mPostFxGBufferFb = -1;
+    }
+}
+
+// A frame's display list may hold no markers, or open a world without closing it
+void Interpreter::ResetPostFx() {
+    EndPostFxGBuffer();
+    mPostFx.ResetFrame();
+    mPostFxCaps = mRapi->GetPostFxCaps();
+}
+
+// The camera's world position, which the view matrix moves to the origin while only rotating around it
+static void ViewMatrixEye(const float viewing[4][4], float eye[3]) {
+    for (int j = 0; j < 3; j++) {
+        eye[j] = -(viewing[3][0] * viewing[j][0] + viewing[3][1] * viewing[j][1] + viewing[3][2] * viewing[j][2]);
+    }
+}
+
+void Interpreter::BeginPostFxWorld(const PostFxParams* params) {
+    EndPostFxGBuffer();
+    float eye[3] = {};
+    if (params->viewingMtx != nullptr) {
+        float viewing[4][4];
+        LoadMatrix((const int32_t*)params->viewingMtx, viewing);
+        ViewMatrixEye(viewing, eye);
+    }
+    mPostFx.BeginWorld(*params, mPostFxCaps, eye);
+    if (!mPostFx.MaterialMapsOn()) {
+        ClearMaterialMaps();
     }
 
-    inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] + m[9] * m[7] * m[14] +
-             m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
-    inv[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] - m[8] * m[7] * m[14] -
-             m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
-    inv[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] + m[8] * m[7] * m[13] +
-             m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
-    inv[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14] - m[8] * m[6] * m[13] -
-              m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
-    inv[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15] - m[9] * m[3] * m[14] -
-             m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
-    inv[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15] + m[8] * m[3] * m[14] +
-             m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
-    inv[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15] - m[8] * m[3] * m[13] -
-             m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
-    inv[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14] + m[8] * m[2] * m[13] +
-              m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
-    inv[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15] + m[5] * m[3] * m[14] +
-             m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
-    inv[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15] - m[4] * m[3] * m[14] -
-             m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
-    inv[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15] + m[4] * m[3] * m[13] +
-              m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
-    inv[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14] - m[4] * m[2] * m[13] -
-              m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
-    inv[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11] - m[5] * m[3] * m[10] -
-             m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
-    inv[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11] + m[4] * m[3] * m[10] +
-             m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
-    inv[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] - m[4] * m[3] * m[9] -
-              m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
-    inv[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] + m[4] * m[2] * m[9] + m[8] * m[1] * m[6] -
-              m[8] * m[2] * m[5];
+    float parallaxDepth = mPostFx.ParallaxOn() ? params->settings.parallaxDepth * kParallaxDepthScale : 0.0f;
+    if (mPostFx.WantsGBuffer() && mRendersToFb && !mFbActive && mRapi->BeginPostFxGBuffer(mGameFb, parallaxDepth)) {
+        mPostFxGBufferFb = mGameFb;
+        mRenderingState.gbuffer_write = true;
+    }
+}
 
-    double det = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
-    if (det == 0.0) {
+void Interpreter::EndPostFxOpaque() {
+    EndPostFxGBuffer();
+    mPostFx.EndOpaque();
+}
+
+// Gathers what a post-fx stage reads: the camera, the fog the world was drawn with and the captured casters
+bool Interpreter::BuildPostFxFrame(int stage, const PostFxParams* params, PostFxFrame& frame) const {
+    if (mFbActive || params->projectionMtx == nullptr || params->viewingMtx == nullptr) {
         return false;
     }
-    for (int i = 0; i < 16; i++) {
-        out[i / 4][i % 4] = (float)(inv[i] / det);
-    }
-    return true;
-}
-
-void Interpreter::CapturePostFxCaster(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3) {
-    if (mFbActive || ClassifyCaster(mRsp->geometry_mode, mRdp->other_mode_l) != CasterKind::Solid) {
-        return;
-    }
-    std::vector<float>& casters = v1->billboard ? mPostFxBillboardCasters : mPostFxCasters;
-    for (const LoadedVertex* v : { v1, v2, v3 }) {
-        casters.insert(casters.end(), v->world, v->world + 3);
-    }
-}
-
-// Cutouts are captured from the vertex buffer, since their texture coordinates are only known once emitted.
-// Each vertex record in the VBO starts with the clip position followed by texture 0's coordinates.
-void Interpreter::CapturePostFxCutout(LoadedVertex* const v_arr[3], const float* triVbo, size_t vertexStride,
-                                      bool clampS, bool clampT) {
-    if (mFbActive || mRenderingState.mTextures[0] == nullptr ||
-        ClassifyCaster(mRsp->geometry_mode, mRdp->other_mode_l) != CasterKind::Cutout) {
-        return;
-    }
-    uint32_t textureId = mRenderingState.mTextures[0]->second.texture_id;
-    bool billboard = v_arr[0]->billboard;
-    if (mPostFxCutoutBatches.empty() || mPostFxCutoutBatches.back().textureId != textureId ||
-        mPostFxCutoutBatches.back().billboard != billboard) {
-        mPostFxCutoutBatches.push_back(
-            { textureId, billboard, mPostFxCutoutVerts.size() / kPostFxCutoutVertexFloats, 0 });
-    }
-    for (int i = 0; i < 3; i++) {
-        // Texture 0's clamp bounds, when the shader emulates clamping, follow its coordinates
-        const float* uv = &triVbo[i * vertexStride + 4];
-        float clampU = clampS ? uv[2] : 0.0f;
-        float clampV = clampT ? uv[clampS ? 3 : 2] : 0.0f;
-        mPostFxCutoutVerts.insert(mPostFxCutoutVerts.end(), v_arr[i]->world, v_arr[i]->world + 3);
-        mPostFxCutoutVerts.insert(mPostFxCutoutVerts.end(), { uv[0], uv[1], clampU, clampV });
-    }
-    mPostFxCutoutBatches.back().vertCount += 3;
-}
-
-// Lights move once per game tick, so blend them like the interpolated geometry they light
-static void InterpolatePointLights(const PostFxParams* params, float t, PostFxFrame& frame) {
-    frame.numPointLights = std::clamp(params->numPointLights, 0, POSTFX_MAX_POINT_LIGHTS);
-    for (int i = 0; i < frame.numPointLights; i++) {
-        PostFxPointLight light = params->pointLights[i];
-        for (int j = 0; j < 3; j++) {
-            light.pos[j] = light.prevPos[j] + t * (light.pos[j] - light.prevPos[j]);
-        }
-        light.radius = light.prevRadius + t * (light.radius - light.prevRadius);
-        frame.pointLights[i] = light;
-    }
-}
-
-void Interpreter::RunPostFx(int stage, const PostFxParams* params) {
-    Flush();
-
-    if (stage == POSTFX_STAGE_WORLD_BEGIN) {
-        mPostFxCasters.clear();
-        mPostFxBillboardCasters.clear();
-        mPostFxCutoutVerts.clear();
-        mPostFxCutoutBatches.clear();
-        mPostFxBillboardMtx = (const uint8_t*)params->billboardMtx;
-        mPostFxBillboardMtxBytes = params->billboardMtx != nullptr ? params->billboardMtxBytes : 0;
-        const PostFxSettings& s = params->settings;
-        mPostFxCapture =
-            mRapi->SupportsPostFx() && (s.shadows || s.godRays || (s.pointLights && s.pointShadows) ||
-                                        (s.wetSurfaces && params->wetness > 0.0f) || (s.lightning && params->stormy));
-        return;
-    }
-    if (stage == POSTFX_STAGE_OPAQUE_END && mPostFxCapture) {
-        mPostFxCapture = false;
-        mPostFxPointCasterVertCount = mPostFxCasters.size() / 3;
-        mPostFxCasters.insert(mPostFxCasters.end(), mPostFxBillboardCasters.begin(), mPostFxBillboardCasters.end());
-    }
-    if (mFbActive || params->projectionMtx == nullptr || params->viewingMtx == nullptr) {
-        return;
-    }
-
-    PostFxFrame frame{};
     frame.stage = stage;
     frame.params = params;
 
@@ -3698,14 +3750,8 @@ void Interpreter::RunPostFx(int stage, const PostFxParams* params) {
             viewProj[i][2] = (viewProj[i][2] + viewProj[i][3]) * 0.5f;
         }
     }
-    memcpy(frame.viewProj, viewProj, sizeof(viewProj));
-    if (!InvertMatrix(viewProj, frame.clipToWorld)) {
-        return;
-    }
-
-    // The eye is the world point that projects to w = 0 at the screen center
-    for (int i = 0; i < 3; i++) {
-        frame.eye[i] = frame.clipToWorld[2][i] / frame.clipToWorld[2][3];
+    if (!PostFxSetView(frame, viewProj)) {
+        return false;
     }
 
     // The RDP viewport, since rectangles drawn just before the marker leave a full-screen GL viewport behind
@@ -3718,15 +3764,27 @@ void Interpreter::RunPostFx(int stage, const PostFxParams* params) {
     frame.fogColor[0] = mRdp->fog_color.r / 255.0f;
     frame.fogColor[1] = mRdp->fog_color.g / 255.0f;
     frame.fogColor[2] = mRdp->fog_color.b / 255.0f;
-    frame.casterTris = mPostFxCasters.data();
-    frame.casterVertCount = mPostFxCasters.size() / 3;
-    frame.pointCasterVertCount = std::min(mPostFxPointCasterVertCount, frame.casterVertCount);
-    frame.cutoutVerts = mPostFxCutoutVerts.data();
-    frame.cutoutBatches = mPostFxCutoutBatches.data();
-    frame.cutoutBatchCount = mPostFxCutoutBatches.size();
-    InterpolatePointLights(params, mInterpolationT, frame);
+    mPostFx.FillFrame(frame);
+    PostFxInterpolatePointLights(frame, *params, mInterpolationT);
+    return true;
+}
 
-    mRapi->ApplyPostFx(mRendersToFb ? mGameFb : 0, frame);
+void Interpreter::RunPostFx(int stage, const PostFxParams* params) {
+    if (!mPostFxCaps.effects || params == nullptr) {
+        return;
+    }
+    Flush();
+    if (stage == POSTFX_STAGE_WORLD_BEGIN) {
+        BeginPostFxWorld(params);
+        return;
+    }
+    if (stage == POSTFX_STAGE_OPAQUE_END) {
+        EndPostFxOpaque();
+    }
+    PostFxFrame frame{};
+    if (BuildPostFxFrame(stage, params, frame)) {
+        mRapi->ApplyPostFx(mRendersToFb ? mGameFb : 0, frame);
+    }
 }
 
 bool gfx_postfx_handler_custom(F3DGfx** cmd0) {
@@ -5366,7 +5424,7 @@ void Interpreter::RunGuiOnly() {
 
 void Interpreter::Run(Gfx* commands, const std::unordered_map<Mtx*, MtxF>& mtx_replacements) {
     SpReset();
-    mPostFxCapture = false;
+    ResetPostFx();
 
     mGetPixelDepthPending.clear();
     mGetPixelDepthCached.clear();
@@ -5405,6 +5463,7 @@ void Interpreter::Run(Gfx* commands, const std::unordered_map<Mtx*, MtxF>& mtx_r
     }
 
     Flush();
+    ResetPostFx();
     mGfxFrameBuffer = 0;
     currentDir = std::stack<std::string>();
 
@@ -5708,6 +5767,11 @@ void gfx_cc_get_features(uint64_t shader_id0, uint64_t shader_id1, struct CCFeat
     if (cc_features->usedTextures[1] && shader_id1 & SHADER_OPT(TEXEL1_BLEND)) {
         cc_features->used_blend[1] = true;
     }
+    cc_features->material_tex = (shader_id1 & SHADER_OPT(MATERIAL_TEXEL1)) != 0 ? 1 : 0;
+    bool materialTexUsed = cc_features->usedTextures[cc_features->material_tex];
+    cc_features->used_normal_map = materialTexUsed && (shader_id1 & SHADER_OPT(MATERIAL_NORMAL)) != 0;
+    cc_features->used_specular_map = materialTexUsed && (shader_id1 & SHADER_OPT(MATERIAL_SPECULAR)) != 0;
+    cc_features->used_parallax = cc_features->used_normal_map && (shader_id1 & SHADER_OPT(MATERIAL_PARALLAX)) != 0;
 
     cc_features->shader_id = Fast::ShaderIdUnmask(shader_id1);
 }
@@ -5725,6 +5789,7 @@ extern "C" void gfx_texture_cache_clear() {
 extern "C" void gfx_shader_cache_clear() {
     auto instance = Fast::mInstance.lock().get();
     instance->mColorCombinerPool.clear();
+    instance->mPrevMaterialProgram = {};
     instance->mPrevCombiner = Fast::mInstance.lock().get()->mColorCombinerPool.end();
     instance->mRenderingState.mShaderProgram = nullptr;
     instance->mRapi->ClearShaderCache();

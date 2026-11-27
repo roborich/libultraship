@@ -1,0 +1,107 @@
+#pragma once
+
+#include <vector>
+
+#include "fast/postfx_frame.h"
+
+namespace Fast {
+
+struct PostFxCutoutVertex {
+    float world[3];
+    float u, v;
+    float clampU, clampV; // The emulated clamp bound on each axis, 0 where it isn't clamped
+};
+
+// What the interpreter gathers for post-fx while the world draws, between its G_POSTFX markers: world-space shadow
+// casters, and whether the opaque world is filling the G-buffer for texture packs' material maps.
+class PostFxCapture {
+  public:
+    // Nothing carries over from one frame's display list to the next, or past a world left open
+    void ResetFrame();
+    void BeginWorld(const PostFxParams& params, PostFxCaps caps, const float eye[3]);
+    // Closes the caster capture; the casters stay readable until the next BeginWorld
+    void EndOpaque();
+
+    bool CapturingCasters() const {
+        return mCapturingCasters;
+    }
+    bool InOpaqueWorld() const {
+        return mOpaqueWorld;
+    }
+    // Whether a matrix is one of the camera-facing ones the game named. What they draw turns with the camera, so it
+    // can't cast a stable point light shadow.
+    bool IsBillboardMatrix(const void* addr) const;
+
+    void AddCaster(const float v1[3], const float v2[3], const float v3[3], bool billboard);
+    void AddCutout(uint32_t textureId, bool billboard, const PostFxCutoutVertex tri[3]);
+
+    // Material maps: which kinds are on, and whether the G-buffer they draw into should be attached this frame. It
+    // costs every opaque pixel two more writes, so it is only wanted while maps are on screen: from the frame after
+    // one is first drawn until a while after the last.
+    bool MaterialMapsOn() const {
+        return mNormalMaps || mSpecularMaps;
+    }
+    bool NormalMapsOn() const {
+        return mNormalMaps;
+    }
+    bool SpecularMapsOn() const {
+        return mSpecularMaps;
+    }
+    bool ParallaxOn() const {
+        return mParallax;
+    }
+    bool WantsGBuffer() const {
+        return MaterialMapsOn() && mFramesWithoutMaterialMaps < kMaterialMapLingerFrames;
+    }
+    void NoteMaterialMapDrawn(bool specular);
+
+    const float* Eye() const {
+        return mEye;
+    }
+    // The casters and material map use of the world just drawn. The frame points into this object.
+    void FillFrame(PostFxFrame& frame) const;
+
+  private:
+    struct CasterList {
+        std::vector<float> verts;
+        std::vector<PostFxCasterChunk> chunks;
+
+        void Clear();
+        void Add(const float v1[3], const float v2[3], const float v3[3]);
+        void Append(const CasterList& other);
+    };
+
+    void SortCutoutsByTexture();
+
+    static constexpr int kMaterialMapLingerFrames = 60;
+
+    bool mCapturingCasters = false;
+    bool mOpaqueWorld = false;
+    bool mNormalMaps = false;
+    bool mSpecularMaps = false;
+    bool mParallax = false;
+    bool mMaterialMapsDrawn = false;
+    bool mSpecularMapsDrawn = false;
+    int mFramesWithoutMaterialMaps = kMaterialMapLingerFrames;
+    float mEye[3] = {};
+
+    const uint8_t* mBillboardMtx = nullptr;
+    size_t mBillboardMtxBytes = 0;
+
+    CasterList mCasters;          // Solid casters; billboards join them when the capture ends
+    CasterList mBillboardCasters; // Solid casters drawn with a camera-facing matrix
+    size_t mPointCasterChunkCount = 0;
+    std::vector<float> mCutoutVerts; // kPostFxCutoutVertexFloats per vertex
+    std::vector<PostFxCutoutBatch> mCutoutBatches;
+    std::vector<float> mSortedCutoutVerts;
+    std::vector<PostFxCutoutBatch> mSortedCutoutBatches;
+};
+
+// Sets the frame's camera from the world-to-clip matrix the geometry was drawn with. False if it can't be inverted.
+bool PostFxSetView(PostFxFrame& frame, const float viewProj[4][4]);
+
+// Lights move once per game tick, so they are blended like the interpolated geometry they light: t = 0 is the last
+// tick, 1 the current one
+void PostFxInterpolatePointLights(PostFxFrame& frame, const PostFxParams& params, float t);
+
+} // namespace Fast
