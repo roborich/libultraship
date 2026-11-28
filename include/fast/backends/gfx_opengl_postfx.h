@@ -131,6 +131,7 @@ class PostFxOGL {
     void SetShadowUniforms(Program& p, const PostFxFrame& frame);
     void SetGBufferUniforms(Program& p, const PostFxFrame& frame);
     void SetPointLightUniforms(Program& p, const PostFxFrame& frame);
+    void SetPlannedPointLights(Program& p, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
     void SetWaterUniforms(Program& p, const PostFxParams& params);
     void BindTexture(int unit, GLuint texture);
     void DrawFullscreen(GLuint fbo, int width, int height);

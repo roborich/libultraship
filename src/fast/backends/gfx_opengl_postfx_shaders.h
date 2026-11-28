@@ -219,11 +219,22 @@ float Phase(float g, float cosTheta) {
     return (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * cosTheta, 1.5);
 }
 
-// A value past the knee eases toward the limit instead of clipping at it
-vec3 SoftKnee(vec3 value, vec3 knee, vec3 limit) {
-    vec3 room = max(limit - knee, 1e-3);
-    vec3 over = max(value - knee, 0.0);
-    return min(value, knee) + room * (1.0 - exp(-over / room));
+float Peak(vec3 c) {
+    return max(max(c.r, c.g), c.b);
+}
+
+// Light past the knee eases toward white instead of clipping at it. Each channel eases on its own, and the light the
+// brightest one can no longer show spills into the others, so an overexposed highlight fades to white, as on film,
+// instead of flattening into a patch of its own color.
+vec3 Highlight(vec3 c, float knee) {
+    float peak = Peak(c);
+    if (peak <= knee) {
+        return c;
+    }
+    float room = max(1.0 - knee, 1e-3);
+    vec3 eased = min(c, knee) + room * (1.0 - exp(-max(c - knee, 0.0) / room));
+    float shown = Peak(eased);
+    return mix(eased, vec3(shown), 1.0 - shown / peak);
 }
 
 vec3 SkyColor(vec3 dir) {
@@ -471,6 +482,7 @@ const float FIRST_METAL = 230.0;
 const float FIRST_ALBEDO_METAL = 238.0;
 const float LAST_POROSITY = 64.0; // Above it, blue is subsurface scattering
 const float MAX_SPECULAR_VARIANCE = 0.18;
+const float SPECULAR_LIMIT = 32.0;
 
 const vec3 kMetalF0[8] = vec3[8](vec3(0.56, 0.57, 0.58), // Iron
                                  vec3(1.00, 0.71, 0.29), // Gold
@@ -527,7 +539,9 @@ vec3 SpecularLobe(vec3 n, vec3 v, vec3 l, float alpha, vec3 f0) {
     float k = alpha * 0.5;
     float vis = 0.25 / ((nl * (1.0 - k) + k) * (nv * (1.0 - k) + k));
     vec3 fresnel = f0 + (1.0 - f0) * FresnelWeight(dot(v, h));
-    return min(a2 / (PI * d * d) * vis * fresnel, vec3(16.0));
+    // Very smooth surfaces focus the lobe into a spike; ease it toward a limit so the core still has a gradient
+    vec3 lobe = a2 / (PI * d * d) * vis * fresnel;
+    return lobe / (1.0 + lobe / SPECULAR_LIMIT);
 }
 
 // How much more (or less) light from dir the mapped surface catches than the flat one. The game's own lighting
@@ -538,10 +552,11 @@ float NormalMapShade(vec3 mapped, vec3 n, vec3 dir) {
 }
 )";
 
-// Opaque stage, pass 1: shadow, ambient occlusion, bounce and local light at half resolution.
-// outLight: rgb = light from local lights and lightning, a = view depth.
+// Opaque stage, pass 1: shadows, ambient occlusion and bounce light at half resolution. The composite lights each
+// pixel with the local lights itself, so every light keeps its own direction.
+// outLight: r = how much of a lightning strike reaches the surface, g = sun visibility (1 = lit), a = view depth.
 // outBounce: rgb = bounce light, a = AO (1 = open).
-// outSun: rgb = the direction local light comes from (0.5 at rest), a = sun visibility (1 = lit).
+// outPointShadow: visibility of each shadowed local light, by its shadow atlas row (1 = lit).
 static const char* kLightingFs = R"(
 uniform sampler2D uSceneColor;
 uniform sampler2D uSceneDepth;
@@ -550,8 +565,6 @@ uniform float uShadowsOn;
 uniform float uAoOn;
 uniform float uBounceOn;
 uniform float uAoRadius;
-uniform float uPointScale;     // Strength of local lights, with how much they stand out in this scene's light
-uniform vec3 uLightningLight;  // Color of the strike at its current brightness
 
 const int MAX_POINT_SHADOWS = 4;
 uniform int uPointSlot[MAX_POINT_LIGHTS]; // Shadow atlas row, -1 without a shadow
@@ -560,7 +573,7 @@ uniform sampler2DShadow uPointShadowMap;
 
 layout(location = 0) out vec4 outLight;
 layout(location = 1) out vec4 outBounce;
-layout(location = 2) out vec4 outSun;
+layout(location = 2) out vec4 outPointShadow;
 
 const float SKY_VIEW_DEPTH = 60000.0; // Fits a half float
 const float SELF_SHADOW_START = -0.02; // n.l where a face turned from the sun starts to catch its light
@@ -602,27 +615,18 @@ float SamplePointShadow(int light, vec3 pos, vec3 n, mat2 rot) {
     return lit / 8.0;
 }
 
-// Local lights lighting faces turned toward them. dirSum gathers where the light comes from, weighted by brightness.
-vec3 PointLight(vec3 pos, vec3 n, mat2 rot, inout vec3 dirSum) {
-    vec3 total = vec3(0.0);
+// How much of each shadowed local light reaches pos, by its shadow atlas row. Lights that can't reach it leave 1.
+vec4 PointShadows(vec3 pos, vec3 n, mat2 rot) {
+    vec4 visibility = vec4(1.0);
     for (int i = 0; i < uPointCount; i++) {
+        int slot = uPointSlot[i];
         vec3 toLight = uPointPos[i] - pos;
-        float dist = length(toLight);
-        float falloff = 1.0 - (dist * dist) / (uPointRadius[i] * uPointRadius[i]);
-        if (falloff <= 0.0) {
-            continue;
+        float r = uPointRadius[i];
+        if (slot >= 0 && dot(toLight, toLight) < r * r && dot(n, toLight) > 0.0) {
+            visibility[slot] = SamplePointShadow(i, pos, n, rot);
         }
-        vec3 dir = toLight / max(dist, 1e-3);
-        float nDotL = clamp(dot(n, dir), 0.0, 1.0);
-        if (nDotL <= 0.0) {
-            continue;
-        }
-        float visibility = uPointSlot[i] >= 0 ? SamplePointShadow(i, pos, n, rot) : 1.0;
-        vec3 light = uPointColor[i] * falloff * nDotL * visibility;
-        total += light;
-        dirSum += dir * Luma(light);
     }
-    return total * uPointScale;
+    return visibility;
 }
 
 // A lightning strike lights everything turned toward it that it can see
@@ -679,9 +683,9 @@ vec4 BounceAndAo(vec4 pos, vec3 n, float noise) {
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy) * 2;
     float depth = texelFetch(uSceneDepth, clamp(p, ivec2(0), ivec2(uTexSize) - 1), 0).r;
-    outLight = vec4(0.0, 0.0, 0.0, SKY_VIEW_DEPTH);
+    outLight = vec4(0.0, 1.0, 0.0, SKY_VIEW_DEPTH);
     outBounce = vec4(0.0, 0.0, 0.0, 1.0);
-    outSun = vec4(0.5, 0.5, 0.5, 1.0);
+    outPointShadow = vec4(1.0);
     if (IsSky(depth) || OutsideViewport(vec2(p) + 0.5)) {
         return;
     }
@@ -707,15 +711,8 @@ void main() {
         outBounce = BounceAndAo(pos, n, noise);
     }
 
-    vec3 dirSum = vec3(0.0);
-    vec3 light = PointLight(pos.xyz, n, Rotation(noise * 2.0 * PI), dirSum);
-    vec3 lightning = uLightningLight * Lightning(pos.xyz, n, noise);
-    light += lightning;
-    dirSum += uLightningDir * Luma(lightning);
-    float dirLen = length(dirSum);
-
-    outLight.rgb = light;
-    outSun = vec4(dirLen > 1e-6 ? dirSum / dirLen * 0.5 + 0.5 : vec3(0.5), visibility);
+    outLight.rg = vec2(Lightning(pos.xyz, n, noise), visibility);
+    outPointShadow = PointShadows(pos.xyz, n, Rotation(noise * 2.0 * PI));
 }
 )";
 
@@ -725,11 +722,14 @@ uniform sampler2D uSceneColor;
 uniform sampler2D uSceneDepth;
 uniform sampler2D uLightTex;
 uniform sampler2D uBounceTex;
-uniform sampler2D uSunTex;
-uniform float uLocalLightOn;
+uniform sampler2D uPointShadowTex;
 uniform float uShadowStrength;
 uniform float uAoStrength;
 uniform float uBounceStrength;
+uniform float uPointScale;    // Strength of local lights, with how much they stand out in this scene's light
+uniform int uPointSlot[MAX_POINT_LIGHTS]; // Row in uPointShadowTex's channels, -1 without a shadow
+uniform vec3 uLightningLight; // Color of the strike at its current brightness
+uniform vec3 uLightningDir;
 
 out vec4 fragColor;
 
@@ -738,11 +738,27 @@ const float METAL_DIFFUSE = 0.75;// Share of its diffuse light a polished metal 
 
 // The half resolution lighting terms at a full resolution pixel
 struct Lighting {
-    vec3 light;    // Local lights and lightning
-    vec3 lightDir; // Where that light comes from, or zero
+    float lightning;  // How much of a strike reaches the surface
+    vec4 pointShadow; // Visibility of each shadowed local light
     vec3 bounce;
     float ao;
     float visibility; // Of the sun
+};
+
+// A pixel as the lights see it
+struct Surface {
+    vec3 pos;
+    vec3 n;      // Flat, from depth; the half resolution terms were lit with it
+    vec3 mapped; // With the normal map
+    vec3 v;      // Toward the eye
+    bool bumpy;  // Has a normal map
+    Material mat;
+};
+
+// What local lights and lightning add to a pixel
+struct LocalLight {
+    vec3 diffuse;
+    vec3 specular; // Before the specular strength setting
 };
 
 // Depth-aware 4x4 tent filter of the half resolution terms, which also smooths their per-pixel noise. Half
@@ -755,7 +771,7 @@ Lighting UpsampleLighting(ivec2 p, float viewZ) {
     float depthScale = 1.0 / max(viewZ * 0.02, 1.0);
     vec4 lightSum = vec4(0.0);
     vec4 bounceSum = vec4(0.0);
-    vec4 sunSum = vec4(0.0);
+    vec4 shadowSum = vec4(0.0);
     float wSum = 0.0;
     for (int y = 0; y < 4; y++) {
         for (int x = 0; x < 4; x++) {
@@ -767,7 +783,7 @@ Lighting UpsampleLighting(ivec2 p, float viewZ) {
             float closeness = 1.0 / (1.0 + dz * dz);
             float w = tent.x * tent.y * closeness * closeness;
             lightSum += light * w;
-            sunSum += texelFetch(uSunTex, q, 0) * w;
+            shadowSum += texelFetch(uPointShadowTex, q, 0) * w;
             if (useBounce) {
                 bounceSum += texelFetch(uBounceTex, q, 0) * w;
             }
@@ -778,32 +794,76 @@ Lighting UpsampleLighting(ivec2 p, float viewZ) {
         // No neighbor at this depth (thin silhouettes): fall back to the nearest texel
         ivec2 q = clamp(p / 2, ivec2(0), halfSize - 1);
         lightSum = texelFetch(uLightTex, q, 0);
-        sunSum = texelFetch(uSunTex, q, 0);
+        shadowSum = texelFetch(uPointShadowTex, q, 0);
         bounceSum = texelFetch(uBounceTex, q, 0);
         wSum = 1.0;
     }
-    vec3 dir = sunSum.rgb / wSum * 2.0 - 1.0;
     Lighting l;
-    l.light = lightSum.rgb / wSum * uLocalLightOn;
-    l.lightDir = dot(dir, dir) > 0.04 ? normalize(dir) : vec3(0.0);
+    l.lightning = lightSum.r / wSum;
+    l.pointShadow = shadowSum / wSum;
     l.bounce = useBounce ? bounceSum.rgb / wSum : vec3(0.0);
     l.ao = useBounce ? bounceSum.a / wSum : 1.0;
-    l.visibility = sunSum.a / wSum;
+    l.visibility = lightSum.g / wSum;
     return l;
 }
 
-// Highlights from the sun and local lights, light through thin materials, and nothing darkening the parts that glow
-vec3 ApplyMaterial(vec3 result, vec3 color, Material mat, Lighting l, vec3 mapped, vec3 v, float keep) {
-    vec3 spec = vec3(0.0);
-    if (uHasSun > 0.5) {
-        spec += SpecularLobe(mapped, v, uLightDir, mat.alpha, mat.f0) * max(dot(mapped, uLightDir), 0.0) *
-                uLightColor * l.visibility;
+// Normal maps shade at full resolution, around the flat normal the half resolution terms were lit with. Local lights
+// need that normal even without a map.
+Surface SurfaceAt(ivec2 p, vec4 pos, GBufferTexel g, vec3 color, bool localLight) {
+    Surface s;
+    s.pos = pos.xyz;
+    bool needsNormal = HasMaps(g) || localLight || uDebugView == DEBUG_NORMALS;
+    s.n = needsNormal ? ReconstructNormal(uSceneDepth, p, pos) : vec3(0.0, 1.0, 0.0);
+    s.mapped = MappedNormal(g, s.n);
+    s.v = normalize(uEye - pos.xyz);
+    s.bumpy = g.normal.a > 0.0;
+    s.mat = MaterialFrom(g, p, color);
+    return s;
+}
+
+// light already carries how squarely it lands on the flat surface; a normal map only scales it
+void AddLocalLight(inout LocalLight local, Surface s, vec3 light, vec3 dir) {
+    if (s.bumpy) {
+        light *= NormalMapShade(s.mapped, s.n, dir);
     }
-    if (l.lightDir != vec3(0.0)) {
-        // Local light already carries how squarely it lands on the surface
-        spec += SpecularLobe(mapped, v, l.lightDir, mat.alpha, mat.f0) * l.light;
+    local.diffuse += light;
+    if (s.mat.valid) {
+        local.specular += SpecularLobe(s.mapped, s.v, dir, s.mat.alpha, s.mat.f0) * light;
     }
-    result += spec * uSpecularStrength * keep;
+}
+
+// Each local light, and lightning, shades the pixel from its own direction, so each keeps its own highlight
+LocalLight GatherLocalLight(Surface s, Lighting l) {
+    LocalLight local = LocalLight(vec3(0.0), vec3(0.0));
+    for (int i = 0; i < uPointCount; i++) {
+        vec3 toLight = uPointPos[i] - s.pos;
+        float distSq = dot(toLight, toLight);
+        float falloff = 1.0 - distSq / (uPointRadius[i] * uPointRadius[i]);
+        vec3 dir = toLight * inversesqrt(max(distSq, 1e-6));
+        float nDotL = dot(s.n, dir);
+        if (falloff <= 0.0 || nDotL <= 0.0) {
+            continue;
+        }
+        int slot = uPointSlot[i];
+        float visibility = slot >= 0 ? l.pointShadow[slot] : 1.0;
+        AddLocalLight(local, s, uPointColor[i] * (falloff * min(nDotL, 1.0) * visibility * uPointScale), dir);
+    }
+    if (l.lightning > 0.0) {
+        AddLocalLight(local, s, uLightningLight * l.lightning, uLightningDir);
+    }
+    return local;
+}
+
+vec3 SunSpecular(Surface s, Lighting l) {
+    if (uHasSun < 0.5) {
+        return vec3(0.0);
+    }
+    return SpecularLobe(s.mapped, s.v, uLightDir, s.mat.alpha, s.mat.f0) * max(dot(s.mapped, uLightDir), 0.0) *
+           uLightColor * l.visibility;
+}
+
+// Light through thin materials, and nothing darkening the parts that glow
+vec3 ApplyMaterial(vec3 result, vec3 color, Material mat, Lighting l, vec3 v, float keep) {
     // Thin, translucent materials let sunlight through: they glow when it is behind them, and some of it reaches
     // them in shadow
     if (mat.sss > 0.0 && uHasSun > 0.5) {
@@ -813,7 +873,7 @@ vec3 ApplyMaterial(vec3 result, vec3 color, Material mat, Lighting l, vec3 mappe
     return mix(result, color, mat.emission);
 }
 
-vec3 DebugView(vec3 result, Lighting l, vec3 mapped, vec3 pos, Material mat) {
+vec3 DebugView(vec3 result, Lighting l, LocalLight local, vec3 mapped, vec3 pos, Material mat) {
     if (uDebugView == DEBUG_SHADOW) {
         return vec3(l.visibility);
     } else if (uDebugView == DEBUG_AO) {
@@ -825,7 +885,7 @@ vec3 DebugView(vec3 result, Lighting l, vec3 mapped, vec3 pos, Material mat) {
     } else if (uDebugView == DEBUG_WORLD_POS) {
         return fract(pos / 100.0);
     } else if (uDebugView == DEBUG_POINT_LIGHTS) {
-        return l.light;
+        return local.diffuse;
     } else if (uDebugView == DEBUG_MATERIALS) {
         // Smoothness in red, reflectance in green (full for metals), porosity or subsurface scattering in blue, and
         // emission in white
@@ -855,39 +915,37 @@ void main() {
     vec3 shadowTint = mix(vec3(1.0), clamp(uAmbientColor / total, 0.0, 1.0), uShadowStrength);
     vec3 lit = mix(shadowTint, vec3(1.0), l.visibility);
 
-    // Normal maps shade at full resolution, around the flat normal the half resolution terms were lit with
     GBufferTexel g = GBufferAt(p);
-    bool mapped = HasMaps(g);
-    vec3 n = mapped || uDebugView == DEBUG_NORMALS ? ReconstructNormal(uSceneDepth, p, pos) : vec3(0.0, 1.0, 0.0);
-    vec3 mappedN = MappedNormal(g, n);
-    Material mat = MaterialFrom(g, p, color);
-    if (g.normal.a > 0.0) {
+    Surface s = SurfaceAt(p, pos, g, color, uPointCount > 0 || l.lightning > 0.0);
+    if (s.bumpy) {
         // Ambient light comes mostly from the sky above, so bumps facing up catch more of it; direct sun follows its
         // direction instead
-        float ambientShade = clamp((0.6 + 0.4 * mappedN.y) / (0.6 + 0.4 * n.y), 0.5, 1.5);
+        float ambientShade = clamp((0.6 + 0.4 * s.mapped.y) / (0.6 + 0.4 * s.n.y), 0.5, 1.5);
         float sunShare = uHasSun > 0.5 ? Luma(clamp(uLightColor / total, 0.0, 1.0)) * l.visibility : 0.0;
-        float sunShade = uHasSun > 0.5 ? NormalMapShade(mappedN, n, uLightDir) : 1.0;
+        float sunShade = uHasSun > 0.5 ? NormalMapShade(s.mapped, s.n, uLightDir) : 1.0;
         lit *= mix(ambientShade, sunShade, sunShare);
-        if (l.lightDir != vec3(0.0)) {
-            l.light *= NormalMapShade(mappedN, n, l.lightDir);
-        }
     }
     lit = mix(vec3(1.0), lit, fogKeep);
-    l.light *= fogKeep;
+    LocalLight local = GatherLocalLight(s, l);
+    local.diffuse *= fogKeep;
 
     float aoTerm = mix(1.0, l.ao, uAoStrength * fogKeep) * mix(1.0, MappedAo(g), fogKeep);
     // A polished metal has little diffuse color of its own; reflections stand in for it
-    float diffuse = mat.metal ? mix(1.0, METAL_DIFFUSE, mat.smoothness * fogKeep) : 1.0;
+    float diffuse = s.mat.metal ? mix(1.0, METAL_DIFFUSE, s.mat.smoothness * fogKeep) : 1.0;
     vec3 base = color * lit * aoTerm * diffuse;
+    vec3 added = color * local.diffuse * aoTerm * diffuse;
+    if (s.mat.valid) {
+        added += (SunSpecular(s, l) + local.specular) * uSpecularStrength * aoTerm * fogKeep;
+    }
     // Light added to a surface eases into white instead of clipping, so bright surfaces keep their texture and
-    // overlapping lights don't stack into a flat white patch
-    vec3 result = SoftKnee(base + color * l.light * aoTerm * diffuse, max(base, vec3(LIGHT_KNEE)), vec3(1.0)) +
+    // overlapping lights and highlights don't flatten into a patch of one color
+    vec3 result = Highlight(base + added, max(Peak(base), LIGHT_KNEE)) +
                   l.bounce * (color + 0.05) * uBounceStrength * fogKeep;
 
-    if (mat.valid) {
-        result = ApplyMaterial(result, color, mat, l, mappedN, normalize(uEye - pos.xyz), aoTerm * fogKeep);
+    if (s.mat.valid) {
+        result = ApplyMaterial(result, color, s.mat, l, s.v, aoTerm * fogKeep);
     }
-    fragColor = vec4(DebugView(result, l, mappedN, pos.xyz, mat), 1.0);
+    fragColor = vec4(DebugView(result, l, local, s.mapped, pos.xyz, s.mat), 1.0);
 }
 )";
 
@@ -1550,7 +1608,7 @@ void main() {
     }
 
     if (uSoftClip > 0.5) {
-        c = SoftKnee(c, vec3(0.8), vec3(1.0));
+        c = Highlight(c, 0.8);
     }
 
     if (uVignetteOn > 0.5) {

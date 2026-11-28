@@ -33,7 +33,7 @@ enum Unit {
     kUnitOpaqueDepth,
     kUnitLight,
     kUnitBounce,
-    kUnitSun,
+    kUnitPointShadow,
     kUnitPointShadowMap,
     kUnitFog,
     kUnitSkyMap,
@@ -58,7 +58,7 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uOpaqueDepth", kUnitOpaqueDepth },
     { "uLightTex", kUnitLight },
     { "uBounceTex", kUnitBounce },
-    { "uSunTex", kUnitSun },
+    { "uPointShadowTex", kUnitPointShadow },
     { "uPointShadowMap", kUnitPointShadowMap },
     { "uFogTex", kUnitFog },
     { "uSkyMap", kUnitSkyMap },
@@ -415,7 +415,7 @@ PostFxOGL::PostFxOGL()
       mLightingProgram{ "lighting", PostFxShaders::kFullscreenVs, PostFxShaders::kLightingFs,
                         kCore | kShadows | kLights },
       mOpaqueCompositeProgram{ "opaque_composite", PostFxShaders::kFullscreenVs, PostFxShaders::kOpaqueCompositeFs,
-                               kCore | kGBuffer },
+                               kCore | kLights | kGBuffer },
       mFogProgram{ "fog", PostFxShaders::kFullscreenVs, PostFxShaders::kFogFs, kCore | kShadows | kLights },
       mWorldProgram{ "world", PostFxShaders::kFullscreenVs, PostFxShaders::kWorldFs,
                      kCore | kShadows | kLights | kGBuffer },
@@ -1253,29 +1253,30 @@ void PostFxOGL::DrawFullscreen(GLuint fbo, int width, int height) {
     glDrawArrays(GL_TRIANGLES, 0, 3);
 }
 
-// Shadow, ambient occlusion, bounce and local light at half resolution
+// The local lights the opaque stage shades with, with their shadow atlas rows; none when the plan leaves them out
+void PostFxOGL::SetPlannedPointLights(Program& p, const PostFxFrame& frame, const PostFxOpaquePlan& plan) {
+    if (!plan.pointLights) {
+        glUniform1i(p.Loc("uPointCount"), 0);
+        return;
+    }
+    SetPointLightUniforms(p, frame);
+    glUniform1iv(p.Loc("uPointSlot"), frame.numPointLights, mPointShadowSlot);
+}
+
+// Shadows, ambient occlusion and bounce light at half resolution
 void PostFxOGL::RunLightingPass(const PostFxFrame& frame, const PostFxOpaquePlan& plan) {
-    const PostFxParams& params = *frame.params;
-    const PostFxSettings& s = params.settings;
+    const PostFxSettings& s = frame.params->settings;
     Program& p = mLightingProgram;
     BindTexture(kUnitScene, mOpaqueScene.Color().id);
     BindTexture(kUnitDepth, mOpaqueScene.depth.id);
     BindTexture(kUnitPointShadowMap, mPointShadowAtlas.map.id);
     SetViewUniforms(p, frame);
     SetShadowUniforms(p, frame);
-    if (!plan.pointLights) {
-        glUniform1i(p.Loc("uPointCount"), 0);
-    } else {
-        SetPointLightUniforms(p, frame);
-        glUniform1iv(p.Loc("uPointSlot"), frame.numPointLights, mPointShadowSlot);
+    SetPlannedPointLights(p, frame, plan);
+    if (plan.pointLights) {
         glUniformMatrix4fv(p.Loc("uPointFaceViewProj"), POSTFX_MAX_POINT_SHADOWS * kCubeFaces, GL_FALSE,
                            &mPointFaceViewProj[0][0]);
     }
-    float pointGain = std::clamp(kPointGainAmbient / std::max(Luma(params.ambientColor), 1e-3f), 1.0f, kMaxPointGain);
-    float flash = mLightningMapValid ? params.lightningFlash * s.lightningStrength : 0.0f;
-    glUniform1f(p.Loc("uPointScale"), s.pointLightStrength * pointGain);
-    glUniform3f(p.Loc("uLightningLight"), kLightningColor[0] * flash, kLightningColor[1] * flash,
-                kLightningColor[2] * flash);
     glUniform1f(p.Loc("uShadowsOn"), plan.sunShadows && mShadowsValid ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uAoOn"), s.ssao ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uBounceOn"), s.bounceLight ? 1.0f : 0.0f);
@@ -1283,17 +1284,25 @@ void PostFxOGL::RunLightingPass(const PostFxFrame& frame, const PostFxOpaquePlan
     DrawFullscreen(mLighting.fbo, mLighting.Color().width, mLighting.Color().height);
 }
 
-// Blurs the lighting terms up to full resolution and applies them to the game framebuffer
+// Blurs the lighting terms up to full resolution, lights each pixel with the local lights and applies it all to the
+// game framebuffer
 void PostFxOGL::RunOpaqueComposite(const FramebufferOGL& target, const PostFxFrame& frame,
                                    const PostFxOpaquePlan& plan) {
-    const PostFxSettings& s = frame.params->settings;
+    const PostFxParams& params = *frame.params;
+    const PostFxSettings& s = params.settings;
     Program& p = mOpaqueCompositeProgram;
     BindTexture(kUnitLight, mLighting.colors[0].id);
     BindTexture(kUnitBounce, mLighting.colors[1].id);
-    BindTexture(kUnitSun, mLighting.colors[2].id);
+    BindTexture(kUnitPointShadow, mLighting.colors[2].id);
     SetViewUniforms(p, frame);
     SetGBufferUniforms(p, frame);
-    glUniform1f(p.Loc("uLocalLightOn"), plan.pointLights || mLightningMapValid ? 1.0f : 0.0f);
+    SetPlannedPointLights(p, frame, plan);
+    float pointGain = std::clamp(kPointGainAmbient / std::max(Luma(params.ambientColor), 1e-3f), 1.0f, kMaxPointGain);
+    float flash = mLightningMapValid ? params.lightningFlash * s.lightningStrength : 0.0f;
+    glUniform1f(p.Loc("uPointScale"), s.pointLightStrength * pointGain);
+    glUniform3f(p.Loc("uLightningLight"), kLightningColor[0] * flash, kLightningColor[1] * flash,
+                kLightningColor[2] * flash);
+    glUniform3fv(p.Loc("uLightningDir"), 1, params.lightningDir);
     glUniform1f(p.Loc("uShadowStrength"), plan.sunShadows && mShadowsValid ? s.shadowStrength : 0.0f);
     glUniform1f(p.Loc("uAoStrength"), s.ssao ? s.aoStrength : 0.0f);
     glUniform1f(p.Loc("uBounceStrength"), s.bounceLight ? s.bounceStrength : 0.0f);
@@ -1313,7 +1322,7 @@ void PostFxOGL::RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& 
     if (!plan.lighting || !Ready(mLightingProgram) || !Ready(mOpaqueCompositeProgram)) {
         return;
     }
-    // Local light can be brighter than white; the terms it is blurred with are not
+    // View depth needs a half float; the terms blurred with it don't
     EnsureTarget(mLighting, std::max(mWidth / 2, 1), std::max(mHeight / 2, 1), { GL_RGBA16F, GL_RGBA8, GL_RGBA8 },
                  false);
     if (!mLighting.complete) {
