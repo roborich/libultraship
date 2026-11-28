@@ -862,15 +862,14 @@ vec3 SunSpecular(Surface s, Lighting l) {
            uLightColor * l.visibility;
 }
 
-// Light through thin materials, and nothing darkening the parts that glow
-vec3 ApplyMaterial(vec3 result, vec3 color, Material mat, Lighting l, vec3 v, float keep) {
-    // Thin, translucent materials let sunlight through: they glow when it is behind them, and some of it reaches
-    // them in shadow
-    if (mat.sss > 0.0 && uHasSun > 0.5) {
-        float behind = pow(max(dot(-v, uLightDir), 0.0), 3.0);
-        result += color * uLightColor * mat.sss * (0.15 + 0.85 * behind) * mix(0.35, 1.0, l.visibility) * keep;
+// Thin, translucent materials let sunlight through: they glow when it is behind them, and some of it reaches them in
+// shadow
+vec3 Subsurface(vec3 color, Material mat, Lighting l, vec3 v) {
+    if (mat.sss <= 0.0 || uHasSun < 0.5) {
+        return vec3(0.0);
     }
-    return mix(result, color, mat.emission);
+    float behind = pow(max(dot(-v, uLightDir), 0.0), 3.0);
+    return color * uLightColor * mat.sss * (0.15 + 0.85 * behind) * mix(0.35, 1.0, l.visibility);
 }
 
 vec3 DebugView(vec3 result, Lighting l, LocalLight local, vec3 mapped, vec3 pos, Material mat) {
@@ -932,19 +931,18 @@ void main() {
     float aoTerm = mix(1.0, l.ao, uAoStrength * fogKeep) * mix(1.0, MappedAo(g), fogKeep);
     // A polished metal has little diffuse color of its own; reflections stand in for it
     float diffuse = s.mat.metal ? mix(1.0, METAL_DIFFUSE, s.mat.smoothness * fogKeep) : 1.0;
-    vec3 base = color * lit * aoTerm * diffuse;
-    vec3 added = color * local.diffuse * aoTerm * diffuse;
+    // The parts that glow keep their own color, whatever light reaches them; highlights still land on top
+    float glow = s.mat.emission;
+    vec3 base = mix(color * lit * aoTerm * diffuse, color, glow);
+    vec3 added = color * local.diffuse * aoTerm * diffuse * (1.0 - glow);
     if (s.mat.valid) {
         added += (SunSpecular(s, l) + local.specular) * uSpecularStrength * aoTerm * fogKeep;
     }
     // Light added to a surface eases into white instead of clipping, so bright surfaces keep their texture and
     // overlapping lights and highlights don't flatten into a patch of one color
-    vec3 result = Highlight(base + added, max(Peak(base), LIGHT_KNEE)) +
-                  l.bounce * (color + 0.05) * uBounceStrength * fogKeep;
-
-    if (s.mat.valid) {
-        result = ApplyMaterial(result, color, s.mat, l, s.v, aoTerm * fogKeep);
-    }
+    vec3 result = Highlight(base + added, max(Peak(base), LIGHT_KNEE));
+    vec3 indirect = l.bounce * (color + 0.05) * uBounceStrength + Subsurface(color, s.mat, l, s.v) * aoTerm;
+    result += indirect * fogKeep * (1.0 - glow);
     fragColor = vec4(DebugView(result, l, local, s.mapped, pos.xyz, s.mat), 1.0);
 }
 )";
@@ -1284,10 +1282,11 @@ struct Reflection {
     float spread;  // Of a glossy reflection, 0 for a mirror
     vec3 fallback; // What it shows where the scene can't be traced
     bool trace;
+    float glow; // Share of the surface's own light, its glow, that shines through the reflection
 };
 
 Reflection NoReflection() {
-    return Reflection(vec3(0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 1.0, 0.0), 0.0, vec3(0.0), false);
+    return Reflection(vec3(0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 1.0, 0.0), 0.0, vec3(0.0), false, 0.0);
 }
 
 // Smooth and metal surfaces from material maps reflect the scene and sky; rougher ones scatter the reflection
@@ -1295,9 +1294,10 @@ Reflection MaterialReflection(Surface s, vec3 color, vec3 viewDir) {
     Reflection r = NoReflection();
     // From the roughness after anti-aliasing, so detail too fine to resolve fades the reflection out
     float sharpness = smoothstep(0.35, 0.75, 1.0 - sqrt(s.mat.alpha)) * uSpecularStrength;
-    if (!s.mat.valid || sharpness <= 0.0 || s.mat.emission > 0.5) {
+    if (!s.mat.valid || sharpness <= 0.0) {
         return r;
     }
+    r.glow = s.mat.emission;
     r.n = s.mapped;
     r.dir = reflect(viewDir, r.n);
     r.spread = s.mat.alpha;
@@ -1374,7 +1374,7 @@ Reflection WetReflection(Surface s, Wetness w, vec3 viewDir) {
 
 vec3 Reflect(vec3 color, Reflection r, vec3 traced, float hit) {
     vec3 seen = mix(r.fallback, traced, hit);
-    return color * (1.0 - r.amount) + seen * r.amount;
+    return color * (1.0 - r.amount * (1.0 - r.glow)) + seen * r.amount;
 }
 
 // Material reflections, then rain's on top. Only one of them is traced through the scene: the water where it is

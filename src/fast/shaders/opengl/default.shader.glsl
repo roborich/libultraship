@@ -215,6 +215,9 @@
         if (uParallaxDepth <= 0.0 || dot(n, n) < 1e-30) {
             return uv;
         }
+        // The longest shift, in texture repeats. Seen at a grazing angle, the walls of deep grooves stretch along it into
+        // streaks, so past it the depth eases off instead.
+        const float MAX_SHIFT = 0.12;
         vec3 v = normalize(vFromEye);
         float facing = abs(dot(v, normalize(n)));
         // Skipped where the depth would shift the texture by less than a pixel, and faded out edge-on
@@ -223,8 +226,10 @@
         if (fade <= 0.0) {
             return uv;
         }
+        float tanView = sqrt(max(1.0 - facing * facing, 0.0)) / facing;
+        float depth = min(uParallaxDepth * fade, MAX_SHIFT / max(tanView, 1e-6));
         float worldPerUv = inversesqrt(max(length(gradU) * length(gradV), 1e-30));
-        vec2 shift = vec2(dot(v, gradU), dot(v, gradV)) * (worldPerUv / facing * uParallaxDepth * fade);
+        vec2 shift = vec2(dot(v, gradU), dot(v, gradV)) * (worldPerUv / facing * depth);
         return uv + shift * ParallaxCrossing(uv, shift, dx, dy);
     }
     @end
