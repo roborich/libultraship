@@ -154,6 +154,11 @@
     @if(o_parallax)
     uniform float uParallaxDepth;
 
+    // A world-space move along the surface, in texture coordinates
+    vec2 ParallaxShift(vec3 offset, vec3 gradU, vec3 gradV) {
+        return vec2(dot(offset, gradU), dot(offset, gradV));
+    }
+
     float ParallaxDepthAt(vec2 uv, float lod) {
         return 1.0 - textureLod(uTexNormal0, uv, lod).a;
     }
@@ -206,14 +211,15 @@
     }
 
     // Parallax occlusion: follows the view ray down into the surface, until it passes below the normal map's height
-    // (alpha, 255 at the surface), and has the textures sampled there instead
-    vec2 ParallaxUv(vec2 uv, vec3 gradU, vec3 gradV) {
+    // (alpha, 255 at the surface). Returns the ray's travel to there, in world space, which every texture of the
+    // surface shifts by.
+    vec3 ParallaxOffset(vec2 uv, vec3 gradU, vec3 gradV) {
         // Screen-space derivatives come first, as they are undefined once a pixel has returned early
         vec3 n = cross(dFdx(vFromEye), dFdy(vFromEye));
         vec2 dx = dFdx(uv);
         vec2 dy = dFdy(uv);
         if (uParallaxDepth <= 0.0 || dot(n, n) < 1e-30) {
-            return uv;
+            return vec3(0.0);
         }
         // The longest shift, in texture repeats. Seen at a grazing angle, the walls of deep grooves stretch along it into
         // streaks, so past it the depth eases off instead.
@@ -224,13 +230,13 @@
         float pixels = uParallaxDepth / max(max(length(dx), length(dy)), 1e-8);
         float fade = smoothstep(0.5, 2.0, pixels) * smoothstep(0.1, 0.25, facing);
         if (fade <= 0.0) {
-            return uv;
+            return vec3(0.0);
         }
         float tanView = sqrt(max(1.0 - facing * facing, 0.0)) / facing;
         float depth = min(uParallaxDepth * fade, MAX_SHIFT / max(tanView, 1e-6));
         float worldPerUv = inversesqrt(max(length(gradU) * length(gradV), 1e-30));
-        vec2 shift = vec2(dot(v, gradU), dot(v, gradV)) * (worldPerUv / facing * depth);
-        return uv + shift * ParallaxCrossing(uv, shift, dx, dy);
+        vec3 travel = v * (worldPerUv / facing * depth);
+        return travel * ParallaxCrossing(uv, ParallaxShift(travel, gradU, gradV), dx, dy);
     }
     @end
 
@@ -339,6 +345,14 @@
     #define TEX_SIZE(tex) vec2(texture_width[tex], texture_height[tex])
 
     void main() {
+        @if(o_normal_map)
+            vec3 gradU, gradV;
+            TextureGradients(vTexCoord@{o_material_tex}, gradU, gradV);
+        @end
+        @if(o_parallax)
+            vec3 parallaxOffset = ParallaxOffset(vTexCoord@{o_material_tex}, gradU, gradV);
+        @end
+
         @for(i in 0..2)
             @if(o_textures[i])
                 @{s = o_clamp[i][0]}
@@ -346,12 +360,11 @@
 
                 vec2 texSize@{i} = TEX_SIZE(@{i});
 
-                @if(o_normal_map && i == o_material_tex)
-                    vec3 gradU, gradV;
-                    TextureGradients(vTexCoord@{i}, gradU, gradV);
-                @end
-                @if(o_parallax && i == o_material_tex)
-                    vec2 texCoord@{i} = ParallaxUv(vTexCoord@{i}, gradU, gradV);
+                @if(o_parallax)
+                    // Every texture of the surface moves with the maps, through its own coordinates
+                    vec3 gradU@{i}, gradV@{i};
+                    TextureGradients(vTexCoord@{i}, gradU@{i}, gradV@{i});
+                    vec2 texCoord@{i} = vTexCoord@{i} + ParallaxShift(parallaxOffset, gradU@{i}, gradV@{i});
                 @else
                     vec2 texCoord@{i} = vTexCoord@{i};
                 @end

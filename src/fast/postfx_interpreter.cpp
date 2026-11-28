@@ -36,8 +36,8 @@ void ViewMatrixEye(const float viewing[4][4], float eye[3]) {
     }
 }
 
-// At the default depth, a normal map's heights span 3% of its texture's width
-constexpr float kParallaxDepthScale = 0.03f;
+// At the default depth, a normal map's height of 0 lies 25% of its texture's width deep, as LabPBR defines it
+constexpr float kParallaxDepthScale = 0.25f;
 // Map textures no world has drawn with for this many worlds (30 s at 120 fps) are freed, and every so often checked
 constexpr uint32_t kMapTextureIdleWorlds = 3600;
 constexpr uint32_t kMapTextureSweepWorlds = 256;
