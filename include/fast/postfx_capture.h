@@ -1,5 +1,6 @@
 #pragma once
 
+#include <utility>
 #include <vector>
 
 #include "fast/postfx_frame.h"
@@ -30,7 +31,11 @@ class PostFxCapture {
     }
     // Whether a matrix is one of the camera-facing ones the game named. What they draw turns with the camera, so it
     // can't cast a stable point light shadow.
-    bool IsBillboardMatrix(const void* addr) const;
+    // Inline: it runs for every matrix the game loads
+    bool IsBillboardMatrix(const void* addr) const {
+        const uint8_t* bytes = (const uint8_t*)addr;
+        return mCapturingCasters && bytes >= mBillboardMtx && bytes < mBillboardMtx + mBillboardMtxBytes;
+    }
 
     void AddCaster(const float v1[3], const float v2[3], const float v3[3], bool billboard);
     void AddCutout(uint32_t textureId, bool billboard, const PostFxCutoutVertex tri[3]);
@@ -93,6 +98,7 @@ class PostFxCapture {
     size_t mPointCasterChunkCount = 0;
     std::vector<float> mCutoutVerts; // kPostFxCutoutVertexFloats per vertex
     std::vector<PostFxCutoutBatch> mCutoutBatches;
+    std::vector<std::pair<uint32_t, size_t>> mCutoutOrder; // Texture and index of each batch, kept for its capacity
     std::vector<float> mSortedCutoutVerts;
     std::vector<PostFxCutoutBatch> mSortedCutoutBatches;
 };

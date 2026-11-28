@@ -147,10 +147,6 @@ vec4 Project(vec3 world) {
     return vec4((ndc.xy * 0.5 + 0.5) * uViewport.zw + uViewport.xy, ndc.z * DEPTH_SCALE * 0.5 + 0.5, clip.w);
 }
 
-float ViewDepth(vec3 world) {
-    return (uViewProj * vec4(world, 1.0)).w;
-}
-
 // Matches the N64 fog the geometry was shaded with
 float FogFactor(vec3 world) {
     vec4 clip = uViewProj * vec4(world, 1.0);
@@ -658,16 +654,22 @@ vec4 BounceAndAo(vec4 pos, vec3 n, float noise) {
             continue;
         }
         ivec2 sPix = ivec2(sp.xy);
-        vec4 hit = PosAt(uSceneDepth, sPix);
+        float hitDepth = texelFetch(uSceneDepth, sPix, 0).r;
         weightSum += 1.0;
-        if (hit.w >= sp.w - DEPTH_BIAS) {
+        // The sky never occludes. GLES's squeezed depth puts it past the far plane, where it unprojects behind the eye.
+        if (IsSky(hitDepth)) {
             continue;
         }
-        float occluded = smoothstep(0.0, 1.0, uAoRadius / max(abs(pos.w - hit.w), 1e-3));
+        float hitW = LinearDepth(vec2(sPix) + 0.5, hitDepth);
+        if (hitW >= sp.w - DEPTH_BIAS) {
+            continue;
+        }
+        float occluded = smoothstep(0.0, 1.0, uAoRadius / max(abs(pos.w - hitW), 1e-3));
         occlusion += occluded;
         if (uBounceOn > 0.5 && occluded > 0.0) {
             // Light bouncing off the occluder, weighted by how much it faces us
-            float cosTheta = max(dot(normalize(hit.xyz - pos.xyz + 1e-4), n), 0.0);
+            vec3 hit = Unproject(vec2(sPix) + 0.5, hitDepth);
+            float cosTheta = max(dot(normalize(hit - pos.xyz + 1e-4), n), 0.0);
             bounce += texelFetch(uSceneColor, sPix, 0).rgb * occluded * cosTheta;
         }
     }
@@ -1215,7 +1217,8 @@ Surface SurfaceAt(ivec2 p, vec3 color) {
     return s;
 }
 
-// One layer of reflection over a surface
+)" // MSVC caps a single string literal at about 16 KB
+                              R"(// One layer of reflection over a surface
 struct Reflection {
     vec3 amount; // How much of the surface it replaces
     vec3 n;
@@ -1319,6 +1322,10 @@ vec3 Reflect(vec3 color, Reflection r, vec3 traced, float hit) {
 // Material reflections, then rain's on top. Only one of them is traced through the scene: the water where it is
 // strong enough to see, since it covers the material under it.
 vec3 ApplySurface(vec3 color, ivec2 p, vec3 viewDir, float noise) {
+    // Without rain, only surfaces with a material map change
+    if (uWetOn < 0.5 && GBufferAt(p).material.a <= 0.0) {
+        return color;
+    }
     Surface s = SurfaceAt(p, color);
     if (!s.visible) {
         return uDebugView == DEBUG_WETNESS ? vec3(0.0) : color;
@@ -1538,10 +1545,8 @@ void main() {
         c *= vec3(1.0 + uWarmth * 0.08, 1.0, 1.0 - uWarmth * 0.08);
         float l = Luma(c);
         c = mix(vec3(l), c, uSaturation);
-        // Contrast around mid grey in a perceptual space
-        vec3 g = pow(max(c, 0.0), vec3(1.0 / 2.2));
-        g = (g - 0.5) * uContrast + 0.5;
-        c = pow(max(g, 0.0), vec3(2.2));
+        // Contrast around mid grey. The image is already gamma encoded, as the N64 drew it.
+        c = max((c - 0.5) * uContrast + 0.5, 0.0);
     }
 
     if (uSoftClip > 0.5) {

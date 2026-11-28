@@ -14,8 +14,6 @@
 
 #include "fast/lus_gbi.h"
 #include "fast/types.h"
-#include "fast/material_maps.h"
-#include "fast/postfx_capture.h"
 #include "fast/ucodehandlers.h"
 #include "backends/gfx_rendering_api.h"
 #include "fast/debug/GfxDebugger.h"
@@ -142,11 +140,14 @@ struct CCFeatures {
 void gfx_cc_get_features(uint64_t shader_id0, uint64_t shader_id1, struct CCFeatures* cc_features);
 
 union Gfx;
+struct PostFxParams;
 
 namespace Fast {
 
 class GfxRenderingAPI;
 class GfxWindowBackend;
+class InterpreterPostFx;
+struct MaterialMaps;
 
 constexpr size_t MAX_SEGMENT_POINTERS = 16;
 constexpr size_t SHADER_ID_SHIFT = 17;
@@ -366,20 +367,10 @@ struct ColorCombiner {
     uint8_t shader_input_mapping[2][7];
 };
 
-// How a triangle uses its texture's LabPBR maps
-struct MaterialDraw {
-    bool gbufferWrite = false;             // The triangle is an opaque world surface, filling the G-buffer
-    int tex = -1;                          // Texture the maps belong to, or -1 without any
-    const Fast::Texture* normal = nullptr; // Maps of the kinds that are turned on
-    const Fast::Texture* specular = nullptr;
-    uint64_t shaderOpts = 0; // SHADER_OPT(MATERIAL_*) bits of the program that draws them
-};
-
 struct RenderingState {
     uint8_t depth_test_and_mask; // 1: depth test, 2: depth mask
     bool decal_mode;
     bool alpha_blend;
-    bool gbuffer_write; // Post-fx G-buffer targets take this draw's output
     struct XYWidthHeight viewport, scissor;
     struct ShaderProgram* mShaderProgram;
     TextureCacheNode* mTextures[SHADER_TEXTURE_SLOTS];
@@ -467,17 +458,6 @@ class Interpreter {
     void ImportTexture(int i, int tile, bool importReplacement);
     void ImportTextureMask(int i, int tile);
     void LoadMatrix(const int32_t* addr, float matrix[4][4]) const;
-    void ResetPostFx();
-    void BeginPostFxWorld(const PostFxParams* params);
-    void EndPostFxOpaque();
-    void EndPostFxGBuffer();
-    bool BuildPostFxFrame(int stage, const PostFxParams* params, PostFxFrame& frame) const;
-    const MaterialMaps* FindMaterialMaps(std::string_view texPath);
-    void ClearMaterialMaps();
-    MaterialDraw SelectMaterialDraw(const ColorCombiner* comb, bool opaqueSurface);
-    ShaderProgram* MaterialShaderProgram(const ColorCombiner* comb, uint32_t tm, uint64_t materialOpts);
-    void BindMaterialMap(int slot, const Fast::Texture* map, bool specular, uint8_t cms, uint8_t cmt);
-    void SetGBufferWrite(bool enable);
     void CalculateNormalDir(const F3DLight_t*, float coeffs[3]);
     // Opt-in memoization of OTR texture-path resolution, keyed by display-list
     // pointer and dropped with the texture cache. Safe for ports whose display
@@ -603,16 +583,7 @@ class Interpreter {
     // DrawAndRunGraphicsCommands call, like mInterpolationIndex.
     float mInterpolationT = 1.0f;
 
-    PostFxCapture mPostFx;
-    PostFxCaps mPostFxCaps;
-    MaterialMapCache mMaterialMaps;
-    int mPostFxGBufferFb = -1; // Framebuffer the opaque world writes its G-buffer into, or -1
-    // The material map variant of a shader program last drawn with
-    struct {
-        const ColorCombiner* comb = nullptr;
-        uint64_t opts = 0;
-        ShaderProgram* prg = nullptr;
-    } mPrevMaterialProgram;
+    std::unique_ptr<InterpreterPostFx> mPostFx;
 };
 
 void gfx_set_target_ucode(UcodeHandlers ucode);

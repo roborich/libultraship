@@ -5,10 +5,10 @@
 #include <unordered_map>
 #include <set>
 #include "imconfig.h"
-#include "fast/postfx_frame.h"
 
 namespace Fast {
 struct ShaderProgram;
+class PostFxBackend;
 
 struct GfxClipParameters {
     bool z_is_from_0_to_1;
@@ -90,20 +90,9 @@ class GfxRenderingAPI {
     // for textures with detail finer than the screen shows
     virtual void UploadTextureMips(const TextureMipLevel* levels, size_t count) {
     }
-
-    virtual PostFxCaps GetPostFxCaps() {
-        return {};
-    }
-    virtual void ApplyPostFx(int fbId, const PostFxFrame& frame) {
-    }
-    // Extra render targets the opaque world draws texture packs' material maps into, read by the opaque post-fx
-    // stage. parallaxDepth is how deep normal map heights cut into surfaces, in texture widths.
-    virtual bool BeginPostFxGBuffer(int fbId, float parallaxDepth) {
-        return false;
-    }
-    virtual void EndPostFxGBuffer(int fbId) {
-    }
-    virtual void SetPostFxGBufferWrite(bool enable) {
+    // Experimental post-fx effects, on backends that have them
+    virtual PostFxBackend* GetPostFx() {
+        return nullptr;
     }
 
   protected:

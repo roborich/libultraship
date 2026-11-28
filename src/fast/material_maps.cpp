@@ -3,6 +3,10 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
 
 #include <spdlog/spdlog.h>
 
@@ -105,7 +109,7 @@ template <typename Downsample> void BuildSmallerLevels(MipChain& chain, Downsamp
     }
 }
 
-bool IsLoaded(const std::shared_future<std::shared_ptr<Ship::IResource>>& future) {
+template <typename Future> bool IsReady(const Future& future) {
     return future.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
 }
 
@@ -122,13 +126,10 @@ std::shared_ptr<Fast::Texture> LoadedMap(const std::shared_future<std::shared_pt
     return map;
 }
 
-bool HasHeight(const Fast::Texture* normal) {
-    if (normal == nullptr) {
-        return false;
-    }
-    size_t texels = (size_t)normal->Width * normal->Height;
+bool HasHeight(const Fast::Texture& normal) {
+    size_t texels = (size_t)normal.Width * normal.Height;
     for (size_t i = 0; i < texels; i++) {
-        if (normal->ImageData[i * kTexelBytes + 3] != 255) {
+        if (normal.ImageData[i * kTexelBytes + 3] != 255) {
             return true;
         }
     }
@@ -136,6 +137,77 @@ bool HasHeight(const Fast::Texture* normal) {
 }
 
 } // namespace
+
+// A map's mip chain, built off the render thread
+struct BuiltMap {
+    MipChain mips;
+    bool hasHeight = false;
+};
+
+// The mip chains of a texture's maps, [0] normal and [1] specular: being built, or built and not yet uploaded
+struct MaterialMapBuilds {
+    struct Slot {
+        std::future<BuiltMap> building;
+        std::optional<MipChain> built;
+    };
+    Slot slots[2];
+};
+
+// One thread that builds mip chains in the order they are asked for. Chains still waiting when it stops are dropped.
+class MipBuilder {
+  public:
+    MipBuilder() : mThread([this] { Run(); }) {
+    }
+
+    ~MipBuilder() {
+        {
+            std::lock_guard<std::mutex> lock(mMutex);
+            mStop = true;
+        }
+        mWake.notify_one();
+        mThread.join();
+    }
+
+    std::future<BuiltMap> Build(std::shared_ptr<Fast::Texture> map, bool specular) {
+        std::packaged_task<BuiltMap()> task([map, specular] {
+            BuiltMap built;
+            built.mips = specular ? BuildSpecularMapMips(map->ImageData, map->Width, map->Height)
+                                  : BuildNormalMapMips(map->ImageData, map->Width, map->Height);
+            built.hasHeight = !specular && HasHeight(*map);
+            return built;
+        });
+        std::future<BuiltMap> future = task.get_future();
+        {
+            std::lock_guard<std::mutex> lock(mMutex);
+            mQueue.push_back(std::move(task));
+        }
+        mWake.notify_one();
+        return future;
+    }
+
+  private:
+    void Run() {
+        for (;;) {
+            std::packaged_task<BuiltMap()> task;
+            {
+                std::unique_lock<std::mutex> lock(mMutex);
+                mWake.wait(lock, [this] { return mStop || !mQueue.empty(); });
+                if (mStop) {
+                    return;
+                }
+                task = std::move(mQueue.front());
+                mQueue.pop_front();
+            }
+            task();
+        }
+    }
+
+    std::mutex mMutex;
+    std::condition_variable mWake;
+    std::deque<std::packaged_task<BuiltMap()>> mQueue;
+    bool mStop = false;
+    std::thread mThread; // Last, so it starts once the rest is ready
+};
 
 MipChain BuildNormalMapMips(const uint8_t* rgba, uint32_t width, uint32_t height) {
     MipChain chain;
@@ -160,6 +232,9 @@ MipChain BuildSpecularMapMips(const uint8_t* rgba, uint32_t width, uint32_t heig
     return chain;
 }
 
+MaterialMapCache::MaterialMapCache() = default;
+MaterialMapCache::~MaterialMapCache() = default;
+
 const MaterialMaps* MaterialMapCache::Find(std::string_view texPath) {
     if (texPath.empty()) {
         return nullptr;
@@ -174,18 +249,80 @@ const MaterialMaps* MaterialMapCache::Find(std::string_view texPath) {
         it = mEntries.emplace(std::move(path), std::move(entry)).first;
     }
     Entry& entry = it->second;
-    if (!entry.loaded) {
-        if (!IsLoaded(entry.normal) || !IsLoaded(entry.specular)) {
-            return nullptr;
-        }
-        entry.maps.normal = LoadedMap(entry.normal);
-        entry.maps.specular = LoadedMap(entry.specular);
-        entry.maps.hasHeight = HasHeight(entry.maps.normal.get());
-        entry.normal = {};
-        entry.specular = {};
-        entry.loaded = true;
+    if (!entry.ready && !(Load(entry) && FinishFirstBuilds(entry))) {
+        return nullptr;
     }
     return entry.maps.normal != nullptr || entry.maps.specular != nullptr ? &entry.maps : nullptr;
+}
+
+// Takes the maps once both have loaded, and starts building their mip chains
+bool MaterialMapCache::Load(Entry& entry) {
+    if (entry.loaded) {
+        return true;
+    }
+    if (!IsReady(entry.normal) || !IsReady(entry.specular)) {
+        return false;
+    }
+    entry.maps.normal = LoadedMap(entry.normal);
+    entry.maps.specular = LoadedMap(entry.specular);
+    entry.normal = {};
+    entry.specular = {};
+    entry.maps.builds = std::make_shared<MaterialMapBuilds>();
+    for (bool specular : { false, true }) {
+        StartBuild(entry.maps, specular);
+    }
+    entry.loaded = true;
+    return true;
+}
+
+// The first chains also tell whether the normal map holds heights
+bool MaterialMapCache::FinishFirstBuilds(Entry& entry) {
+    MaterialMapBuilds& builds = *entry.maps.builds;
+    for (const MaterialMapBuilds::Slot& slot : builds.slots) {
+        if (slot.building.valid() && !IsReady(slot.building)) {
+            return false;
+        }
+    }
+    for (int i = 0; i < 2; i++) {
+        MaterialMapBuilds::Slot& slot = builds.slots[i];
+        if (slot.building.valid()) {
+            BuiltMap built = slot.building.get();
+            slot.built = std::move(built.mips);
+            entry.maps.hasHeight = entry.maps.hasHeight || built.hasHeight;
+        }
+    }
+    entry.ready = true;
+    return true;
+}
+
+void MaterialMapCache::StartBuild(const MaterialMaps& maps, bool specular) {
+    const std::shared_ptr<Fast::Texture>& map = specular ? maps.specular : maps.normal;
+    if (map == nullptr) {
+        return;
+    }
+    if (mBuilder == nullptr) {
+        mBuilder = std::make_unique<MipBuilder>();
+    }
+    maps.builds->slots[specular ? 1 : 0].building = mBuilder->Build(map, specular);
+}
+
+std::optional<MipChain> MaterialMapCache::TakeMips(const MaterialMaps& maps, bool specular) {
+    if (maps.builds == nullptr) {
+        return std::nullopt;
+    }
+    MaterialMapBuilds::Slot& slot = maps.builds->slots[specular ? 1 : 0];
+    if (slot.building.valid() && IsReady(slot.building)) {
+        slot.built = slot.building.get().mips;
+    }
+    if (slot.built.has_value()) {
+        std::optional<MipChain> mips = std::move(slot.built);
+        slot.built.reset();
+        return mips;
+    }
+    if (!slot.building.valid()) {
+        StartBuild(maps, specular);
+    }
+    return std::nullopt;
 }
 
 void MaterialMapCache::Clear() {

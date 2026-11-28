@@ -3,6 +3,7 @@
 
 #include "gfx_rendering_api.h"
 #include "../interpreter.h"
+#include "../postfx_backend.h"
 
 #ifdef _MSC_VER
 #include <SDL2/SDL.h>
@@ -61,10 +62,9 @@ struct TextureInfo {
     uint16_t height;
     uint16_t filtering;
     bool mipmapped;
-    bool mirrorS, mirrorT; // The sampler mirrors every other repeat
 };
 
-class GfxRenderingAPIOGL final : public GfxRenderingAPI {
+class GfxRenderingAPIOGL final : public GfxRenderingAPI, public PostFxBackend {
   public:
     GfxRenderingAPIOGL();
     ~GfxRenderingAPIOGL() override;
@@ -114,6 +114,9 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
     void SetSrgbMode() override;
     ImTextureID GetTextureById(int id) override;
     void UploadTextureMips(const TextureMipLevel* levels, size_t count) override;
+    PostFxBackend* GetPostFx() override {
+        return this;
+    }
     PostFxCaps GetPostFxCaps() override;
     void ApplyPostFx(int fbId, const PostFxFrame& frame) override;
     bool BeginPostFxGBuffer(int fbId, float parallaxDepth) override;
@@ -155,10 +158,9 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI {
     size_t mPixelDepthRbSize = 0;
 
     std::unique_ptr<PostFxOGL> mPostFx;
-    bool mPostFxGBufferActive = false;
     float mParallaxDepth = 0.0f;
+    bool mNormalMapMirror[2] = {}; // The normal map's sampler mirrors every other repeat, in s and t
     PostFxOGL& PostFx();
-    void SetGBufferBlend(bool enable);
 };
 
 } // namespace Fast

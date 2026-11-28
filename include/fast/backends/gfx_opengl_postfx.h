@@ -4,9 +4,7 @@
 #include <array>
 #include <chrono>
 #include <memory>
-#include <string>
 #include <unordered_map>
-#include <vector>
 
 #include "gfx_opengl.h"
 
@@ -27,8 +25,13 @@ class PostFxOGL {
 
     void Apply(const FramebufferOGL& target, const PostFxFrame& frame);
     // Attaches the G-buffer to the game framebuffer for the opaque world, then resolves and detaches it
-    bool BeginGBuffer(const FramebufferOGL& target);
+    bool BeginGBuffer(const FramebufferOGL& target, bool blending);
     void EndGBuffer(const FramebufferOGL& target);
+    // The backend turned blending on, which the G-buffer's targets must not do
+    void OnBlendEnabled();
+    void SetGBufferWrite(bool enable);
+    // Frees the render targets no effect has drawn into for a while, including after post-fx is turned off
+    void ReleaseIdleTargets();
 
   private:
     friend class PostFxDevTools;
@@ -66,6 +69,8 @@ class PostFxOGL {
         GLuint fbo = 0;
         std::array<Texture, kMaxColorTargets> colors;
         Texture depth; // Optional depth attachment
+        bool complete = false;
+        float lastUsed = 0.0f; // Seconds, as Seconds() gives them
 
         const Texture& Color() const {
             return colors[0];
@@ -77,6 +82,7 @@ class PostFxOGL {
         GLuint fbo = 0;
         Texture map;
         bool complete = false;
+        float lastUsed = 0.0f;
     };
 
     struct SavedState {
@@ -90,6 +96,9 @@ class PostFxOGL {
     static SavedState SaveState();
     static void RestoreState(const SavedState& s);
     static void SetPassState();
+    SavedState BeginStage(const PostFxFrame& frame);
+    void EndStage(const FramebufferOGL& target, const PostFxFrame& frame, const SavedState& saved);
+    float Seconds() const;
 
     bool Ready(Program& p);
     void CompileProgram(Program& p);
@@ -100,8 +109,11 @@ class PostFxOGL {
     bool EnsureGBuffer(int width, int height, uint32_t samples);
     void AttachGBuffer(bool attach);
     void ResolveGBuffer(const FramebufferOGL& target);
-    void DestroyTarget(Target& t);
-    void DestroyDepthAtlas(DepthAtlas& atlas);
+    void DisableGBufferBlend();
+    void DestroyGBuffer();
+    static void DestroyTexture(Texture& tex);
+    static void DestroyTarget(Target& t);
+    static void DestroyDepthAtlas(DepthAtlas& atlas);
 
     void CaptureScene(const FramebufferOGL& source, Target& dest, bool color, bool depth);
     void BeginDepthPass(const DepthAtlas& atlas, bool clampDepth);
@@ -112,6 +124,7 @@ class PostFxOGL {
     void RenderShadowMap(const PostFxFrame& frame);
     void RenderPointShadowMaps(const PostFxFrame& frame);
     void RenderSkyMaps(const PostFxFrame& frame, bool rain, bool lightning);
+    void ResetShadowInputs();
     void RenderShadowInputs(const PostFxFrame& frame, const PostFxOpaquePlan& plan);
 
     void SetViewUniforms(Program& p, const PostFxFrame& frame);
@@ -122,10 +135,11 @@ class PostFxOGL {
     void BindTexture(int unit, GLuint texture);
     void DrawFullscreen(GLuint fbo, int width, int height);
 
-    void RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& frame);
+    void RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
     void RunLightingPass(const PostFxFrame& frame, const PostFxOpaquePlan& plan);
     void RunOpaqueComposite(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
-    void RunWorldStage(const FramebufferOGL& target, const PostFxFrame& frame);
+    bool EnsureWorldTargets(const PostFxWorldPlan& plan);
+    void RunWorldStage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxWorldPlan& plan);
     void RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan);
     GLuint RunWorldPass(const PostFxFrame& frame, const PostFxWorldPlan& plan, GLuint source, Target& dest);
     GLuint RunDof(const PostFxFrame& frame, GLuint source, Target& dest);
@@ -148,7 +162,8 @@ class PostFxOGL {
     std::array<Program*, 12> mPrograms;
 
     GLuint mVao = 0;
-    GLuint mMipSampler = 0; // Reads the scene copy's blurred mip levels for glossy reflections
+    GLuint mMipSampler = 0;      // Reads the scene copy's blurred mip levels for glossy reflections
+    GLuint mRawDepthSampler = 0; // Reads a shadow map's depths, without the compare, for its debug view
     GLuint mCasterVao = 0;
     GLuint mCasterVbo = 0;
     GLuint mCutoutVao = 0;
@@ -190,7 +205,9 @@ class PostFxOGL {
     uint32_t mGBufferSamples = 0;
     GLuint mGBufferResolveFbo = 0;
     GLuint mGBufferCheckedFbo = 0; // Game framebuffer the current G-buffer is known to attach to
+    bool mGBufferActive = false;   // Attached to the game framebuffer
     bool mGBufferValid = false;
+    float mGBufferLastUsed = 0.0f;
 
     uint32_t mFrame = 0;
     std::chrono::steady_clock::time_point mStartTime;

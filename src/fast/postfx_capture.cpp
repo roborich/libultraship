@@ -1,7 +1,6 @@
 #include "fast/postfx_capture.h"
 
 #include <algorithm>
-#include <numeric>
 
 namespace Fast {
 
@@ -111,8 +110,11 @@ void PostFxCapture::CasterList::Add(const float v1[3], const float v2[3], const 
         chunks.push_back({ verts.size() / 3, 0, EmptyBounds() });
     }
     PostFxCasterChunk& chunk = chunks.back();
+    size_t at = verts.size();
+    verts.resize(at + 9);
     for (const float* v : { v1, v2, v3 }) {
-        verts.insert(verts.end(), v, v + 3);
+        std::copy(v, v + 3, verts.data() + at);
+        at += 3;
         Grow(chunk.bounds, v);
     }
     chunk.vertCount += 3;
@@ -175,11 +177,6 @@ void PostFxCapture::EndOpaque() {
     SortCutoutsByTexture();
 }
 
-bool PostFxCapture::IsBillboardMatrix(const void* addr) const {
-    const uint8_t* bytes = (const uint8_t*)addr;
-    return mCapturingCasters && bytes >= mBillboardMtx && bytes < mBillboardMtx + mBillboardMtxBytes;
-}
-
 void PostFxCapture::AddCaster(const float v1[3], const float v2[3], const float v3[3], bool billboard) {
     (billboard ? mBillboardCasters : mCasters).Add(v1, v2, v3);
 }
@@ -191,9 +188,14 @@ void PostFxCapture::AddCutout(uint32_t textureId, bool billboard, const PostFxCu
             { textureId, billboard, mCutoutVerts.size() / kPostFxCutoutVertexFloats, 0, EmptyBounds() });
     }
     PostFxCutoutBatch& batch = mCutoutBatches.back();
+    size_t at = mCutoutVerts.size();
+    mCutoutVerts.resize(at + 3 * kPostFxCutoutVertexFloats);
+    float* out = mCutoutVerts.data() + at;
     for (int i = 0; i < 3; i++) {
         const PostFxCutoutVertex& v = tri[i];
-        mCutoutVerts.insert(mCutoutVerts.end(), { v.world[0], v.world[1], v.world[2], v.u, v.v, v.clampU, v.clampV });
+        const float packed[kPostFxCutoutVertexFloats] = { v.world[0], v.world[1], v.world[2], v.u,
+                                                          v.v,        v.clampU,   v.clampV };
+        out = std::copy(packed, packed + kPostFxCutoutVertexFloats, out);
         Grow(batch.bounds, v.world);
     }
     batch.vertCount += 3;
@@ -202,14 +204,16 @@ void PostFxCapture::AddCutout(uint32_t textureId, bool billboard, const PostFxCu
 // Batches arrive in draw order, where one texture can come up many times. Grouping them by texture lets a shadow pass
 // draw each texture's visible batches with few draw calls.
 void PostFxCapture::SortCutoutsByTexture() {
-    std::vector<size_t> order(mCutoutBatches.size());
-    std::iota(order.begin(), order.end(), 0);
-    std::stable_sort(order.begin(), order.end(),
-                     [&](size_t a, size_t b) { return mCutoutBatches[a].textureId < mCutoutBatches[b].textureId; });
+    // Keyed by texture, then draw order, so an in-place sort keeps each texture's batches in the order they came
+    mCutoutOrder.clear();
+    for (size_t i = 0; i < mCutoutBatches.size(); i++) {
+        mCutoutOrder.emplace_back(mCutoutBatches[i].textureId, i);
+    }
+    std::sort(mCutoutOrder.begin(), mCutoutOrder.end());
 
     mSortedCutoutVerts.reserve(mCutoutVerts.size());
     mSortedCutoutBatches.reserve(mCutoutBatches.size());
-    for (size_t index : order) {
+    for (const auto& [textureId, index] : mCutoutOrder) {
         PostFxCutoutBatch batch = mCutoutBatches[index];
         auto first = mCutoutVerts.begin() + batch.firstVert * kPostFxCutoutVertexFloats;
         batch.firstVert = mSortedCutoutVerts.size() / kPostFxCutoutVertexFloats;

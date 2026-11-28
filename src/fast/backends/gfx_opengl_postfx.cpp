@@ -1,14 +1,12 @@
 #ifdef ENABLE_OPENGL
 
 #include "fast/backends/gfx_opengl_postfx.h"
+#include "gfx_opengl_postfx_devtools.h"
 #include "gfx_opengl_postfx_shaders.h"
 
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
-#include <fstream>
-#include <sstream>
-#include <sys/stat.h>
+#include <string>
 
 #include <spdlog/spdlog.h>
 
@@ -113,6 +111,8 @@ constexpr float kLightningColor[3] = { 0.8f * 1.6f, 0.87f * 1.6f, 1.0f * 1.6f };
 constexpr float kDofReferenceHeight = 1080.0f;
 // Smallest mip level of the scene copy that glossy reflections read (MAX_REFLECTION_LOD in the world shader)
 constexpr int kReflectionMipLevels = 6;
+// Render targets no effect has drawn into for this long are freed, and allocated again when next needed
+constexpr float kIdleTargetSeconds = 5.0f;
 
 struct Vec3 {
     float x, y, z;
@@ -321,6 +321,11 @@ bool AnyShadowCastingLight(const PostFxFrame& frame) {
                        [](const PostFxPointLight& l) { return l.castsShadow != 0; });
 }
 
+bool AnyPointLightInView(const PostFxFrame& frame) {
+    return std::any_of(frame.pointLights, frame.pointLights + frame.numPointLights,
+                       [&](const PostFxPointLight& l) { return SphereInView(frame.viewProj, l.pos, l.radius); });
+}
+
 } // namespace
 
 // What the opaque stage does this frame
@@ -334,6 +339,10 @@ struct PostFxOpaquePlan {
     bool lighting; // The lighting and composite passes run
     bool captureColor;
     bool captureDepth; // Also read by the world stage's reflections
+
+    bool Any() const {
+        return sunShadowMap || pointShadowMaps || rainMap || lightningMap || captureDepth;
+    }
 };
 
 static PostFxOpaquePlan PlanOpaqueStage(const PostFxFrame& frame, bool gbufferValid) {
@@ -345,7 +354,7 @@ static PostFxOpaquePlan PlanOpaqueStage(const PostFxFrame& frame, bool gbufferVa
 
     PostFxOpaquePlan plan{};
     plan.sunShadowMap = PostFxWantsSunShadowMap(params);
-    plan.pointLights = s.pointLights && frame.numPointLights > 0;
+    plan.pointLights = s.pointLights && AnyPointLightInView(frame);
     plan.pointShadowMaps = plan.pointLights && s.pointShadows && AnyShadowCastingLight(frame);
     plan.rainMap = PostFxWantsRainMap(params);
     plan.lightningMap = PostFxWantsLightningMap(params);
@@ -353,7 +362,7 @@ static PostFxOpaquePlan PlanOpaqueStage(const PostFxFrame& frame, bool gbufferVa
     plan.lighting = plan.sunShadows || s.ssao || s.bounceLight || plan.pointLights || plan.lightningMap ||
                     gbufferValid || debugOpaque;
     plan.captureColor = plan.lighting;
-    plan.captureDepth = plan.lighting || s.water || plan.rainMap || debugSurfaces;
+    plan.captureDepth = plan.lighting || (s.water && params.numWaterPlanes > 0) || plan.rainMap || debugSurfaces;
     return plan;
 }
 
@@ -382,7 +391,7 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
     float haze = s.lightHalos && localLights ? params.haze * s.haloStrength : 0.0f;
 
     PostFxWorldPlan plan{};
-    plan.water = s.water || s.debugView == POSTFX_DEBUG_WATER;
+    plan.water = (s.water && params.numWaterPlanes > 0) || s.debugView == POSTFX_DEBUG_WATER;
     plan.wet = PostFxWantsRainMap(params) || s.debugView == POSTFX_DEBUG_WETNESS;
     plan.materials = gbufferValid && frame.specularMaps && s.specularStrength > 0.0f;
     plan.godRays = s.godRays && shadowsValid && params.hasSun && s.godRayStrength > 0.0f;
@@ -391,203 +400,13 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
     plan.fogPass = plan.mist > 0.0f || plan.godRays || s.debugView == POSTFX_DEBUG_FOG;
     plan.worldPass = plan.water || plan.wet || plan.materials || plan.fogPass || plan.haze > 0.0f;
     plan.depthOfField = s.depthOfField;
-    plan.bloom = s.bloom;
+    plan.bloom = s.bloom && s.bloomStrength > 0.0f;
     plan.hdr = plan.worldPass || plan.bloom || s.grading;
     plan.run = plan.worldPass || plan.depthOfField || plan.bloom || s.grading || s.vignette ||
                s.debugView == POSTFX_DEBUG_SHADOW_MAP;
     plan.needsDepth = plan.worldPass || plan.depthOfField;
     return plan;
 }
-
-// Dev aids, off unless their environment variables are set:
-// LUS_POSTFX_SHADER_DIR=<dir> overrides and hot-reloads shaders from <dir>/<name>.glsl
-// LUS_POSTFX_CAPTURE_DIR=<dir> writes the finished world image there as a TGA every few seconds, and logs GPU time
-// per stage and GL errors
-class PostFxDevTools {
-  public:
-    PostFxDevTools() {
-        if (const char* dir = std::getenv("LUS_POSTFX_SHADER_DIR")) {
-            mShaderDir = dir;
-        }
-        if (const char* dir = std::getenv("LUS_POSTFX_CAPTURE_DIR")) {
-            mCaptureDir = dir;
-        }
-    }
-
-    std::string LoadShaderOverride(const char* name, int64_t* mtime) const {
-        *mtime = -1;
-        if (mShaderDir.empty()) {
-            return {};
-        }
-        std::string path = mShaderDir + "/" + name + ".glsl";
-        struct stat st;
-        if (stat(path.c_str(), &st) != 0) {
-            return {};
-        }
-        std::ifstream file(path);
-        std::stringstream ss;
-        ss << file.rdbuf();
-        *mtime = (int64_t)st.st_mtime;
-        return ss.str();
-    }
-
-    // Marks overridden shaders that changed on disk for recompiling
-    void ReloadChangedShaders(PostFxOGL& fx) {
-        if (mShaderDir.empty() || (++mReloadCheckCounter % kReloadCheckPeriod) != 0) {
-            return;
-        }
-        for (PostFxOGL::Program* p : fx.mPrograms) {
-            struct stat st;
-            std::string path = mShaderDir + "/" + p->name + ".glsl";
-            int64_t mtime = stat(path.c_str(), &st) == 0 ? (int64_t)st.st_mtime : -1;
-            if (p->compiled && mtime != p->overrideMtime) {
-                SPDLOG_INFO("PostFx: reloading {}", p->name);
-                p->compiled = false;
-            }
-        }
-    }
-
-    void BeginStage(int stage) {
-        if (mCaptureDir.empty()) {
-            return;
-        }
-        // Drop errors raised earlier in the frame so EndStage only reports our own
-        for (int i = 0; i < kMaxPendingErrors && glGetError() != GL_NO_ERROR; i++) {}
-        BeginTiming(Timer(stage));
-    }
-
-    void EndStage(PostFxOGL& fx, const FramebufferOGL& target, const PostFxFrame& frame) {
-        if (mCaptureDir.empty()) {
-            return;
-        }
-        EndTiming(Timer(frame.stage));
-        if (frame.stage == POSTFX_STAGE_WORLD_END) {
-            LogTimings();
-            if ((fx.mFrame % kReportPeriod) == 0) {
-                DumpCapture(fx, target);
-                LogFrame(frame);
-            }
-        }
-        GLenum err = glGetError();
-        if (err != GL_NO_ERROR && mErrorsReported++ < kMaxErrorsReported) {
-            SPDLOG_ERROR("PostFx: GL error 0x{:x} in stage {}", err, frame.stage);
-        }
-    }
-
-  private:
-    struct StageTimer {
-        GLuint query = 0;
-        bool running = false;
-        bool pending = false;
-        double totalMs = 0.0;
-        int samples = 0;
-    };
-
-    static constexpr uint32_t kReloadCheckPeriod = 60; // Stages
-    static constexpr uint32_t kReportPeriod = 120;     // Frames
-    static constexpr int kMaxPendingErrors = 64;
-    static constexpr int kMaxErrorsReported = 10;
-
-    StageTimer& Timer(int stage) {
-        return mTimers[stage == POSTFX_STAGE_OPAQUE_END ? 0 : 1];
-    }
-
-    void LogFrame(const PostFxFrame& frame) {
-        const float* l = frame.params->lightDir;
-        SPDLOG_INFO("PostFx: light dir ({:.2f}, {:.2f}, {:.2f}) eye ({:.0f}, {:.0f}, {:.0f}) casters {} water {}", l[0],
-                    l[1], l[2], frame.eye[0], frame.eye[1], frame.eye[2], frame.casterVertCount / 3,
-                    frame.params->numWaterPlanes);
-        SPDLOG_INFO("PostFx: caster chunks {} cutout batches {}", frame.casterChunkCount, frame.cutoutBatchCount);
-    }
-
-// Timer queries and BGRA readback are desktop GL only
-#ifndef USE_OPENGLES
-    // A stage is only timed once the last timing of it has come back, so reading results never stalls the frame
-    void BeginTiming(StageTimer& t) {
-        if (t.query == 0) {
-            glGenQueries(1, &t.query);
-        }
-        if (t.pending) {
-            GLuint available = 0;
-            glGetQueryObjectuiv(t.query, GL_QUERY_RESULT_AVAILABLE, &available);
-            if (!available) {
-                return;
-            }
-            GLuint64 ns = 0;
-            glGetQueryObjectui64v(t.query, GL_QUERY_RESULT, &ns);
-            t.totalMs += ns / 1.0e6;
-            t.samples++;
-            t.pending = false;
-        }
-        glBeginQuery(GL_TIME_ELAPSED, t.query);
-        t.running = true;
-    }
-
-    void EndTiming(StageTimer& t) {
-        if (t.running) {
-            glEndQuery(GL_TIME_ELAPSED);
-            t.running = false;
-            t.pending = true;
-        }
-    }
-
-    void LogTimings() {
-        mFramesSinceReport++;
-        if (mTimers[0].samples < (int)kReportPeriod) {
-            return;
-        }
-        auto now = std::chrono::steady_clock::now();
-        double seconds = std::chrono::duration<double>(now - mLastReport).count();
-        SPDLOG_INFO("PostFx: opaque stage {:.2f} ms, world stage {:.2f} ms (GPU avg over {} frames), {:.0f} fps",
-                    mTimers[0].totalMs / mTimers[0].samples, mTimers[1].totalMs / std::max(mTimers[1].samples, 1),
-                    mTimers[0].samples, mFramesSinceReport / std::max(seconds, 1e-6));
-        mLastReport = now;
-        mFramesSinceReport = 0;
-        for (StageTimer& timer : mTimers) {
-            timer.totalMs = 0.0;
-            timer.samples = 0;
-        }
-    }
-
-    void DumpCapture(PostFxOGL& fx, const FramebufferOGL& target) {
-        fx.CaptureScene(target, fx.mWorldScene, true, false);
-        int w = fx.mWorldScene.Color().width, h = fx.mWorldScene.Color().height;
-        std::vector<uint8_t> pixels((size_t)w * h * 4);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, fx.mWorldScene.fbo);
-        glReadPixels(0, 0, w, h, GL_BGRA, GL_UNSIGNED_BYTE, pixels.data());
-
-        uint8_t header[18] = {};
-        header[2] = 2; // Uncompressed true-color
-        header[12] = w & 0xFF;
-        header[13] = (w >> 8) & 0xFF;
-        header[14] = h & 0xFF;
-        header[15] = (h >> 8) & 0xFF;
-        header[16] = 32;
-        header[17] = 8;
-        std::string path = mCaptureDir + "/capture_" + std::to_string(fx.mFrame / kReportPeriod) + ".tga";
-        std::ofstream file(path, std::ios::binary);
-        file.write((const char*)header, sizeof(header));
-        file.write((const char*)pixels.data(), pixels.size());
-    }
-#else
-    void BeginTiming(StageTimer& t) {
-    }
-    void EndTiming(StageTimer& t) {
-    }
-    void LogTimings() {
-    }
-    void DumpCapture(PostFxOGL& fx, const FramebufferOGL& target) {
-    }
-#endif
-
-    std::string mShaderDir;
-    std::string mCaptureDir;
-    uint32_t mReloadCheckCounter = 0;
-    int mErrorsReported = 0;
-    StageTimer mTimers[2];
-    std::chrono::steady_clock::time_point mLastReport = std::chrono::steady_clock::now();
-    int mFramesSinceReport = 0;
-};
 
 PostFxOGL::PostFxOGL()
     : mShadowProgram{ "shadow", PostFxShaders::kShadowVs, PostFxShaders::kShadowFs, 0 },
@@ -670,9 +489,8 @@ void PostFxOGL::RestoreState(const SavedState& s) {
     glDepthFunc(s.depthFunc);
     glPolygonOffset(s.polygonOffsetFactor, s.polygonOffsetUnits);
     glDepthMask(s.depthMask);
-    // The backend only ever blends this way, and keeps back faces
+    // The backend only ever blends this way
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glCullFace(GL_BACK);
     SetEnabled(GL_BLEND, s.blend);
     SetEnabled(GL_DEPTH_TEST, s.depthTest);
     SetEnabled(GL_SCISSOR_TEST, s.scissorTest);
@@ -774,6 +592,11 @@ void PostFxOGL::EnsureQuad() {
     glSamplerParameteri(mMipSampler, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glSamplerParameteri(mMipSampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glSamplerParameteri(mMipSampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    // GLES can't filter a depth texture that isn't compared
+    glGenSamplers(1, &mRawDepthSampler);
+    glSamplerParameteri(mRawDepthSampler, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glSamplerParameteri(mRawDepthSampler, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glSamplerParameteri(mRawDepthSampler, GL_TEXTURE_COMPARE_MODE, GL_NONE);
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &mMaxTextureSize);
 }
 
@@ -804,6 +627,7 @@ void PostFxOGL::EnsureCasterBuffers() {
 // A render target of the given size with one color texture per format, the first filtered and the rest not
 void PostFxOGL::EnsureTarget(Target& t, int width, int height, std::initializer_list<GLenum> colorFormats,
                              bool withDepth) {
+    t.lastUsed = Seconds();
     if (t.fbo != 0 && t.Color().width == width && t.Color().height == height) {
         return;
     }
@@ -834,12 +658,14 @@ void PostFxOGL::EnsureTarget(Target& t, int width, int height, std::initializer_
     }
 
     GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-    if (status != GL_FRAMEBUFFER_COMPLETE) {
+    t.complete = status == GL_FRAMEBUFFER_COMPLETE;
+    if (!t.complete) {
         SPDLOG_ERROR("PostFx: incomplete framebuffer 0x{:x}", status);
     }
 }
 
 void PostFxOGL::EnsureDepthAtlas(DepthAtlas& atlas, int width, int height, const char* what) {
+    atlas.lastUsed = Seconds();
     if (atlas.fbo != 0 && atlas.map.width == width && atlas.map.height == height) {
         return;
     }
@@ -859,6 +685,80 @@ void PostFxOGL::EnsureDepthAtlas(DepthAtlas& atlas, int width, int height, const
     atlas.complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
     if (!atlas.complete) {
         SPDLOG_ERROR("PostFx: {} {}x{} could not be allocated", what, width, height);
+    }
+}
+
+void PostFxOGL::DestroyTexture(Texture& tex) {
+    if (tex.id != 0) {
+        glDeleteTextures(1, &tex.id);
+    }
+    tex = {};
+}
+
+void PostFxOGL::DestroyTarget(Target& t) {
+    if (t.fbo == 0) {
+        return;
+    }
+    glDeleteFramebuffers(1, &t.fbo);
+    for (Texture& tex : t.colors) {
+        DestroyTexture(tex);
+    }
+    DestroyTexture(t.depth);
+    t = {};
+}
+
+void PostFxOGL::DestroyDepthAtlas(DepthAtlas& atlas) {
+    if (atlas.fbo == 0) {
+        return;
+    }
+    glDeleteFramebuffers(1, &atlas.fbo);
+    DestroyTexture(atlas.map);
+    atlas = {};
+}
+
+void PostFxOGL::DestroyGBuffer() {
+    if (mGBufferResolveFbo == 0) {
+        return;
+    }
+    glDeleteFramebuffers(1, &mGBufferResolveFbo);
+    mGBufferResolveFbo = 0;
+    for (int i = 0; i < 2; i++) {
+        DestroyTexture(mGBuffer[i]);
+        if (mGBufferMsaa[i] != 0) {
+            glDeleteTextures(1, &mGBufferMsaa[i]);
+            mGBufferMsaa[i] = 0;
+        }
+    }
+    mGBufferSamples = 0;
+    mGBufferCheckedFbo = 0;
+    mGBufferValid = false;
+}
+
+float PostFxOGL::Seconds() const {
+    return std::chrono::duration<float>(std::chrono::steady_clock::now() - mStartTime).count();
+}
+
+// Called by the backend once a frame, whether or not the frame used post-fx
+void PostFxOGL::ReleaseIdleTargets() {
+    float now = Seconds();
+    auto idle = [now](float lastUsed) { return now - lastUsed > kIdleTargetSeconds; };
+    for (Target* t : { &mOpaqueScene, &mWorldScene, &mLighting, &mFog, &mPingA, &mPingB }) {
+        if (t->fbo != 0 && idle(t->lastUsed)) {
+            DestroyTarget(*t);
+        }
+    }
+    for (Target& t : mBloomChain) {
+        if (t.fbo != 0 && idle(t.lastUsed)) {
+            DestroyTarget(t);
+        }
+    }
+    for (DepthAtlas* atlas : { &mShadowAtlas, &mPointShadowAtlas, &mSkyAtlas }) {
+        if (atlas->fbo != 0 && idle(atlas->lastUsed)) {
+            DestroyDepthAtlas(*atlas);
+        }
+    }
+    if (mGBufferResolveFbo != 0 && idle(mGBufferLastUsed)) {
+        DestroyGBuffer();
     }
 }
 
@@ -1062,12 +962,16 @@ void PostFxOGL::RenderSkyMaps(const PostFxFrame& frame, bool rain, bool lightnin
     EndDepthPass();
 }
 
-// Every depth map this frame's lighting reads, drawn from the captured casters
-void PostFxOGL::RenderShadowInputs(const PostFxFrame& frame, const PostFxOpaquePlan& plan) {
+// No depth map from an earlier frame is read this frame
+void PostFxOGL::ResetShadowInputs() {
     mShadowsValid = false;
     mLightningMapValid = false;
     mRainMapValid = false;
     std::fill(std::begin(mPointShadowSlot), std::end(mPointShadowSlot), -1);
+}
+
+// Every depth map this frame's lighting reads, drawn from the captured casters
+void PostFxOGL::RenderShadowInputs(const PostFxFrame& frame, const PostFxOpaquePlan& plan) {
     if (!(plan.sunShadowMap || plan.pointShadowMaps || plan.rainMap || plan.lightningMap) || !Ready(mShadowProgram)) {
         return;
     }
@@ -1137,11 +1041,31 @@ void PostFxOGL::AttachGBuffer(bool attach) {
     }
 }
 
-bool PostFxOGL::BeginGBuffer(const FramebufferOGL& target) {
+// G-buffer values are data, never mixed with what is behind them
+void PostFxOGL::DisableGBufferBlend() {
+    glDisablei(GL_BLEND, 1);
+    glDisablei(GL_BLEND, 2);
+}
+
+void PostFxOGL::OnBlendEnabled() {
+    if (mGBufferActive) {
+        DisableGBufferBlend();
+    }
+}
+
+void PostFxOGL::SetGBufferWrite(bool enable) {
+    if (mGBufferActive) {
+        glColorMaski(1, enable, enable, enable, enable);
+        glColorMaski(2, enable, enable, enable, enable);
+    }
+}
+
+bool PostFxOGL::BeginGBuffer(const FramebufferOGL& target, bool blending) {
     mGBufferValid = false;
     if (target.fbo == 0) {
         return false;
     }
+    mGBufferLastUsed = Seconds();
     bool rebuilt = EnsureGBuffer((int)target.width, (int)target.height, target.msaa_level);
 
     GLint drawFbo;
@@ -1165,11 +1089,15 @@ bool PostFxOGL::BeginGBuffer(const FramebufferOGL& target) {
             glClearBufferfv(GL_COLOR, i, none);
         }
         SetEnabled(GL_SCISSOR_TEST, scissor);
+        if (blending) {
+            DisableGBufferBlend();
+        }
     } else {
         SPDLOG_ERROR("PostFx: G-buffer could not be attached to the game framebuffer");
         AttachGBuffer(false);
     }
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)drawFbo);
+    mGBufferActive = complete;
     return complete;
 }
 
@@ -1196,6 +1124,10 @@ void PostFxOGL::ResolveGBuffer(const FramebufferOGL& target) {
 }
 
 void PostFxOGL::EndGBuffer(const FramebufferOGL& target) {
+    if (!mGBufferActive) {
+        return;
+    }
+    mGBufferActive = false;
     for (int i = 1; i <= 2; i++) {
         glColorMaski(i, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     }
@@ -1214,11 +1146,17 @@ void PostFxOGL::EndGBuffer(const FramebufferOGL& target) {
 }
 #else
 // GLES 3.0 has no per-target color masks or blending for the G-buffer
-bool PostFxOGL::BeginGBuffer(const FramebufferOGL& target) {
+bool PostFxOGL::BeginGBuffer(const FramebufferOGL& target, bool blending) {
     return false;
 }
 
 void PostFxOGL::EndGBuffer(const FramebufferOGL& target) {
+}
+
+void PostFxOGL::OnBlendEnabled() {
+}
+
+void PostFxOGL::SetGBufferWrite(bool enable) {
 }
 #endif
 
@@ -1325,8 +1263,10 @@ void PostFxOGL::RunLightingPass(const PostFxFrame& frame, const PostFxOpaquePlan
     BindTexture(kUnitPointShadowMap, mPointShadowAtlas.map.id);
     SetViewUniforms(p, frame);
     SetShadowUniforms(p, frame);
-    SetPointLightUniforms(p, frame);
-    if (plan.pointLights) {
+    if (!plan.pointLights) {
+        glUniform1i(p.Loc("uPointCount"), 0);
+    } else {
+        SetPointLightUniforms(p, frame);
         glUniform1iv(p.Loc("uPointSlot"), frame.numPointLights, mPointShadowSlot);
         glUniformMatrix4fv(p.Loc("uPointFaceViewProj"), POSTFX_MAX_POINT_SHADOWS * kCubeFaces, GL_FALSE,
                            &mPointFaceViewProj[0][0]);
@@ -1360,16 +1300,15 @@ void PostFxOGL::RunOpaqueComposite(const FramebufferOGL& target, const PostFxFra
     DrawFullscreen(target.fbo, target.width, target.height);
 }
 
-void PostFxOGL::RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& frame) {
-    // While the G-buffer lingers after material maps leave the screen, it holds nothing worth shading
-    mGBufferValid = mGBufferValid && frame.materialMaps;
-    PostFxOpaquePlan plan = PlanOpaqueStage(frame, mGBufferValid);
-
+void PostFxOGL::RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxOpaquePlan& plan) {
     RenderShadowInputs(frame, plan);
     if (!plan.captureDepth) {
         return;
     }
     EnsureTarget(mOpaqueScene, mWidth, mHeight, { GL_RGB8 }, true);
+    if (!mOpaqueScene.complete) {
+        return;
+    }
     CaptureScene(target, mOpaqueScene, plan.captureColor, plan.captureDepth);
     if (!plan.lighting || !Ready(mLightingProgram) || !Ready(mOpaqueCompositeProgram)) {
         return;
@@ -1377,6 +1316,9 @@ void PostFxOGL::RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& 
     // Local light can be brighter than white; the terms it is blurred with are not
     EnsureTarget(mLighting, std::max(mWidth / 2, 1), std::max(mHeight / 2, 1), { GL_RGBA16F, GL_RGBA8, GL_RGBA8 },
                  false);
+    if (!mLighting.complete) {
+        return;
+    }
     RunLightingPass(frame, plan);
     RunOpaqueComposite(target, frame, plan);
 }
@@ -1385,7 +1327,6 @@ void PostFxOGL::RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& 
 void PostFxOGL::RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan) {
     const PostFxSettings& s = frame.params->settings;
     Program& p = mFogProgram;
-    EnsureTarget(mFog, std::max(mWidth / 2, 1), std::max(mHeight / 2, 1), { GL_RGBA16F }, false);
     BindTexture(kUnitDepth, mWorldScene.depth.id);
     SetViewUniforms(p, frame);
     SetShadowUniforms(p, frame);
@@ -1452,13 +1393,6 @@ GLuint PostFxOGL::RunDof(const PostFxFrame& frame, GLuint source, Target& dest) 
 
 // The bright parts of the image, blurred down a chain of halved targets and added back up it
 GLuint PostFxOGL::RunBloom(GLuint source, const PostFxSettings& settings) {
-    int bw = mWidth, bh = mHeight;
-    for (Target& t : mBloomChain) {
-        bw = std::max(bw / 2, 1);
-        bh = std::max(bh / 2, 1);
-        EnsureTarget(t, bw, bh, { GL_RGBA16F }, false);
-    }
-
     BindTexture(kUnitScene, source);
     glUseProgram(mBloomPrefilterProgram.id);
     glUniform1f(mBloomPrefilterProgram.Loc("uThreshold"), settings.bloomThreshold);
@@ -1491,9 +1425,7 @@ void PostFxOGL::RunFinal(const FramebufferOGL& target, const PostFxFrame& frame,
     // The shadow map debug view reads raw depths, which a compare-mode texture won't give
     bool rawShadow = s.debugView == POSTFX_DEBUG_SHADOW_MAP && mShadowAtlas.map.id != 0;
     BindTexture(kUnitShadowRaw, rawShadow ? mShadowAtlas.map.id : 0);
-    if (rawShadow) {
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
-    }
+    glBindSampler(kUnitShadowRaw, rawShadow ? mRawDepthSampler : 0);
     SetViewUniforms(p, frame);
     glUniform1f(p.Loc("uBloomOn"), bloom != 0 ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uBloomStrength"), s.bloomStrength);
@@ -1506,27 +1438,44 @@ void PostFxOGL::RunFinal(const FramebufferOGL& target, const PostFxFrame& frame,
     glUniform1f(p.Loc("uVignetteStrength"), s.vignetteStrength);
     glUniform1f(p.Loc("uSoftClip"), plan.hdr ? 1.0f : 0.0f);
     DrawFullscreen(target.fbo, target.width, target.height);
-    if (rawShadow) {
-        BindTexture(kUnitShadowRaw, mShadowAtlas.map.id);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
-    }
+    glBindSampler(kUnitShadowRaw, 0);
 }
 
-void PostFxOGL::RunWorldStage(const FramebufferOGL& target, const PostFxFrame& frame) {
-    PostFxWorldPlan plan = PlanWorldStage(frame, mShadowsValid, mGBufferValid);
+// The world stage's targets, false if one of them could not be made
+bool PostFxOGL::EnsureWorldTargets(const PostFxWorldPlan& plan) {
+    bool complete = true;
+    auto ensure = [&](Target& t, int width, int height, std::initializer_list<GLenum> formats, bool withDepth) {
+        EnsureTarget(t, width, height, formats, withDepth);
+        complete = complete && t.complete;
+    };
+    const int halfWidth = std::max(mWidth / 2, 1), halfHeight = std::max(mHeight / 2, 1);
+    ensure(mWorldScene, mWidth, mHeight, { GL_RGB8 }, true);
+    if (plan.fogPass) {
+        ensure(mFog, halfWidth, halfHeight, { GL_RGBA16F }, false);
+    }
+    if (plan.worldPass || plan.depthOfField) {
+        ensure(mPingA, mWidth, mHeight, { GL_RGBA16F }, false);
+    }
+    if (plan.worldPass && plan.depthOfField) {
+        ensure(mPingB, mWidth, mHeight, { GL_RGBA16F }, false);
+    }
+    if (plan.bloom) {
+        int bw = mWidth, bh = mHeight;
+        for (Target& t : mBloomChain) {
+            bw = std::max(bw / 2, 1);
+            bh = std::max(bh / 2, 1);
+            ensure(t, bw, bh, { GL_RGBA16F }, false);
+        }
+    }
+    return complete;
+}
+
+void PostFxOGL::RunWorldStage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxWorldPlan& plan) {
     bool ready = Ready(mFinalProgram) && (!plan.fogPass || Ready(mFogProgram)) &&
                  (!plan.worldPass || Ready(mWorldProgram)) && (!plan.depthOfField || Ready(mDofProgram)) &&
                  (!plan.bloom || (Ready(mBloomPrefilterProgram) && Ready(mBloomDownProgram) && Ready(mBloomUpProgram)));
-    if (!plan.run || !ready) {
+    if (!ready || !EnsureWorldTargets(plan)) {
         return;
-    }
-
-    EnsureTarget(mWorldScene, mWidth, mHeight, { GL_RGB8 }, true);
-    if (plan.worldPass || plan.depthOfField) {
-        EnsureTarget(mPingA, mWidth, mHeight, { GL_RGBA16F }, false);
-    }
-    if (plan.worldPass && plan.depthOfField) {
-        EnsureTarget(mPingB, mWidth, mHeight, { GL_RGBA16F }, false);
     }
     CaptureScene(target, mWorldScene, true, plan.needsDepth);
 
@@ -1544,29 +1493,50 @@ void PostFxOGL::RunWorldStage(const FramebufferOGL& target, const PostFxFrame& f
     RunFinal(target, frame, plan, image, bloom);
 }
 
-void PostFxOGL::Apply(const FramebufferOGL& target, const PostFxFrame& frame) {
-    if (frame.params == nullptr) {
-        return;
-    }
+// Saves the GL state a stage changes, which EndStage puts back
+PostFxOGL::SavedState PostFxOGL::BeginStage(const PostFxFrame& frame) {
     SavedState saved = SaveState();
     mDevTools->BeginStage(frame.stage);
     mDevTools->ReloadChangedShaders(*this);
     EnsureQuad();
     SetPassState();
+    return saved;
+}
+
+void PostFxOGL::EndStage(const FramebufferOGL& target, const PostFxFrame& frame, const SavedState& saved) {
+    mDevTools->EndStage(*this, target, frame);
+    RestoreState(saved);
+}
+
+// A stage with nothing to draw doesn't touch GL at all
+void PostFxOGL::Apply(const FramebufferOGL& target, const PostFxFrame& frame) {
+    if (frame.params == nullptr) {
+        return;
+    }
     mWidth = (int)target.width;
     mHeight = (int)target.height;
 
     if (frame.stage == POSTFX_STAGE_OPAQUE_END) {
         mFrame++;
-        mTime = std::chrono::duration<float>(std::chrono::steady_clock::now() - mStartTime).count();
-        RunOpaqueStage(target, frame);
+        mTime = Seconds();
+        ResetShadowInputs();
+        // While the G-buffer lingers after material maps leave the screen, it holds nothing worth shading
+        mGBufferValid = mGBufferValid && frame.materialMaps;
+        PostFxOpaquePlan plan = PlanOpaqueStage(frame, mGBufferValid);
+        if (plan.Any()) {
+            SavedState saved = BeginStage(frame);
+            RunOpaqueStage(target, frame, plan);
+            EndStage(target, frame, saved);
+        }
     } else if (frame.stage == POSTFX_STAGE_WORLD_END) {
-        RunWorldStage(target, frame);
+        PostFxWorldPlan plan = PlanWorldStage(frame, mShadowsValid, mGBufferValid);
+        if (plan.run) {
+            SavedState saved = BeginStage(frame);
+            RunWorldStage(target, frame, plan);
+            EndStage(target, frame, saved);
+        }
         mGBufferValid = false;
     }
-
-    mDevTools->EndStage(*this, target, frame);
-    RestoreState(saved);
 }
 
 } // namespace Fast

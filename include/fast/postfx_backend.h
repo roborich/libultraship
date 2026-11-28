@@ -1,0 +1,21 @@
+#pragma once
+
+#include "fast/postfx_frame.h"
+
+namespace Fast {
+
+// What a rendering backend offers the post-fx effects. Backends without them return none from GetPostFx.
+class PostFxBackend {
+  public:
+    virtual ~PostFxBackend() = default;
+
+    virtual PostFxCaps GetPostFxCaps() = 0;
+    virtual void ApplyPostFx(int fbId, const PostFxFrame& frame) = 0;
+    // Extra render targets the opaque world draws texture packs' material maps into, read by the opaque post-fx
+    // stage. parallaxDepth is how deep normal map heights cut into surfaces, in texture widths.
+    virtual bool BeginPostFxGBuffer(int fbId, float parallaxDepth) = 0;
+    virtual void EndPostFxGBuffer(int fbId) = 0;
+    virtual void SetPostFxGBufferWrite(bool enable) = 0;
+};
+
+} // namespace Fast

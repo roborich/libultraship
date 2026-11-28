@@ -1,0 +1,115 @@
+#pragma once
+
+#include <cstdint>
+#include <string_view>
+#include <unordered_map>
+
+#include "fast/material_maps.h"
+#include "fast/postfx_capture.h"
+
+namespace Fast {
+
+class Interpreter;
+class PostFxBackend;
+struct ColorCombiner;
+struct LoadedVertex;
+struct ShaderProgram;
+
+// What post-fx does with a triangle
+struct PostFxTriangle {
+    bool opaqueSurface = false; // Depth-writing and unblended: it fills the G-buffer and casts shadows
+    bool captureCutout = false; // An alpha-tested shadow caster, captured with its texture coordinates
+};
+
+// How a triangle uses its texture's LabPBR maps
+struct MaterialDraw {
+    bool gbufferWrite = false; // The triangle is an opaque world surface, filling the G-buffer
+    int tex = -1;              // Texture the maps belong to, or -1 without any
+    uint32_t normalMap = 0;    // GL textures of the maps drawn, 0 for a kind that is off or not ready
+    uint32_t specularMap = 0;
+    uint64_t shaderOpts = 0; // SHADER_OPT(MATERIAL_*) bits of the program that draws them
+};
+
+// The interpreter's side of post-fx. At the game's G_POSTFX markers it opens and closes the world and hands each
+// stage to the backend; in between it captures shadow casters and draws texture packs' material maps into the
+// G-buffer.
+class InterpreterPostFx {
+  public:
+    explicit InterpreterPostFx(Interpreter& gfx);
+
+    // A frame's display list may hold no markers, or open a world without closing it
+    void ResetFrame();
+    void Run(int stage, const PostFxParams* params);
+
+    bool IsBillboardMatrix(const void* addr) const {
+        return mCapture.IsBillboardMatrix(addr);
+    }
+    // Shadow casters and normal-mapped surfaces need world positions
+    bool WantsWorldPositions() const {
+        return mCapture.CapturingCasters() || mGBufferFb >= 0;
+    }
+    const MaterialMaps* FindMaterialMaps(std::string_view texPath);
+    void ClearMaterialMaps();
+    void OnShaderCacheClear() {
+        mPrevMaterialProgram = {};
+    }
+
+    // Captures a solid shadow caster before view culling, since geometry outside the view still casts into it
+    PostFxTriangle BeginTriangle(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3,
+                                 bool offscreenTarget) {
+        if (offscreenTarget || !(mCapture.CapturingCasters() || mCapture.InOpaqueWorld())) {
+            return {};
+        }
+        return ClassifyTriangle(v1, v2, v3);
+    }
+    void AddCutout(uint32_t textureId, bool billboard, const PostFxCutoutVertex tri[3]) {
+        mCapture.AddCutout(textureId, billboard, tri);
+    }
+    MaterialDraw SelectMaterialDraw(const ColorCombiner* comb, bool opaqueSurface);
+    void BindMaterialMaps(const MaterialDraw& material, int tex, uint8_t cms, uint8_t cmt);
+    ShaderProgram* MaterialShaderProgram(const ColorCombiner* comb, uint32_t tm, const MaterialDraw& material);
+    void SetGBufferWrite(bool enable);
+    const float* Eye() const {
+        return mCapture.Eye();
+    }
+
+  private:
+    PostFxTriangle ClassifyTriangle(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3);
+    void BindMaterialMap(int slot, uint32_t texture, uint8_t cms, uint8_t cmt);
+    uint32_t MapTexture(const MaterialMaps& maps, bool specular);
+    void ReleaseIdleMapTextures();
+    void ReleaseMapTextures();
+    void BeginWorld(const PostFxParams* params);
+    void EndOpaque();
+    void EndGBuffer();
+    bool BuildFrame(int stage, const PostFxParams* params, PostFxFrame& frame) const;
+
+    Interpreter& mGfx;
+    PostFxBackend* mBackend = nullptr;
+    PostFxCaps mCaps;
+    PostFxCapture mCapture;
+    MaterialMapCache mMaterialMaps;
+    int mGBufferFb = -1;        // Framebuffer the opaque world writes its G-buffer into, or -1
+    bool mGBufferWrite = false; // The G-buffer takes the current draw's output
+    // GL textures of the maps, by their pixels. They are kept apart from the game's texture cache, which would hand
+    // a map's texture on to a game texture with its mip levels still attached.
+    struct MapTextureEntry {
+        uint32_t id;
+        uint32_t lastUsedWorld;
+    };
+    std::unordered_map<const uint8_t*, MapTextureEntry> mMapTextures;
+    struct BoundMap {
+        uint32_t id = 0;
+        uint8_t cms = 0, cmt = 0;
+    };
+    BoundMap mBoundMaps[2]; // Normal and material map texture units
+    uint32_t mWorldCount = 0;
+    // The material map variant of a shader program last drawn with
+    struct {
+        const ColorCombiner* comb = nullptr;
+        uint64_t opts = 0;
+        ShaderProgram* prg = nullptr;
+    } mPrevMaterialProgram;
+};
+
+} // namespace Fast

@@ -81,9 +81,8 @@ void GfxRenderingAPIOGL::SetPerDrawUniforms() {
 
     if (mCurrentShaderProgram->materialMirrorLocation >= 0) {
         // A mirrored repeat flips the normal map's image, and the shader flips its tilt back
-        const TextureInfo& normalMap = textures[mCurrentTextureIds[SHADER_NORMAL_TEXTURE]];
-        glUniform2f(mCurrentShaderProgram->materialMirrorLocation, normalMap.mirrorS ? 1.0f : 0.0f,
-                    normalMap.mirrorT ? 1.0f : 0.0f);
+        glUniform2f(mCurrentShaderProgram->materialMirrorLocation, mNormalMapMirror[0] ? 1.0f : 0.0f,
+                    mNormalMapMirror[1] ? 1.0f : 0.0f);
     }
 }
 
@@ -595,11 +594,19 @@ GLuint GfxRenderingAPIOGL::NewTexture() {
     GLuint ret;
     glGenTextures(1, &ret);
     textures.resize(std::max(textures.size(), (size_t)ret + 1));
+    // The name may have belonged to a deleted texture
+    textures[ret] = {};
     return ret;
 }
 
 void GfxRenderingAPIOGL::DeleteTexture(uint32_t texID) {
     glDeleteTextures(1, &texID);
+    // Deleting a bound texture leaves its units with none, and the name can come back from NewTexture
+    for (GLuint& bound : mLastBoundTextures) {
+        if (bound == texID) {
+            bound = 0;
+        }
+    }
 }
 
 void GfxRenderingAPIOGL::SelectTexture(int tile, GLuint texture_id) {
@@ -642,16 +649,8 @@ void GfxRenderingAPIOGL::UploadTexture(const uint8_t* rgba32_buf, uint32_t width
         return;
     }
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba32_buf);
-    TextureInfo& info = textures[mCurrentTextureIds[mCurrentTile]];
-    info.width = width;
-    info.height = height;
-    if (info.mipmapped) {
-        // A recycled id held a mipmapped texture: its smaller levels are stale, so stop filtering across them
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        SetAnisotropy(1.0f);
-        info.mipmapped = false;
-    }
+    textures[mCurrentTextureIds[mCurrentTile]].width = width;
+    textures[mCurrentTextureIds[mCurrentTile]].height = height;
 }
 
 void GfxRenderingAPIOGL::UploadTextureMips(const TextureMipLevel* levels, size_t count) {
@@ -702,8 +701,10 @@ void GfxRenderingAPIOGL::SetSamplerParameters(int tile, bool linear_filter, uint
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, info.mipmapped ? GL_LINEAR_MIPMAP_LINEAR : filter);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
     info.filtering = !linear_filter ? FILTER_LINEAR : FILTER_THREE_POINT;
-    info.mirrorS = (cms & G_TX_MIRROR) != 0;
-    info.mirrorT = (cmt & G_TX_MIRROR) != 0;
+    if (tile == SHADER_NORMAL_TEXTURE) {
+        mNormalMapMirror[0] = (cms & G_TX_MIRROR) != 0;
+        mNormalMapMirror[1] = (cmt & G_TX_MIRROR) != 0;
+    }
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, gfx_cm_to_opengl(cms));
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, gfx_cm_to_opengl(cmt));
 }
@@ -738,8 +739,8 @@ void GfxRenderingAPIOGL::SetUseAlpha(bool use_alpha) {
         mLastBlendEnabled = val;
         if (use_alpha) {
             glEnable(GL_BLEND);
-            if (mPostFxGBufferActive) {
-                SetGBufferBlend(false);
+            if (mPostFx != nullptr) {
+                mPostFx->OnBlendEnabled();
             }
         } else {
             glDisable(GL_BLEND);
@@ -848,6 +849,9 @@ void GfxRenderingAPIOGL::StartFrame() {
 }
 
 void GfxRenderingAPIOGL::EndFrame() {
+    if (mPostFx != nullptr) {
+        mPostFx->ReleaseIdleTargets();
+    }
     glFlush();
 }
 
@@ -1228,7 +1232,12 @@ PostFxCaps GfxRenderingAPIOGL::GetPostFxCaps() {
         return PostFxCaps{ HasExtension("GL_EXT_color_buffer_half_float") || HasExtension("GL_EXT_color_buffer_float"),
                            false };
 #else
-        return PostFxCaps{ true, true };
+        // The post-fx shaders are GLSL 3.30, and the G-buffer needs per-target blending
+        GLint major = 0, minor = 0;
+        glGetIntegerv(GL_MAJOR_VERSION, &major);
+        glGetIntegerv(GL_MINOR_VERSION, &minor);
+        bool gl33 = major > 3 || (major == 3 && minor >= 3);
+        return PostFxCaps{ gl33, gl33 };
 #endif
     }();
     return caps;
@@ -1248,45 +1257,24 @@ void GfxRenderingAPIOGL::ApplyPostFx(int fbId, const PostFxFrame& frame) {
     PostFx().Apply(mFrameBuffers[fbId], frame);
 }
 
-// G-buffer values are data, never mixed with what is behind them
-void GfxRenderingAPIOGL::SetGBufferBlend(bool enable) {
-#ifndef USE_OPENGLES
-    for (GLuint target = 1; target <= 2; target++) {
-        if (enable) {
-            glEnablei(GL_BLEND, target);
-        } else {
-            glDisablei(GL_BLEND, target);
-        }
-    }
-#endif
-}
-
 bool GfxRenderingAPIOGL::BeginPostFxGBuffer(int fbId, float parallaxDepth) {
     if (!GetPostFxCaps().materialMaps || fbId <= 0 || fbId >= (int)mFrameBuffers.size()) {
         return false;
     }
     mParallaxDepth = parallaxDepth;
-    mPostFxGBufferActive = PostFx().BeginGBuffer(mFrameBuffers[fbId]);
-    if (mPostFxGBufferActive && mLastBlendEnabled) {
-        SetGBufferBlend(false);
-    }
-    return mPostFxGBufferActive;
+    return PostFx().BeginGBuffer(mFrameBuffers[fbId], mLastBlendEnabled != 0);
 }
 
 void GfxRenderingAPIOGL::EndPostFxGBuffer(int fbId) {
-    if (mPostFxGBufferActive && fbId < (int)mFrameBuffers.size()) {
-        PostFx().EndGBuffer(mFrameBuffers[fbId]);
+    if (mPostFx != nullptr && fbId > 0 && fbId < (int)mFrameBuffers.size()) {
+        mPostFx->EndGBuffer(mFrameBuffers[fbId]);
     }
-    mPostFxGBufferActive = false;
 }
 
 void GfxRenderingAPIOGL::SetPostFxGBufferWrite(bool enable) {
-#ifndef USE_OPENGLES
-    if (mPostFxGBufferActive) {
-        glColorMaski(1, enable, enable, enable, enable);
-        glColorMaski(2, enable, enable, enable, enable);
+    if (mPostFx != nullptr) {
+        mPostFx->SetGBufferWrite(enable);
     }
-#endif
 }
 } // namespace Fast
 #endif
