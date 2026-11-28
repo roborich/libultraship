@@ -20,6 +20,10 @@ class PostFxBackend {
     // final pass. The format takes effect at the framebuffer's next parameter update.
     virtual bool WantsFloatGameFramebuffer() = 0;
     virtual void SetFramebufferFloat(int fbId, bool enable) = 0;
+    // Material maps have detail finer than the screen shows, so they keep their whole mip chain (largest level first)
+    // and are filtered across it. Both act on the texture the backend last selected in that slot.
+    virtual void UploadMaterialMap(const TextureMipLevel* levels, size_t count) = 0;
+    virtual void SetMaterialMapWrap(int slot, uint8_t cms, uint8_t cmt) = 0;
 };
 
 } // namespace Fast

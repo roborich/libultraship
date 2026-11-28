@@ -38,9 +38,13 @@ void ViewMatrixEye(const float viewing[4][4], float eye[3]) {
 
 // At the default depth, a normal map's heights span 3% of its texture's width
 constexpr float kParallaxDepthScale = 0.03f;
-// Map textures no world has drawn with for this many worlds (about a minute) are freed, and every so often checked
+// Map textures no world has drawn with for this many worlds (30 s at 120 fps) are freed, and every so often checked
 constexpr uint32_t kMapTextureIdleWorlds = 3600;
 constexpr uint32_t kMapTextureSweepWorlds = 256;
+// Frames without a world, from post-fx being turned off or a long stretch out of play, before all maps are freed
+constexpr uint32_t kFramesWithoutWorldBeforeRelease = 3600;
+// A map's mip chain is uploaded in one go, so a room full of new maps comes in over a few frames instead of one
+constexpr uint32_t kMapUploadsPerWorld = 2;
 
 } // namespace
 
@@ -49,6 +53,9 @@ InterpreterPostFx::InterpreterPostFx(Interpreter& gfx) : mGfx(gfx) {
 
 void InterpreterPostFx::ResetFrame() {
     EndGBuffer();
+    if (++mFramesSinceWorld == kFramesWithoutWorldBeforeRelease) {
+        ClearMaterialMaps();
+    }
     mCapture.ResetFrame();
     // Something else may have drawn with their texture units since
     mBoundMaps[0] = mBoundMaps[1] = {};
@@ -56,16 +63,16 @@ void InterpreterPostFx::ResetFrame() {
     mCaps = mBackend != nullptr ? mBackend->GetPostFxCaps() : PostFxCaps{};
 }
 
-bool InterpreterPostFx::PrepareGameFramebuffers(int gameFb, int resolvedFb) {
+void InterpreterPostFx::PrepareGameFramebuffers(int gameFb, int resolvedFb) {
     PostFxBackend* backend = mGfx.mRapi->GetPostFx();
     if (backend == nullptr) {
-        return false;
+        mFloatGameFb = false;
+        return;
     }
     PostFxCaps caps = backend->GetPostFxCaps();
-    bool useFloat = caps.effects && caps.floatColor && backend->WantsFloatGameFramebuffer();
-    backend->SetFramebufferFloat(gameFb, useFloat);
-    backend->SetFramebufferFloat(resolvedFb, useFloat);
-    return useFloat;
+    mFloatGameFb = caps.effects && caps.floatColor && backend->WantsFloatGameFramebuffer();
+    backend->SetFramebufferFloat(gameFb, mFloatGameFb);
+    backend->SetFramebufferFloat(resolvedFb, mFloatGameFb);
 }
 
 void InterpreterPostFx::Run(int stage, const PostFxParams* params) {
@@ -96,6 +103,8 @@ void InterpreterPostFx::BeginWorld(const PostFxParams* params) {
     }
     mCapture.BeginWorld(*params, mCaps, eye);
     mWorldCount++;
+    mFramesSinceWorld = 0;
+    mMapUploadsThisWorld = 0;
     if (!mCapture.MaterialMapsOn()) {
         ClearMaterialMaps();
     } else if (mWorldCount % kMapTextureSweepWorlds == 0) {
@@ -250,7 +259,7 @@ void InterpreterPostFx::BindMaterialMap(int slot, uint32_t texture, uint8_t cms,
     if (bound.id != texture || bound.cms != cms || bound.cmt != cmt) {
         mGfx.Flush();
         mGfx.mRapi->SelectTexture(slot, texture);
-        mGfx.mRapi->SetSamplerParameters(slot, true, cms, cmt);
+        mBackend->SetMaterialMapWrap(slot, cms, cmt);
         bound = { texture, cms, cmt };
     }
 }
@@ -260,6 +269,9 @@ uint32_t InterpreterPostFx::MapTexture(const MaterialMaps& maps, bool specular) 
     const uint8_t* image = (specular ? maps.specular : maps.normal)->ImageData;
     auto it = mMapTextures.find(image);
     if (it == mMapTextures.end()) {
+        if (mMapUploadsThisWorld == kMapUploadsPerWorld) {
+            return 0;
+        }
         std::optional<MipChain> mips = mMaterialMaps.TakeMips(maps, specular);
         if (!mips.has_value()) {
             return 0;
@@ -268,8 +280,9 @@ uint32_t InterpreterPostFx::MapTexture(const MaterialMaps& maps, bool specular) 
         int slot = specular ? SHADER_SPECULAR_TEXTURE : SHADER_NORMAL_TEXTURE;
         uint32_t id = mGfx.mRapi->NewTexture();
         mGfx.mRapi->SelectTexture(slot, id);
-        mGfx.mRapi->UploadTextureMips(mips->levels.data(), mips->levels.size());
+        mBackend->UploadMaterialMap(mips->levels.data(), mips->levels.size());
         mBoundMaps[slot - SHADER_NORMAL_TEXTURE] = {};
+        mMapUploadsThisWorld++;
         it = mMapTextures.emplace(image, MapTextureEntry{ id, 0 }).first;
     }
     it->second.lastUsedWorld = mWorldCount;

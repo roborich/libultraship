@@ -3,7 +3,6 @@
 
 #include "gfx_rendering_api.h"
 #include "../interpreter.h"
-#include "../postfx_backend.h"
 
 #ifdef _MSC_VER
 #include <SDL2/SDL.h>
@@ -33,7 +32,7 @@ class PostFxOGL;
 struct ShaderProgram {
     GLuint openglProgramId;
     uint8_t numInputs;
-    bool usedTextures[SHADER_TEXTURE_SLOTS];
+    bool usedTextures[SHADER_MAX_TEXTURES];
     uint8_t numFloats;
     GLint attribLocations[16];
     uint8_t attribSizes[16];
@@ -63,10 +62,11 @@ struct TextureInfo {
     uint16_t width;
     uint16_t height;
     uint16_t filtering;
-    bool mipmapped;
 };
 
-class GfxRenderingAPIOGL final : public GfxRenderingAPI, public PostFxBackend {
+uint32_t gfx_cm_to_opengl(uint32_t val);
+
+class GfxRenderingAPIOGL final : public GfxRenderingAPI {
   public:
     GfxRenderingAPIOGL();
     ~GfxRenderingAPIOGL() override;
@@ -115,17 +115,7 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI, public PostFxBackend {
     FilteringMode GetTextureFilter() override;
     void SetSrgbMode() override;
     ImTextureID GetTextureById(int id) override;
-    void UploadTextureMips(const TextureMipLevel* levels, size_t count) override;
-    PostFxBackend* GetPostFx() override {
-        return this;
-    }
-    PostFxCaps GetPostFxCaps() override;
-    void ApplyPostFx(int fbId, const PostFxFrame& frame) override;
-    bool BeginPostFxGBuffer(int fbId, float parallaxDepth) override;
-    void EndPostFxGBuffer(int fbId) override;
-    void SetPostFxGBufferWrite(bool enable) override;
-    bool WantsFloatGameFramebuffer() override;
-    void SetFramebufferFloat(int fbId, bool enable) override;
+    PostFxBackend* GetPostFx() override;
 
   private:
     void SetUniforms(ShaderProgram* prg) const;
@@ -162,9 +152,6 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI, public PostFxBackend {
     size_t mPixelDepthRbSize = 0;
 
     std::unique_ptr<PostFxOGL> mPostFx;
-    float mParallaxDepth = 0.0f;
-    bool mNormalMapMirror[2] = {}; // The normal map's sampler mirrors every other repeat, in s and t
-    PostFxOGL& PostFx();
 };
 
 } // namespace Fast

@@ -5,8 +5,10 @@
 #include <chrono>
 #include <memory>
 #include <unordered_map>
+#include <vector>
 
 #include "gfx_opengl.h"
+#include "../postfx_backend.h"
 
 namespace Fast {
 
@@ -16,24 +18,31 @@ class PostFxDevTools;
 
 // Experimental deferred-style effects applied to the game framebuffer at G_POSTFX markers.
 // Owns all of its GL objects and restores any GL state it touches, so the backend's state caches stay valid.
-class PostFxOGL {
+class PostFxOGL final : public PostFxBackend {
   public:
-    PostFxOGL();
-    ~PostFxOGL();
+    // The GL backend's framebuffers, which the interface names by index
+    explicit PostFxOGL(std::vector<FramebufferOGL>& framebuffers);
+    ~PostFxOGL() override;
     PostFxOGL(const PostFxOGL&) = delete;
     PostFxOGL& operator=(const PostFxOGL&) = delete;
 
-    void Apply(const FramebufferOGL& target, const PostFxFrame& frame);
-    // Attaches the G-buffer to the game framebuffer for the opaque world, then resolves and detaches it
-    bool BeginGBuffer(const FramebufferOGL& target, bool blending);
-    void EndGBuffer(const FramebufferOGL& target);
-    // The backend turned blending on, which the G-buffer's targets must not do
+    PostFxCaps GetPostFxCaps() override;
+    void ApplyPostFx(int fbId, const PostFxFrame& frame) override;
+    bool BeginPostFxGBuffer(int fbId, float parallaxDepth) override;
+    void EndPostFxGBuffer(int fbId) override;
+    void SetPostFxGBufferWrite(bool enable) override;
+    bool WantsFloatGameFramebuffer() override;
+    void SetFramebufferFloat(int fbId, bool enable) override;
+    void UploadMaterialMap(const TextureMipLevel* levels, size_t count) override;
+    void SetMaterialMapWrap(int slot, uint8_t cms, uint8_t cmt) override;
+
+    // The GL backend's hooks
+    // It turned blending on, which the G-buffer's targets must not do
     void OnBlendEnabled();
-    void SetGBufferWrite(bool enable);
+    // A game shader is about to draw
+    void SetDrawUniforms(const ShaderProgram& prg);
     // Frees the render targets no effect has drawn into for a while, including after post-fx is turned off
     void ReleaseIdleTargets();
-    // The lighting ran recently, so the game framebuffer should hold light brighter than white
-    bool WantsFloatFramebuffer() const;
 
   private:
     friend class PostFxDevTools;
@@ -96,6 +105,13 @@ class PostFxOGL {
         GLboolean blend, depthTest, scissorTest, cullFace, polygonOffset, depthMask, depthClamp;
     };
 
+    // A game framebuffer by id, or null
+    FramebufferOGL* Framebuffer(int fbId);
+    void Apply(const FramebufferOGL& target, const PostFxFrame& frame);
+    // Attaches the G-buffer to the game framebuffer for the opaque world, then resolves and detaches it
+    bool BeginGBuffer(const FramebufferOGL& target, bool blending);
+    void EndGBuffer(const FramebufferOGL& target);
+
     static SavedState SaveState();
     static void RestoreState(const SavedState& s);
     static void SetPassState();
@@ -106,6 +122,7 @@ class PostFxOGL {
     bool Ready(Program& p);
     void CompileProgram(Program& p);
     void EnsureQuad();
+    void CreateNoiseTexture();
     void EnsureCasterBuffers();
     void EnsureTarget(Target& t, int width, int height, std::initializer_list<GLenum> colorFormats, bool withDepth);
     void EnsureDepthAtlas(DepthAtlas& atlas, int width, int height, const char* what);
@@ -156,6 +173,9 @@ class PostFxOGL {
     void RunFinal(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxWorldPlan& plan, GLuint source,
                   GLuint bloom);
 
+    std::vector<FramebufferOGL>& mFrameBuffers;
+    float mParallaxDepth = 0.0f;   // How deep the G-buffer's normal map heights cut, in texture widths
+    bool mNormalMapMirror[2] = {}; // The normal map's sampler mirrors every other repeat, in s and t
     Program mShadowProgram;
     Program mShadowCutoutProgram;
     Program mGBufferResolveProgram;
@@ -172,6 +192,7 @@ class PostFxOGL {
     std::array<Program*, 13> mPrograms;
 
     GLuint mVao = 0;
+    Texture mNoise;
     GLuint mMipSampler = 0;      // Reads the scene copy's blurred mip levels for glossy reflections
     GLuint mRawDepthSampler = 0; // Reads a shadow map's depths, without the compare, for its debug view
     GLuint mCasterVao = 0;
@@ -217,7 +238,8 @@ class PostFxOGL {
     std::array<GLuint, 2> mGBufferMsaa{};
     uint32_t mGBufferSamples = 0;
     GLuint mGBufferResolveFbo = 0;
-    GLuint mGBufferCheckedFbo = 0; // Game framebuffer the current G-buffer is known to attach to
+    GLuint mGBufferCheckedFbo = 0; // Game framebuffer the current G-buffer was last checked against
+    bool mGBufferAttaches = false; // Whether it attaches to that framebuffer
     bool mGBufferActive = false;   // Attached to the game framebuffer
     bool mGBufferValid = false;
     float mGBufferLastUsed = 0.0f;

@@ -737,6 +737,7 @@ uniform float uBounceStrength;
 uniform float uPointStrength;
 uniform float uPointGain;     // How much more local lights stand out in this scene's light, at the edge of their reach
 uniform int uPointSlot[MAX_POINT_LIGHTS]; // Row in uPointShadowTex's channels, -1 without a shadow
+uniform bool uAnyPointShadow;             // Some light has a row in uPointShadowTex
 uniform vec3 uLightningLight; // Color of the strike at its current brightness
 uniform vec3 uLightningDir;
 uniform float uFloatTarget; // The target holds light brighter than white
@@ -772,20 +773,20 @@ struct LocalLight {
     vec3 specular; // Before the specular strength setting
 };
 
-// Depth-aware 4x4 tent filter of the half resolution terms, which also smooths their per-pixel noise. Half
-// resolution pixel q was lit at full resolution pixel 2q.
+// Depth-aware tent filter of the half resolution terms over the 3x3 texels nearest the pixel, which also smooths their
+// per-pixel noise. Half resolution pixel q was lit at full resolution pixel 2q.
 Lighting UpsampleLighting(ivec2 p, float viewZ) {
     bool useBounce = uAoStrength > 0.0 || uBounceStrength > 0.0;
     ivec2 halfSize = textureSize(uLightTex, 0);
     vec2 center = vec2(p) * 0.5;
-    ivec2 base = ivec2(floor(center)) - 1;
+    ivec2 base = ivec2(floor(center + 0.5)) - 1;
     float depthScale = 1.0 / max(viewZ * 0.02, 1.0);
     vec4 lightSum = vec4(0.0);
     vec4 bounceSum = vec4(0.0);
     vec4 shadowSum = vec4(0.0);
     float wSum = 0.0;
-    for (int y = 0; y < 4; y++) {
-        for (int x = 0; x < 4; x++) {
+    for (int y = 0; y < 3; y++) {
+        for (int x = 0; x < 3; x++) {
             ivec2 q = base + ivec2(x, y);
             vec2 tent = max(1.0 - abs(vec2(q) - center) * 0.5, 0.0);
             q = clamp(q, ivec2(0), halfSize - 1);
@@ -794,7 +795,9 @@ Lighting UpsampleLighting(ivec2 p, float viewZ) {
             float closeness = 1.0 / (1.0 + dz * dz);
             float w = tent.x * tent.y * closeness * closeness;
             lightSum += light * w;
-            shadowSum += texelFetch(uPointShadowTex, q, 0) * w;
+            if (uAnyPointShadow) {
+                shadowSum += texelFetch(uPointShadowTex, q, 0) * w;
+            }
             if (useBounce) {
                 bounceSum += texelFetch(uBounceTex, q, 0) * w;
             }
@@ -984,6 +987,7 @@ uniform float uMistHeight;     // How quickly it thins above the ground
 uniform float uHaze;           // Glow around local lights
 uniform float uGodRayStrength; // 0 when off
 uniform float uShadowDistance;
+uniform sampler2D uNoiseTex;
 
 out vec4 fragColor;
 
@@ -993,10 +997,20 @@ const float MIST_REFERENCE_HEIGHT = 70.0;   // Mist height the density setting i
 const float MIST_TOP = 4.6;                 // Mist heights above the ground where the layer has thinned to 1%
 
 // A layer hugging the ground that drifts and thins in patches
+// ValueNoise from lattice values in a texture: the filter does the blend, with its weights eased the same way
+float LatticeNoise(vec2 p) {
+    const float NOISE_SIZE = 256.0;
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return textureLod(uNoiseTex, (i + f + 0.5) / NOISE_SIZE, 0.0).r;
+}
+
 float MistDensity(vec3 p) {
     float layer = exp(-max(p.y - uMistGroundY, 0.0) / uMistHeight);
     vec2 drift = uTime * vec2(9.0, 4.0);
-    float n = ValueNoise((p.xz + drift) / 420.0) * 0.65 + ValueNoise((p.xz - drift * 1.7) / 130.0 + p.y / 200.0) * 0.35;
+    float n = LatticeNoise((p.xz + drift) / 420.0) * 0.65 +
+              LatticeNoise((p.xz - drift * 1.7) / 130.0 + p.y / 200.0) * 0.35;
     // Flattening the layer packs the same mist closer to the ground; raising it spreads it out more gently
     float ratio = MIST_REFERENCE_HEIGHT / uMistHeight;
     float thickness = ratio > 1.0 ? ratio : sqrt(ratio);

@@ -6,7 +6,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <random>
 #include <string>
+#include <vector>
 
 #include <spdlog/spdlog.h>
 
@@ -42,6 +45,7 @@ enum Unit {
     kUnitBloom,
     kUnitShadowRaw,
     kUnitKept,
+    kUnitNoise,
     kUnitCount,
 };
 
@@ -70,6 +74,7 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uBloom", kUnitBloom },
     { "uShadowRaw", kUnitShadowRaw },
     { "uKept", kUnitKept },
+    { "uNoiseTex", kUnitNoise },
 };
 
 constexpr int kMinShadowMapSize = 512;
@@ -85,6 +90,8 @@ constexpr float kShadowSlopeBias = 1.5f;
 constexpr float kShadowConstantBias = 4.0f;
 
 constexpr int kSkyMapSize = 1024;
+// Lattice values for noise read with one filtered tap; must match NOISE_SIZE in the shaders
+constexpr int kNoiseSize = 256;
 constexpr int kSkyRain = 0;
 constexpr int kSkyLightning = 1;
 constexpr float kRainMapRadius = 1500.0f;
@@ -315,6 +322,10 @@ void CreateTexture(GLuint& id, GLenum internalFormat, int width, int height, GLi
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 }
 
+bool AnyShadowSlot(const int* slots, int count) {
+    return std::any_of(slots, slots + count, [](int slot) { return slot >= 0; });
+}
+
 void SetEnabled(GLenum cap, GLboolean enabled) {
     if (enabled) {
         glEnable(cap);
@@ -431,8 +442,47 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
     return plan;
 }
 
-PostFxOGL::PostFxOGL()
-    : mShadowProgram{ "shadow", PostFxShaders::kShadowVs, PostFxShaders::kShadowFs, 0 },
+namespace {
+
+// The anisotropic filtering extension is near universal, but still an extension
+#ifndef GL_TEXTURE_MAX_ANISOTROPY_EXT
+#define GL_TEXTURE_MAX_ANISOTROPY_EXT 0x84FE
+#define GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT 0x84FF
+#endif
+
+// Surfaces seen at a grazing angle would otherwise drop to mip levels as small as their most squeezed axis
+constexpr float kMaterialMapAnisotropy = 16.0f;
+
+// Sets how far the bound texture's filtering stretches along a squeezed axis, up to what the driver supports
+void SetAnisotropy(float wanted) {
+    static const float sMax = [] {
+        GLfloat max = 0.0f;
+        glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &max);
+        // Without the extension the query is an error, which must not be left for a later check to find
+        return glGetError() == GL_NO_ERROR ? max : 0.0f;
+    }();
+    if (sMax >= 1.0f) {
+        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, std::min(wanted, sMax));
+    }
+}
+
+#ifdef USE_OPENGLES
+bool HasExtension(const char* name) {
+    GLint count = 0;
+    glGetIntegerv(GL_NUM_EXTENSIONS, &count);
+    for (GLint i = 0; i < count; i++) {
+        if (strcmp((const char*)glGetStringi(GL_EXTENSIONS, i), name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+#endif
+
+} // namespace
+
+PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
+    : mFrameBuffers(framebuffers), mShadowProgram{ "shadow", PostFxShaders::kShadowVs, PostFxShaders::kShadowFs, 0 },
       mShadowCutoutProgram{ "shadow_cutout", PostFxShaders::kShadowCutoutVs, PostFxShaders::kShadowCutoutFs, 0 },
       mGBufferResolveProgram{ "gbuffer_resolve", PostFxShaders::kFullscreenVs, PostFxShaders::kGBufferResolveFs, 0 },
       mLightingProgram{ "lighting", PostFxShaders::kFullscreenVs, PostFxShaders::kLightingFs,
@@ -448,9 +498,18 @@ PostFxOGL::PostFxOGL()
       mBloomUpProgram{ "bloom_up", PostFxShaders::kFullscreenVs, PostFxShaders::kBloomUpFs, 0 },
       mFinalProgram{ "final", PostFxShaders::kFullscreenVs, PostFxShaders::kFinalFs, kCore },
       mCopyProgram{ "copy", PostFxShaders::kFullscreenVs, PostFxShaders::kCopyFs, 0 },
-      mPrograms{ &mShadowProgram,          &mShadowCutoutProgram, &mGBufferResolveProgram, &mLightingProgram,
-                 &mOpaqueCompositeProgram, &mFogProgram,          &mWorldProgram,          &mDofProgram,
-                 &mBloomPrefilterProgram,  &mBloomDownProgram,    &mBloomUpProgram,        &mFinalProgram,
+      mPrograms{ &mShadowProgram,
+                 &mShadowCutoutProgram,
+                 &mGBufferResolveProgram,
+                 &mLightingProgram,
+                 &mOpaqueCompositeProgram,
+                 &mFogProgram,
+                 &mWorldProgram,
+                 &mDofProgram,
+                 &mBloomPrefilterProgram,
+                 &mBloomDownProgram,
+                 &mBloomUpProgram,
+                 &mFinalProgram,
                  &mCopyProgram },
       mStartTime(std::chrono::steady_clock::now()), mDevTools(std::make_unique<PostFxDevTools>()) {
     static_assert(kUnitCount <= 16, "SavedState::boundTextures holds 16 units");
@@ -458,6 +517,91 @@ PostFxOGL::PostFxOGL()
 
 // GL objects go with the context, which is gone by the time the backend is deleted
 PostFxOGL::~PostFxOGL() = default;
+
+// Found once, on first use: by then the context exists
+PostFxCaps PostFxOGL::GetPostFxCaps() {
+    static const PostFxCaps caps = [] {
+#ifdef USE_OPENGLES
+        // Half-float render targets are an extension on GLES 3.0, and an R11F_G11F_B10F one only the float extension
+        // allows. The G-buffer's per-target blend and color mask are not in it at all.
+        bool floatTargets = HasExtension("GL_EXT_color_buffer_float");
+        return PostFxCaps{ floatTargets || HasExtension("GL_EXT_color_buffer_half_float"), false, floatTargets };
+#else
+        // The post-fx shaders are GLSL 3.30, and the G-buffer needs per-target blending
+        GLint major = 0, minor = 0;
+        glGetIntegerv(GL_MAJOR_VERSION, &major);
+        glGetIntegerv(GL_MINOR_VERSION, &minor);
+        bool gl33 = major > 3 || (major == 3 && minor >= 3);
+        return PostFxCaps{ gl33, gl33, gl33 };
+#endif
+    }();
+    return caps;
+}
+
+FramebufferOGL* PostFxOGL::Framebuffer(int fbId) {
+    return fbId >= 0 && fbId < (int)mFrameBuffers.size() ? &mFrameBuffers[fbId] : nullptr;
+}
+
+void PostFxOGL::ApplyPostFx(int fbId, const PostFxFrame& frame) {
+    if (FramebufferOGL* target = Framebuffer(fbId)) {
+        Apply(*target, frame);
+    }
+}
+
+// The G-buffer and float color only go on the game's own framebuffers, not the window's (0)
+bool PostFxOGL::BeginPostFxGBuffer(int fbId, float parallaxDepth) {
+    FramebufferOGL* target = fbId > 0 ? Framebuffer(fbId) : nullptr;
+    if (target == nullptr || !GetPostFxCaps().materialMaps) {
+        return false;
+    }
+    mParallaxDepth = parallaxDepth;
+    return BeginGBuffer(*target, glIsEnabled(GL_BLEND));
+}
+
+void PostFxOGL::EndPostFxGBuffer(int fbId) {
+    if (FramebufferOGL* target = fbId > 0 ? Framebuffer(fbId) : nullptr) {
+        EndGBuffer(*target);
+    }
+}
+
+void PostFxOGL::SetFramebufferFloat(int fbId, bool enable) {
+    if (FramebufferOGL* fb = fbId > 0 ? Framebuffer(fbId) : nullptr) {
+        fb->float_color = enable;
+    }
+}
+
+void PostFxOGL::UploadMaterialMap(const TextureMipLevel* levels, size_t count) {
+    if (count == 0 || levels[0].width == 0 || levels[0].height == 0) {
+        return;
+    }
+    for (size_t i = 0; i < count; i++) {
+        glTexImage2D(GL_TEXTURE_2D, (GLint)i, GL_RGBA8, levels[i].width, levels[i].height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                     levels[i].rgba);
+    }
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)count - 1);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    SetAnisotropy(kMaterialMapAnisotropy);
+}
+
+void PostFxOGL::SetMaterialMapWrap(int slot, uint8_t cms, uint8_t cmt) {
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, gfx_cm_to_opengl(cms));
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, gfx_cm_to_opengl(cmt));
+    if (slot == SHADER_NORMAL_TEXTURE) {
+        mNormalMapMirror[0] = (cms & G_TX_MIRROR) != 0;
+        mNormalMapMirror[1] = (cmt & G_TX_MIRROR) != 0;
+    }
+}
+
+void PostFxOGL::SetDrawUniforms(const ShaderProgram& prg) {
+    if (prg.parallaxDepthLocation >= 0) {
+        glUniform1f(prg.parallaxDepthLocation, mParallaxDepth);
+    }
+    if (prg.materialMirrorLocation >= 0) {
+        // A mirrored repeat flips the normal map's image, and the shader flips its tilt back
+        glUniform2f(prg.materialMirrorLocation, mNormalMapMirror[0] ? 1.0f : 0.0f, mNormalMapMirror[1] ? 1.0f : 0.0f);
+    }
+}
 
 GLint PostFxOGL::Program::Loc(const char* uniform) {
     auto it = uniforms.find(uniform);
@@ -623,6 +767,23 @@ void PostFxOGL::EnsureQuad() {
     glSamplerParameteri(mRawDepthSampler, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glSamplerParameteri(mRawDepthSampler, GL_TEXTURE_COMPARE_MODE, GL_NONE);
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &mMaxTextureSize);
+    CreateNoiseTexture();
+}
+
+// A random value at each lattice point, repeating, so value noise is one filtered tap instead of four hashes
+void PostFxOGL::CreateNoiseTexture() {
+    std::vector<uint8_t> values(kNoiseSize * kNoiseSize);
+    std::minstd_rand random(1);
+    for (uint8_t& value : values) {
+        value = (uint8_t)(random() >> 8);
+    }
+    CreateTexture(mNoise.id, GL_R8, kNoiseSize, kNoiseSize, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kNoiseSize, kNoiseSize, GL_RED, GL_UNSIGNED_BYTE, values.data());
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    mNoise.width = mNoise.height = kNoiseSize;
 }
 
 void PostFxOGL::EnsureCasterBuffers() {
@@ -790,7 +951,7 @@ void PostFxOGL::ReleaseIdleTargets() {
     }
 }
 
-bool PostFxOGL::WantsFloatFramebuffer() const {
+bool PostFxOGL::WantsFloatGameFramebuffer() {
     return mLightingLastRun >= 0.0f && Seconds() - mLightingLastRun < kFloatFramebufferLingerSeconds;
 }
 
@@ -1085,7 +1246,7 @@ void PostFxOGL::OnBlendEnabled() {
     }
 }
 
-void PostFxOGL::SetGBufferWrite(bool enable) {
+void PostFxOGL::SetPostFxGBufferWrite(bool enable) {
     if (mGBufferActive) {
         glColorMaski(1, enable, enable, enable, enable);
         glColorMaski(2, enable, enable, enable, enable);
@@ -1099,17 +1260,21 @@ bool PostFxOGL::BeginGBuffer(const FramebufferOGL& target, bool blending) {
     }
     mGBufferLastUsed = Seconds();
     bool rebuilt = EnsureGBuffer((int)target.width, (int)target.height, target.msaa_level);
+    // Whether the pair attaches only changes when either side is rebuilt
+    bool checked = !rebuilt && mGBufferCheckedFbo == target.fbo;
+    if (checked && !mGBufferAttaches) {
+        return false;
+    }
 
     GLint drawFbo;
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawFbo);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target.fbo);
     AttachGBuffer(true);
-    // Whether the pair attaches only changes when either side is rebuilt
-    bool complete = !rebuilt && mGBufferCheckedFbo == target.fbo;
-    if (!complete) {
-        complete = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-        mGBufferCheckedFbo = complete ? target.fbo : 0;
+    if (!checked) {
+        mGBufferCheckedFbo = target.fbo;
+        mGBufferAttaches = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
     }
+    bool complete = mGBufferAttaches;
     if (complete) {
         const GLenum buffers[3] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 };
         glDrawBuffers(3, buffers);
@@ -1188,7 +1353,7 @@ void PostFxOGL::EndGBuffer(const FramebufferOGL& target) {
 void PostFxOGL::OnBlendEnabled() {
 }
 
-void PostFxOGL::SetGBufferWrite(bool enable) {
+void PostFxOGL::SetPostFxGBufferWrite(bool enable) {
 }
 #endif
 
@@ -1287,6 +1452,7 @@ void PostFxOGL::DrawFullscreen(GLuint fbo, int width, int height) {
 
 // The local lights the opaque stage shades with, with their shadow atlas rows; none when the plan leaves them out
 void PostFxOGL::SetPlannedPointLights(Program& p, const PostFxFrame& frame, const PostFxOpaquePlan& plan) {
+    glUniform1i(p.Loc("uAnyPointShadow"), plan.pointLights && AnyShadowSlot(mPointShadowSlot, frame.numPointLights));
     if (!plan.pointLights) {
         glUniform1i(p.Loc("uPointCount"), 0);
         return;
@@ -1430,6 +1596,7 @@ void PostFxOGL::RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan) {
     const PostFxSettings& s = frame.params->settings;
     Program& p = mFogProgram;
     BindTexture(kUnitDepth, mWorldScene.depth.id);
+    BindTexture(kUnitNoise, mNoise.id);
     SetViewUniforms(p, frame);
     SetShadowUniforms(p, frame);
     SetPointLightUniforms(p, frame);

@@ -7,6 +7,12 @@
 
 namespace Fast {
 
+// One level of a texture's mip chain
+struct TextureMipLevel {
+    const uint8_t* rgba;
+    uint32_t width, height;
+};
+
 // What a rendering backend can do of the post-fx pipeline
 struct PostFxCaps {
     bool effects = false;      // The post-fx stages themselves

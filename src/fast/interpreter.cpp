@@ -512,7 +512,7 @@ bool Interpreter::TextureCacheLookup(int i, const TextureCacheKey& key) {
         // Remove the texture that was least recently used
         it = mTextureCache.lru.front().it;
         mTextureCache.free_texture_ids.push_back(it->second.texture_id);
-        for (int j = 0; j < SHADER_TEXTURE_SLOTS; j++) {
+        for (int j = 0; j < SHADER_MAX_TEXTURES; j++) {
             if (mRenderingState.mTextures[j] == &*it)
                 mRenderingState.mTextures[j] = nullptr;
         }
@@ -554,7 +554,7 @@ void Interpreter::TextureCacheDelete(const uint8_t* origAddr) {
         bool again = false;
         for (auto it = mTextureCache.map.begin(bucket); it != mTextureCache.map.end(bucket); ++it) {
             if (it->first.texture_addr == origAddr) {
-                for (int j = 0; j < SHADER_TEXTURE_SLOTS; j++) {
+                for (int j = 0; j < SHADER_MAX_TEXTURES; j++) {
                     if (mRenderingState.mTextures[j] == &*it)
                         mRenderingState.mTextures[j] = nullptr;
                 }
@@ -3561,15 +3561,11 @@ bool gfx_movemem_handler_otr(F3DGfx** cmd0) {
     return false;
 }
 
-void Interpreter::RunPostFx(int stage, const PostFxParams* params) {
-    mPostFx->Run(stage, params);
-}
-
 bool gfx_postfx_handler_custom(F3DGfx** cmd0) {
     Interpreter* gfx = mInstance.lock().get();
     F3DGfx* cmd = *cmd0;
 
-    gfx->RunPostFx(C0(0, 8), (const PostFxParams*)cmd->words.w1);
+    gfx->mPostFx->Run(C0(0, 8), (const PostFxParams*)cmd->words.w1);
     return false;
 }
 
@@ -5096,7 +5092,7 @@ bool Interpreter::IsFrameReady() {
 
 bool Interpreter::ViewportMatchesRendererResolution() {
     // The window's framebuffer can't hold floats, so a float game framebuffer is drawn offscreen, as on mac
-    if (mFloatGameFb) {
+    if (mPostFx->FloatGameFb()) {
         return false;
     }
 #ifdef __APPLE__
@@ -5146,7 +5142,7 @@ void Interpreter::StartFrame() {
 
     mPrvDimensions = mCurDimensions;
     mPrevNativeDimensions = mNativeDimensions;
-    mFloatGameFb = mPostFx->PrepareGameFramebuffers(mGameFb, mGameFbMsaaResolved);
+    mPostFx->PrepareGameFramebuffers(mGameFb, mGameFbMsaaResolved);
     if (!ViewportMatchesRendererResolution() || mMsaaLevel > 1) {
         mRendersToFb = true;
         if (!ViewportMatchesRendererResolution()) {

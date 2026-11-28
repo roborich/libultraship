@@ -40,8 +40,12 @@ class InterpreterPostFx {
     // A frame's display list may hold no markers, or open a world without closing it
     void ResetFrame();
     void Run(int stage, const PostFxParams* params);
-    // Picks the game framebuffers' color format for the coming frame: true when they hold floats
-    bool PrepareGameFramebuffers(int gameFb, int resolvedFb);
+    // Picks the game framebuffers' color format for the coming frame
+    void PrepareGameFramebuffers(int gameFb, int resolvedFb);
+    // They hold floats this frame, which the window's framebuffer can't, so the game draws offscreen
+    bool FloatGameFb() const {
+        return mFloatGameFb;
+    }
 
     bool IsBillboardMatrix(const void* addr) const {
         return mCapture.IsBillboardMatrix(addr);
@@ -106,6 +110,9 @@ class InterpreterPostFx {
     };
     BoundMap mBoundMaps[2]; // Normal and material map texture units
     uint32_t mWorldCount = 0;
+    uint32_t mFramesSinceWorld = 0;
+    bool mFloatGameFb = false;
+    uint32_t mMapUploadsThisWorld = 0;
     // The material map variant of a shader program last drawn with
     struct {
         const ColorCombiner* comb = nullptr;

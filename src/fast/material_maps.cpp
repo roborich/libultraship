@@ -118,7 +118,7 @@ std::shared_ptr<Fast::Texture> LoadedMap(const std::shared_future<std::shared_pt
     if (map == nullptr) {
         return nullptr;
     }
-    if (map->Type != TextureType::RGBA32bpp || map->ImageData == nullptr ||
+    if (map->Type != TextureType::RGBA32bpp || map->ImageData == nullptr || map->Width == 0 || map->Height == 0 ||
         map->ImageDataSize < (uint32_t)map->Width * map->Height * kTexelBytes) {
         SPDLOG_WARN("Material map {} is not raw RGBA, ignoring it", map->GetInitData()->Path);
         return nullptr;

@@ -60,9 +60,6 @@ static void VertexArraySetAttribs(ShaderProgram* prg) {
 void GfxRenderingAPIOGL::SetUniforms(ShaderProgram* prg) const {
     glUniform1i(prg->frameCountLocation, mFrameCount);
     glUniform1f(prg->noiseScaleLocation, mCurrentNoiseScale);
-    if (prg->parallaxDepthLocation >= 0) {
-        glUniform1f(prg->parallaxDepthLocation, mParallaxDepth);
-    }
 }
 
 void GfxRenderingAPIOGL::SetPerDrawUniforms() {
@@ -78,12 +75,7 @@ void GfxRenderingAPIOGL::SetPerDrawUniforms() {
         GLint height[2] = { textures[mCurrentTextureIds[0]].height, textures[mCurrentTextureIds[1]].height };
         glUniform1iv(mCurrentShaderProgram->texture_height_location, 2, height);
     }
-
-    if (mCurrentShaderProgram->materialMirrorLocation >= 0) {
-        // A mirrored repeat flips the normal map's image, and the shader flips its tilt back
-        glUniform2f(mCurrentShaderProgram->materialMirrorLocation, mNormalMapMirror[0] ? 1.0f : 0.0f,
-                    mNormalMapMirror[1] ? 1.0f : 0.0f);
-    }
+    mPostFx->SetDrawUniforms(*mCurrentShaderProgram);
 }
 
 void GfxRenderingAPIOGL::UnloadShader(ShaderProgram* old_prg) {
@@ -527,8 +519,6 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
     prg->usedTextures[3] = cc_features.used_masks[1];
     prg->usedTextures[4] = cc_features.used_blend[0];
     prg->usedTextures[5] = cc_features.used_blend[1];
-    prg->usedTextures[SHADER_NORMAL_TEXTURE] = cc_features.used_normal_map;
-    prg->usedTextures[SHADER_SPECULAR_TEXTURE] = cc_features.used_specular_map;
     prg->numFloats = numFloats;
     prg->numAttribs = cnt;
 
@@ -622,28 +612,6 @@ void GfxRenderingAPIOGL::SelectTexture(int tile, GLuint texture_id) {
     mCurrentTile = tile;
 }
 
-// The anisotropic filtering extension is near universal, but still an extension
-#ifndef GL_TEXTURE_MAX_ANISOTROPY_EXT
-#define GL_TEXTURE_MAX_ANISOTROPY_EXT 0x84FE
-#define GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT 0x84FF
-#endif
-
-// Surfaces seen at a grazing angle would otherwise drop to mip levels as small as their most squeezed axis
-constexpr float kMipmappedAnisotropy = 16.0f;
-
-// Sets how far the bound texture's filtering stretches along a squeezed axis, up to what the driver supports
-static void SetAnisotropy(float wanted) {
-    static const float sMax = [] {
-        GLfloat max = 0.0f;
-        glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &max);
-        // Without the extension the query is an error, which must not be left for a later check to find
-        return glGetError() == GL_NO_ERROR ? max : 0.0f;
-    }();
-    if (sMax >= 1.0f) {
-        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, std::min(wanted, sMax));
-    }
-}
-
 void GfxRenderingAPIOGL::UploadTexture(const uint8_t* rgba32_buf, uint32_t width, uint32_t height) {
     if (width == 0 || height == 0) {
         return;
@@ -653,29 +621,11 @@ void GfxRenderingAPIOGL::UploadTexture(const uint8_t* rgba32_buf, uint32_t width
     textures[mCurrentTextureIds[mCurrentTile]].height = height;
 }
 
-void GfxRenderingAPIOGL::UploadTextureMips(const TextureMipLevel* levels, size_t count) {
-    if (count == 0 || levels[0].width == 0 || levels[0].height == 0) {
-        return;
-    }
-    for (size_t i = 0; i < count; i++) {
-        glTexImage2D(GL_TEXTURE_2D, (GLint)i, GL_RGBA8, levels[i].width, levels[i].height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
-                     levels[i].rgba);
-    }
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)count - 1);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    SetAnisotropy(kMipmappedAnisotropy);
-    TextureInfo& info = textures[mCurrentTextureIds[mCurrentTile]];
-    info.width = levels[0].width;
-    info.height = levels[0].height;
-    info.mipmapped = true;
-}
-
 #ifdef USE_OPENGLES
 #define GL_MIRROR_CLAMP_TO_EDGE 0x8743
 #endif
 
-static uint32_t gfx_cm_to_opengl(uint32_t val) {
+uint32_t gfx_cm_to_opengl(uint32_t val) {
     switch (val) {
         case G_TX_NOMIRROR | G_TX_CLAMP:
             return GL_CLAMP_TO_EDGE;
@@ -694,17 +644,10 @@ void GfxRenderingAPIOGL::SetSamplerParameters(int tile, bool linear_filter, uint
         mLastActiveTexture = tile;
         glActiveTexture(GL_TEXTURE0 + tile);
     }
-    TextureInfo& info = textures[mCurrentTextureIds[tile]];
-    // Mipmapped textures are never filtered by the shader, so they are always filtered here
-    const GLint filter =
-        info.mipmapped || (linear_filter && mCurrentFilterMode == FILTER_LINEAR) ? GL_LINEAR : GL_NEAREST;
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, info.mipmapped ? GL_LINEAR_MIPMAP_LINEAR : filter);
+    const GLint filter = linear_filter && mCurrentFilterMode == FILTER_LINEAR ? GL_LINEAR : GL_NEAREST;
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
-    info.filtering = !linear_filter ? FILTER_LINEAR : FILTER_THREE_POINT;
-    if (tile == SHADER_NORMAL_TEXTURE) {
-        mNormalMapMirror[0] = (cms & G_TX_MIRROR) != 0;
-        mNormalMapMirror[1] = (cmt & G_TX_MIRROR) != 0;
-    }
+    textures[mCurrentTextureIds[tile]].filtering = !linear_filter ? FILTER_LINEAR : FILTER_THREE_POINT;
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, gfx_cm_to_opengl(cms));
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, gfx_cm_to_opengl(cmt));
 }
@@ -739,9 +682,7 @@ void GfxRenderingAPIOGL::SetUseAlpha(bool use_alpha) {
         mLastBlendEnabled = val;
         if (use_alpha) {
             glEnable(GL_BLEND);
-            if (mPostFx != nullptr) {
-                mPostFx->OnBlendEnabled();
-            }
+            mPostFx->OnBlendEnabled();
         } else {
             glDisable(GL_BLEND);
         }
@@ -849,9 +790,7 @@ void GfxRenderingAPIOGL::StartFrame() {
 }
 
 void GfxRenderingAPIOGL::EndFrame() {
-    if (mPostFx != nullptr) {
-        mPostFx->ReleaseIdleTargets();
-    }
+    mPostFx->ReleaseIdleTargets();
     glFlush();
 }
 
@@ -1213,84 +1152,13 @@ ImTextureID GfxRenderingAPIOGL::GetTextureById(int id) {
     return reinterpret_cast<ImTextureID>(id);
 }
 
-GfxRenderingAPIOGL::GfxRenderingAPIOGL() = default;
+// Post-fx draws into the game framebuffers, by id
+GfxRenderingAPIOGL::GfxRenderingAPIOGL() : mPostFx(std::make_unique<PostFxOGL>(mFrameBuffers)) {
+}
 GfxRenderingAPIOGL::~GfxRenderingAPIOGL() = default;
 
-#ifdef USE_OPENGLES
-static bool HasExtension(const char* name) {
-    GLint count = 0;
-    glGetIntegerv(GL_NUM_EXTENSIONS, &count);
-    for (GLint i = 0; i < count; i++) {
-        if (strcmp((const char*)glGetStringi(GL_EXTENSIONS, i), name) == 0) {
-            return true;
-        }
-    }
-    return false;
-}
-#endif
-
-// Found once, on first use: by then the context exists
-PostFxCaps GfxRenderingAPIOGL::GetPostFxCaps() {
-    static const PostFxCaps caps = [] {
-#ifdef USE_OPENGLES
-        // Half-float render targets are an extension on GLES 3.0, and an R11F_G11F_B10F one only the float extension
-        // allows. The G-buffer's per-target blend and color mask are not in it at all.
-        bool floatTargets = HasExtension("GL_EXT_color_buffer_float");
-        return PostFxCaps{ floatTargets || HasExtension("GL_EXT_color_buffer_half_float"), false, floatTargets };
-#else
-        // The post-fx shaders are GLSL 3.30, and the G-buffer needs per-target blending
-        GLint major = 0, minor = 0;
-        glGetIntegerv(GL_MAJOR_VERSION, &major);
-        glGetIntegerv(GL_MINOR_VERSION, &minor);
-        bool gl33 = major > 3 || (major == 3 && minor >= 3);
-        return PostFxCaps{ gl33, gl33, gl33 };
-#endif
-    }();
-    return caps;
-}
-
-PostFxOGL& GfxRenderingAPIOGL::PostFx() {
-    if (mPostFx == nullptr) {
-        mPostFx = std::make_unique<PostFxOGL>();
-    }
-    return *mPostFx;
-}
-
-void GfxRenderingAPIOGL::ApplyPostFx(int fbId, const PostFxFrame& frame) {
-    if (fbId >= (int)mFrameBuffers.size()) {
-        return;
-    }
-    PostFx().Apply(mFrameBuffers[fbId], frame);
-}
-
-bool GfxRenderingAPIOGL::BeginPostFxGBuffer(int fbId, float parallaxDepth) {
-    if (!GetPostFxCaps().materialMaps || fbId <= 0 || fbId >= (int)mFrameBuffers.size()) {
-        return false;
-    }
-    mParallaxDepth = parallaxDepth;
-    return PostFx().BeginGBuffer(mFrameBuffers[fbId], mLastBlendEnabled != 0);
-}
-
-void GfxRenderingAPIOGL::EndPostFxGBuffer(int fbId) {
-    if (mPostFx != nullptr && fbId > 0 && fbId < (int)mFrameBuffers.size()) {
-        mPostFx->EndGBuffer(mFrameBuffers[fbId]);
-    }
-}
-
-void GfxRenderingAPIOGL::SetPostFxGBufferWrite(bool enable) {
-    if (mPostFx != nullptr) {
-        mPostFx->SetGBufferWrite(enable);
-    }
-}
-
-bool GfxRenderingAPIOGL::WantsFloatGameFramebuffer() {
-    return mPostFx != nullptr && mPostFx->WantsFloatFramebuffer();
-}
-
-void GfxRenderingAPIOGL::SetFramebufferFloat(int fbId, bool enable) {
-    if (fbId > 0 && fbId < (int)mFrameBuffers.size()) {
-        mFrameBuffers[fbId].float_color = enable;
-    }
+PostFxBackend* GfxRenderingAPIOGL::GetPostFx() {
+    return mPostFx.get();
 }
 } // namespace Fast
 #endif

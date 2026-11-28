@@ -140,7 +140,6 @@ struct CCFeatures {
 void gfx_cc_get_features(uint64_t shader_id0, uint64_t shader_id1, struct CCFeatures* cc_features);
 
 union Gfx;
-struct PostFxParams;
 
 namespace Fast {
 
@@ -373,7 +372,7 @@ struct RenderingState {
     bool alpha_blend;
     struct XYWidthHeight viewport, scissor;
     struct ShaderProgram* mShaderProgram;
-    TextureCacheNode* mTextures[SHADER_TEXTURE_SLOTS];
+    TextureCacheNode* mTextures[SHADER_MAX_TEXTURES];
 };
 
 struct FBInfo {
@@ -433,8 +432,6 @@ class Interpreter {
     void SetResolutionMultiplier(float multiplier);
     void SetMsaaLevel(uint32_t level);
     void GetCurDimensions(uint32_t* width, uint32_t* height);
-
-    void RunPostFx(int stage, const PostFxParams* params);
 
     // private: TODO make these private
     void Flush();
@@ -559,7 +556,6 @@ class Interpreter {
 
     bool mFbActive{};
     bool mRendersToFb{}; // game_renders_to_framebuffer;
-    bool mFloatGameFb{}; // The game framebuffer holds floats for post-fx lighting
     std::map<int, FBInfo>::iterator mActiveFrameBuffer;
     std::map<int, FBInfo> mFrameBuffers;
 

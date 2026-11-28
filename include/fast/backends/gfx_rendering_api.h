@@ -28,12 +28,6 @@ struct hash_pair_ff {
     }
 };
 
-// One level of a texture's mip chain
-struct TextureMipLevel {
-    const uint8_t* rgba;
-    uint32_t width, height;
-};
-
 class GfxRenderingAPI {
   public:
     virtual ~GfxRenderingAPI() = default;
@@ -86,10 +80,6 @@ class GfxRenderingAPI {
     virtual void SetSrgbMode() = 0;
     virtual ImTextureID GetTextureById(int id) = 0;
     virtual void SetCurrentPrimDepth(float depth) = 0;
-    // Uploads the selected texture with its whole mip chain, largest level first, and has it filtered across levels:
-    // for textures with detail finer than the screen shows
-    virtual void UploadTextureMips(const TextureMipLevel* levels, size_t count) {
-    }
     // Experimental post-fx effects, on backends that have them
     virtual PostFxBackend* GetPostFx() {
         return nullptr;

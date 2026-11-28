@@ -8,7 +8,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include "fast/backends/gfx_rendering_api.h"
+#include "fast/postfx_frame.h"
 #include "fast/resource/type/Texture.h"
 
 namespace Fast {
