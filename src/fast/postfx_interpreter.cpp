@@ -225,7 +225,8 @@ MaterialDraw InterpreterPostFx::SelectMaterialDraw(const ColorCombiner* comb, bo
         if (draw.gbufferWrite) {
             draw.normalMap = normal ? MapTexture(*maps, false) : 0;
             draw.specularMap = specular ? MapTexture(*maps, true) : 0;
-            bool parallax = maps->hasHeight && mCapture.ParallaxOn();
+            draw.heightRange = maps->heightRange;
+            bool parallax = maps->heightRange > 0.0f && mCapture.ParallaxOn();
             draw.shaderOpts = (draw.normalMap != 0 ? SHADER_OPT(MATERIAL_NORMAL) : 0) |
                               (draw.specularMap != 0 ? SHADER_OPT(MATERIAL_SPECULAR) : 0) |
                               (draw.normalMap != 0 && parallax ? SHADER_OPT(MATERIAL_PARALLAX) : 0);
@@ -245,7 +246,9 @@ void InterpreterPostFx::BindMaterialMaps(const MaterialDraw& material, int tex, 
         return;
     }
     if (material.normalMap != 0) {
+        // The map changes only with its texture, whose binding flushes the draws before it
         BindMaterialMap(SHADER_NORMAL_TEXTURE, material.normalMap, cms, cmt);
+        mBackend->SetNormalMapHeightRange(material.heightRange);
     }
     if (material.specularMap != 0) {
         BindMaterialMap(SHADER_SPECULAR_TEXTURE, material.specularMap, cms, cmt);

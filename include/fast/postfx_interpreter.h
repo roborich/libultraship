@@ -27,7 +27,8 @@ struct MaterialDraw {
     int tex = -1;              // Texture the maps belong to, or -1 without any
     uint32_t normalMap = 0;    // GL textures of the maps drawn, 0 for a kind that is off or not ready
     uint32_t specularMap = 0;
-    uint64_t shaderOpts = 0; // SHADER_OPT(MATERIAL_*) bits of the program that draws them
+    float heightRange = 0.0f; // How deep the normal map's heights reach, of LabPBR's full depth
+    uint64_t shaderOpts = 0;  // SHADER_OPT(MATERIAL_*) bits of the program that draws them
 };
 
 // The interpreter's side of post-fx. At the game's G_POSTFX markers it opens and closes the world and hands each

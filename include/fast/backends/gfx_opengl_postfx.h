@@ -35,6 +35,7 @@ class PostFxOGL final : public PostFxBackend {
     void SetFramebufferFloat(int fbId, bool enable) override;
     void UploadMaterialMap(const TextureMipLevel* levels, size_t count) override;
     void SetMaterialMapWrap(int slot, uint8_t cms, uint8_t cmt) override;
+    void SetNormalMapHeightRange(float range) override;
 
     // The GL backend's hooks
     // It turned blending on, which the G-buffer's targets must not do
@@ -174,8 +175,9 @@ class PostFxOGL final : public PostFxBackend {
                   GLuint bloom);
 
     std::vector<FramebufferOGL>& mFrameBuffers;
-    float mParallaxDepth = 0.0f;   // How deep the G-buffer's normal map heights cut, in texture widths
-    bool mNormalMapMirror[2] = {}; // The normal map's sampler mirrors every other repeat, in s and t
+    float mParallaxDepth = 0.0f;        // How deep the G-buffer's normal map heights cut, in texture widths
+    float mNormalMapHeightRange = 0.0f; // How much of that depth the selected normal map reaches
+    bool mNormalMapMirror[2] = {};      // The normal map's sampler mirrors every other repeat, in s and t
     Program mShadowProgram;
     Program mShadowCutoutProgram;
     Program mGBufferResolveProgram;

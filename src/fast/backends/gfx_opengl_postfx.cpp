@@ -593,9 +593,13 @@ void PostFxOGL::SetMaterialMapWrap(int slot, uint8_t cms, uint8_t cmt) {
     }
 }
 
+void PostFxOGL::SetNormalMapHeightRange(float range) {
+    mNormalMapHeightRange = range;
+}
+
 void PostFxOGL::SetDrawUniforms(const ShaderProgram& prg) {
     if (prg.parallaxDepthLocation >= 0) {
-        glUniform1f(prg.parallaxDepthLocation, mParallaxDepth);
+        glUniform1f(prg.parallaxDepthLocation, mParallaxDepth * mNormalMapHeightRange);
     }
     if (prg.materialMirrorLocation >= 0) {
         // A mirrored repeat flips the normal map's image, and the shader flips its tilt back

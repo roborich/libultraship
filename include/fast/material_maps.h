@@ -25,12 +25,13 @@ struct MaterialMapBuilds;
 struct MaterialMaps {
     std::shared_ptr<Fast::Texture> normal;   // "_n"
     std::shared_ptr<Fast::Texture> specular; // "_s"
-    bool hasHeight = false;                  // The normal map's alpha holds heights for parallax
+    float heightRange = 0.0f;                // How deep the normal map's heights reach, of LabPBR's full depth
     std::shared_ptr<MaterialMapBuilds> builds;
 };
 
-// Averages each 2x2 block, which suits a normal map's tilt, AO and height
-MipChain BuildNormalMapMips(const uint8_t* rgba, uint32_t width, uint32_t height);
+// Averages each 2x2 block, which suits a normal map's tilt, AO and height. Heights reaching `heightRange` of the full
+// depth are first spread over all of it, so parallax marches only through the depths the map uses.
+MipChain BuildNormalMapMips(const uint8_t* rgba, uint32_t width, uint32_t height, float heightRange);
 
 // A LabPBR material map's green and blue hold codes rather than amounts: named metals from 230 up in green, and
 // porosity up to 64 against subsurface scattering above it in blue. Averaging across those would invent materials, so

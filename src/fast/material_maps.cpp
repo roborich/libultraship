@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -126,14 +127,22 @@ std::shared_ptr<Fast::Texture> LoadedMap(const std::shared_future<std::shared_pt
     return map;
 }
 
-bool HasHeight(const Fast::Texture& normal) {
+// How deep a normal map's heights reach, as a share of LabPBR's full depth: 0 when its alpha is all 255
+float HeightRange(const Fast::Texture& normal) {
     size_t texels = (size_t)normal.Width * normal.Height;
+    uint8_t lowest = 255;
     for (size_t i = 0; i < texels; i++) {
-        if (normal.ImageData[i * kTexelBytes + 3] != 255) {
-            return true;
-        }
+        lowest = std::min(lowest, normal.ImageData[i * kTexelBytes + 3]);
     }
-    return false;
+    return (255 - lowest) / 255.0f;
+}
+
+// Spreads heights that reach `range` of the full depth over the whole of it
+void StretchHeights(std::vector<uint8_t>& rgba, float range) {
+    for (size_t i = 3; i < rgba.size(); i += kTexelBytes) {
+        int depth = (int)std::lround((255 - rgba[i]) / range);
+        rgba[i] = (uint8_t)(255 - std::min(depth, 255));
+    }
 }
 
 } // namespace
@@ -141,7 +150,7 @@ bool HasHeight(const Fast::Texture& normal) {
 // A map's mip chain, built off the render thread
 struct BuiltMap {
     MipChain mips;
-    bool hasHeight = false;
+    float heightRange = 0.0f;
 };
 
 // The mip chains of a texture's maps, [0] normal and [1] specular: being built, or built and not yet uploaded
@@ -171,9 +180,12 @@ class MipBuilder {
     std::future<BuiltMap> Build(std::shared_ptr<Fast::Texture> map, bool specular) {
         std::packaged_task<BuiltMap()> task([map, specular] {
             BuiltMap built;
-            built.mips = specular ? BuildSpecularMapMips(map->ImageData, map->Width, map->Height)
-                                  : BuildNormalMapMips(map->ImageData, map->Width, map->Height);
-            built.hasHeight = !specular && HasHeight(*map);
+            if (specular) {
+                built.mips = BuildSpecularMapMips(map->ImageData, map->Width, map->Height);
+            } else {
+                built.heightRange = HeightRange(*map);
+                built.mips = BuildNormalMapMips(map->ImageData, map->Width, map->Height, built.heightRange);
+            }
             return built;
         });
         std::future<BuiltMap> future = task.get_future();
@@ -209,9 +221,14 @@ class MipBuilder {
     std::thread mThread; // Last, so it starts once the rest is ready
 };
 
-MipChain BuildNormalMapMips(const uint8_t* rgba, uint32_t width, uint32_t height) {
+MipChain BuildNormalMapMips(const uint8_t* rgba, uint32_t width, uint32_t height, float heightRange) {
     MipChain chain;
     chain.storage.reserve(16);
+    if (heightRange > 0.0f && heightRange < 1.0f) {
+        chain.storage.emplace_back(rgba, rgba + (size_t)width * height * kTexelBytes);
+        StretchHeights(chain.storage.back(), heightRange);
+        rgba = chain.storage.back().data();
+    }
     chain.levels.push_back({ rgba, width, height });
     BuildSmallerLevels(chain, DownsampleNormal);
     return chain;
@@ -288,7 +305,7 @@ bool MaterialMapCache::FinishFirstBuilds(Entry& entry) {
         if (slot.building.valid()) {
             BuiltMap built = slot.building.get();
             slot.built = std::move(built.mips);
-            entry.maps.hasHeight = entry.maps.hasHeight || built.hasHeight;
+            entry.maps.heightRange = std::max(entry.maps.heightRange, built.heightRange);
         }
     }
     entry.ready = true;
