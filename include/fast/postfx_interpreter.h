@@ -40,6 +40,8 @@ class InterpreterPostFx {
     // A frame's display list may hold no markers, or open a world without closing it
     void ResetFrame();
     void Run(int stage, const PostFxParams* params);
+    // Picks the game framebuffers' color format for the coming frame: true when they hold floats
+    bool PrepareGameFramebuffers(int gameFb, int resolvedFb);
 
     bool IsBillboardMatrix(const void* addr) const {
         return mCapture.IsBillboardMatrix(addr);

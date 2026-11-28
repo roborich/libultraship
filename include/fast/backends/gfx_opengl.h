@@ -53,6 +53,8 @@ struct FramebufferOGL {
     bool has_depth_buffer;
     uint32_t msaa_level;
     bool invertY;
+    bool float_color = false;      // Asked for float color, applied by the next parameter update
+    GLenum color_format = GL_RGB8; // The color buffer's format as allocated
 
     GLuint fbo, clrbuf, clrbufMsaa, rbo;
 };
@@ -122,6 +124,8 @@ class GfxRenderingAPIOGL final : public GfxRenderingAPI, public PostFxBackend {
     bool BeginPostFxGBuffer(int fbId, float parallaxDepth) override;
     void EndPostFxGBuffer(int fbId) override;
     void SetPostFxGBufferWrite(bool enable) override;
+    bool WantsFloatGameFramebuffer() override;
+    void SetFramebufferFloat(int fbId, bool enable) override;
 
   private:
     void SetUniforms(ShaderProgram* prg) const;

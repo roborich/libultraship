@@ -5096,6 +5096,10 @@ bool Interpreter::IsFrameReady() {
 }
 
 bool Interpreter::ViewportMatchesRendererResolution() {
+    // The window's framebuffer can't hold floats, so a float game framebuffer is drawn offscreen, as on mac
+    if (mFloatGameFb) {
+        return false;
+    }
 #ifdef __APPLE__
     // Always treat the viewport as not matching the render resolution on mac
     // to avoid issues with retina scaling.
@@ -5137,6 +5141,7 @@ void Interpreter::StartFrame() {
 
     mPrvDimensions = mCurDimensions;
     mPrevNativeDimensions = mNativeDimensions;
+    mFloatGameFb = mPostFx->PrepareGameFramebuffers(mGameFb, mGameFbMsaaResolved);
     if (!ViewportMatchesRendererResolution() || mMsaaLevel > 1) {
         mRendersToFb = true;
         if (!ViewportMatchesRendererResolution()) {

@@ -56,6 +56,18 @@ void InterpreterPostFx::ResetFrame() {
     mCaps = mBackend != nullptr ? mBackend->GetPostFxCaps() : PostFxCaps{};
 }
 
+bool InterpreterPostFx::PrepareGameFramebuffers(int gameFb, int resolvedFb) {
+    PostFxBackend* backend = mGfx.mRapi->GetPostFx();
+    if (backend == nullptr) {
+        return false;
+    }
+    PostFxCaps caps = backend->GetPostFxCaps();
+    bool useFloat = caps.effects && caps.floatColor && backend->WantsFloatGameFramebuffer();
+    backend->SetFramebufferFloat(gameFb, useFloat);
+    backend->SetFramebufferFloat(resolvedFb, useFloat);
+    return useFloat;
+}
+
 void InterpreterPostFx::Run(int stage, const PostFxParams* params) {
     if (!mCaps.effects || params == nullptr) {
         return;

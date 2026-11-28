@@ -11,6 +11,7 @@ namespace Fast {
 struct PostFxCaps {
     bool effects = false;      // The post-fx stages themselves
     bool materialMaps = false; // The G-buffer that LabPBR maps from texture packs are drawn into
+    bool floatColor = false;   // A float game framebuffer, for light brighter than white
 };
 
 struct PostFxBounds {

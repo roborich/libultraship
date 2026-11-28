@@ -16,6 +16,10 @@ class PostFxBackend {
     virtual bool BeginPostFxGBuffer(int fbId, float parallaxDepth) = 0;
     virtual void EndPostFxGBuffer(int fbId) = 0;
     virtual void SetPostFxGBufferWrite(bool enable) = 0;
+    // The game framebuffer holds floats while the lighting runs, so light brighter than white lasts until the
+    // final pass. The format takes effect at the framebuffer's next parameter update.
+    virtual bool WantsFloatGameFramebuffer() = 0;
+    virtual void SetFramebufferFloat(int fbId, bool enable) = 0;
 };
 
 } // namespace Fast

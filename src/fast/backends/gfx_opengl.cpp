@@ -902,18 +902,22 @@ void GfxRenderingAPIOGL::UpdateFramebufferParameters(int fb_id, uint32_t width, 
     glBindFramebuffer(GL_FRAMEBUFFER, fb.fbo);
 
     if (fb_id != 0) {
-        if (fb.width != width || fb.height != height || fb.msaa_level != msaa_level) {
+        // Float color is as small as RGB8, which a larger format's bandwidth would cost frame rate against
+        GLenum colorFormat = fb.float_color ? GL_R11F_G11F_B10F : GL_RGB8;
+        if (fb.width != width || fb.height != height || fb.msaa_level != msaa_level || fb.color_format != colorFormat) {
             if (msaa_level <= 1) {
                 glBindTexture(GL_TEXTURE_2D, fb.clrbuf);
-                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
+                glTexImage2D(GL_TEXTURE_2D, 0, colorFormat, width, height, 0, GL_RGB,
+                             fb.float_color ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE, NULL);
                 glBindTexture(GL_TEXTURE_2D, 0);
                 glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fb.clrbuf, 0);
             } else {
                 glBindRenderbuffer(GL_RENDERBUFFER, fb.clrbufMsaa);
-                glRenderbufferStorageMultisample(GL_RENDERBUFFER, msaa_level, GL_RGB8, width, height);
+                glRenderbufferStorageMultisample(GL_RENDERBUFFER, msaa_level, colorFormat, width, height);
                 glBindRenderbuffer(GL_RENDERBUFFER, 0);
                 glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, fb.clrbufMsaa);
             }
+            fb.color_format = colorFormat;
         }
 
         if (has_depth_buffer &&
@@ -1227,17 +1231,17 @@ static bool HasExtension(const char* name) {
 PostFxCaps GfxRenderingAPIOGL::GetPostFxCaps() {
     static const PostFxCaps caps = [] {
 #ifdef USE_OPENGLES
-        // Half-float render targets are an extension on GLES 3.0. The G-buffer's per-target blend and color mask
-        // are not in it at all.
-        return PostFxCaps{ HasExtension("GL_EXT_color_buffer_half_float") || HasExtension("GL_EXT_color_buffer_float"),
-                           false };
+        // Half-float render targets are an extension on GLES 3.0, and an R11F_G11F_B10F one only the float extension
+        // allows. The G-buffer's per-target blend and color mask are not in it at all.
+        bool floatTargets = HasExtension("GL_EXT_color_buffer_float");
+        return PostFxCaps{ floatTargets || HasExtension("GL_EXT_color_buffer_half_float"), false, floatTargets };
 #else
         // The post-fx shaders are GLSL 3.30, and the G-buffer needs per-target blending
         GLint major = 0, minor = 0;
         glGetIntegerv(GL_MAJOR_VERSION, &major);
         glGetIntegerv(GL_MINOR_VERSION, &minor);
         bool gl33 = major > 3 || (major == 3 && minor >= 3);
-        return PostFxCaps{ gl33, gl33 };
+        return PostFxCaps{ gl33, gl33, gl33 };
 #endif
     }();
     return caps;
@@ -1274,6 +1278,16 @@ void GfxRenderingAPIOGL::EndPostFxGBuffer(int fbId) {
 void GfxRenderingAPIOGL::SetPostFxGBufferWrite(bool enable) {
     if (mPostFx != nullptr) {
         mPostFx->SetGBufferWrite(enable);
+    }
+}
+
+bool GfxRenderingAPIOGL::WantsFloatGameFramebuffer() {
+    return mPostFx != nullptr && mPostFx->WantsFloatFramebuffer();
+}
+
+void GfxRenderingAPIOGL::SetFramebufferFloat(int fbId, bool enable) {
+    if (fbId > 0 && fbId < (int)mFrameBuffers.size()) {
+        mFrameBuffers[fbId].float_color = enable;
     }
 }
 } // namespace Fast

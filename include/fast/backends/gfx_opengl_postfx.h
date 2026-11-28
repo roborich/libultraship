@@ -32,6 +32,8 @@ class PostFxOGL {
     void SetGBufferWrite(bool enable);
     // Frees the render targets no effect has drawn into for a while, including after post-fx is turned off
     void ReleaseIdleTargets();
+    // The lighting ran recently, so the game framebuffer should hold light brighter than white
+    bool WantsFloatFramebuffer() const;
 
   private:
     friend class PostFxDevTools;
@@ -61,6 +63,7 @@ class PostFxOGL {
     struct Texture {
         GLuint id = 0;
         int width = 0, height = 0;
+        GLenum format = 0;
     };
 
     static constexpr int kMaxColorTargets = 3;
@@ -138,9 +141,10 @@ class PostFxOGL {
 
     void RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
     void RunLightingPass(const PostFxFrame& frame, const PostFxOpaquePlan& plan);
-    void RunOpaqueComposite(GLuint fbo, int width, int height, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
+    void RunOpaqueComposite(GLuint fbo, int width, int height, const PostFxFrame& frame, const PostFxOpaquePlan& plan,
+                            bool floatTarget);
     void RunCopy(const FramebufferOGL& target, GLuint source);
-    bool EnsureWorldTargets(const PostFxWorldPlan& plan);
+    bool EnsureWorldTargets(const FramebufferOGL& target, const PostFxWorldPlan& plan);
     void RunWorldStage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxWorldPlan& plan);
     void RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan);
     GLuint RunWorldPass(const PostFxFrame& frame, const PostFxWorldPlan& plan, GLuint source, Target& dest);
@@ -174,12 +178,13 @@ class PostFxOGL {
     GLint mMaxTextureSize = 0;
 
     int mWidth = 0, mHeight = 0;
-    Target mOpaqueScene; // color + depth copy at the opaque stage
-    Target mWorldScene;  // color + depth copy at the world stage
-    Target mLighting;    // Half resolution MRT: local light and depth, bounce and AO, light direction and sun
-    Target mLit;         // The lit opaque world, and the share of its light that reflections leave on top
-    bool mKeptValid = false; // mLit's share is from this frame
-    Target mFog;         // Half resolution: rgb = light scattered by the air, a = transmittance
+    Target mOpaqueScene;      // color + depth copy at the opaque stage
+    Target mWorldScene;       // color + depth copy at the world stage
+    Target mLighting;         // Half resolution MRT: local light and depth, bounce and AO, light direction and sun
+    Target mLit;              // The lit opaque world, and the share of its light that reflections leave on top
+    bool mKeptValid = false;  // mLit's share is from this frame
+    bool mFloatLight = false; // The game framebuffer holds this frame's lit world, unclipped
+    Target mFog;              // Half resolution: rgb = light scattered by the air, a = transmittance
     Target mPingA, mPingB;
     static constexpr int kBloomLevels = 5;
     std::array<Target, kBloomLevels> mBloomChain;
@@ -213,6 +218,8 @@ class PostFxOGL {
     bool mGBufferActive = false;   // Attached to the game framebuffer
     bool mGBufferValid = false;
     float mGBufferLastUsed = 0.0f;
+
+    float mLightingLastRun = -1.0f; // Seconds; keeps the game framebuffer float a while after the lighting stops
 
     uint32_t mFrame = 0;
     std::chrono::steady_clock::time_point mStartTime;

@@ -740,6 +740,7 @@ uniform float uPointGain;     // How much more local lights stand out in this sc
 uniform int uPointSlot[MAX_POINT_LIGHTS]; // Row in uPointShadowTex's channels, -1 without a shadow
 uniform vec3 uLightningLight; // Color of the strike at its current brightness
 uniform vec3 uLightningDir;
+uniform float uFloatTarget; // The target holds light brighter than white
 
 layout(location = 0) out vec4 fragColor;
 layout(location = 1) out vec4 outKept; // r = share of the light that reflections leave on top: highlights and glow
@@ -960,9 +961,10 @@ void main() {
         specular = (SunSpecular(s, l) + local.specular) * uSpecularStrength * aoTerm * fogKeep;
     }
     vec3 added = color * local.diffuse * aoTerm * diffuse * (1.0 - glow) + specular;
-    // Light added to a surface eases into white instead of clipping, so bright surfaces keep their texture and
-    // overlapping lights and highlights don't flatten into a patch of one color
-    vec3 result = Highlight(base + added, max(Peak(base), LIGHT_KNEE));
+    // A float target keeps light brighter than white for the final pass to ease. Otherwise added light eases into
+    // white here instead of clipping, so bright surfaces keep their texture and overlapping lights and highlights
+    // don't flatten into a patch of one color.
+    vec3 result = uFloatTarget > 0.5 ? base + added : Highlight(base + added, max(Peak(base), LIGHT_KNEE));
     vec3 indirect = l.bounce * (color + 0.05) * uBounceStrength + Subsurface(color, s.mat, l, s.v) * aoTerm;
     indirect *= fogKeep * (1.0 - glow);
     result += indirect;
@@ -1609,7 +1611,7 @@ uniform float uSaturation;
 uniform float uWarmth;
 uniform float uVignetteOn;
 uniform float uVignetteStrength;
-uniform float uSoftClip; // The image can hold values brighter than white
+uniform float uHighlightKnee; // Where the image starts easing into white, 0 when it can't pass white
 uniform sampler2D uShadowRaw;
 
 out vec4 fragColor;
@@ -1636,9 +1638,9 @@ void main() {
         c = max((c - 0.5) * uContrast + 0.5, 0.0);
     }
 
-    // Lighting already eased into white; only what grading and bloom push past it spills into the other channels
-    if (uSoftClip > 0.5) {
-        c = Highlight(c, 1.0);
+    // Light brighter than white, from the lighting, grading or bloom, eases into it here, after exposure
+    if (uHighlightKnee > 0.0) {
+        c = Highlight(c, uHighlightKnee);
     }
 
     if (uVignetteOn > 0.5) {
