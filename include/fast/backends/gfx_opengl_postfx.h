@@ -141,15 +141,18 @@ class PostFxOGL {
 
     void RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
     void RunLightingPass(const PostFxFrame& frame, const PostFxOpaquePlan& plan);
+    void DrawLitWorld(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
     void RunOpaqueComposite(GLuint fbo, int width, int height, const PostFxFrame& frame, const PostFxOpaquePlan& plan,
                             bool floatTarget);
     void RunCopy(const FramebufferOGL& target, GLuint source);
+    bool FloatWritesRoundDown(GLenum format);
+    bool MeasureFloatRounding(GLenum format);
     bool EnsureWorldTargets(const FramebufferOGL& target, const PostFxWorldPlan& plan);
     void RunWorldStage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxWorldPlan& plan);
     void RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan);
     GLuint RunWorldPass(const PostFxFrame& frame, const PostFxWorldPlan& plan, GLuint source, Target& dest);
     GLuint RunDof(const PostFxFrame& frame, GLuint source, Target& dest);
-    GLuint RunBloom(GLuint source, const PostFxSettings& settings);
+    GLuint RunBloom(GLuint source, float threshold);
     void RunFinal(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxWorldPlan& plan, GLuint source,
                   GLuint bloom);
 
@@ -220,6 +223,7 @@ class PostFxOGL {
     float mGBufferLastUsed = 0.0f;
 
     float mLightingLastRun = -1.0f; // Seconds; keeps the game framebuffer float a while after the lighting stops
+    int mFloatRoundsDown = -1;      // Whether float writes round down: 1 or 0, -1 until measured
 
     uint32_t mFrame = 0;
     std::chrono::steady_clock::time_point mStartTime;

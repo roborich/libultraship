@@ -1055,15 +1055,17 @@ void GfxRenderingAPIOGL::CopyFramebuffer(int fb_dst_id, int fb_src_id, int srcX0
         glDisable(GL_SCISSOR_TEST);
     }
 
-    // For msaa enabled buffers we can't perform a scaled blit to a simple sample buffer
-    // First do an unscaled blit to a msaa resolved buffer
-    if (src.height != dst.height && src.width != dst.width && src.msaa_level > 1) {
+    // For msaa enabled buffers we can't perform a scaled blit to a simple sample buffer, nor (on GLES) one that
+    // converts the format. First do an unscaled blit to a msaa resolved buffer.
+    bool convert = src.color_format != dst.color_format;
+    if (((src.height != dst.height && src.width != dst.width) || convert) && src.msaa_level > 1) {
         // Start with the main buffer (0) as the msaa resolved buffer
         int fb_resolve_id = 0;
         FramebufferOGL fb_resolve = mFrameBuffers[fb_resolve_id];
 
-        // If the size doesn't match our source, then we need to use our separate color msaa resolved buffer (2)
-        if (fb_resolve.height != src.height || fb_resolve.width != src.width) {
+        // If the size doesn't match our source, then we need to use our separate color msaa resolved buffer (2),
+        // which also takes a float game framebuffer's format
+        if (fb_resolve.height != src.height || fb_resolve.width != src.width || convert) {
             fb_resolve_id = 2;
             fb_resolve = mFrameBuffers[fb_resolve_id];
         }

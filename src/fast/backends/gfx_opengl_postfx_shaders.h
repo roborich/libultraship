@@ -232,9 +232,9 @@ float Peak(vec3 c) {
     return max(max(c.r, c.g), c.b);
 }
 
-// Light past the knee eases toward white instead of clipping at it. Each channel eases on its own, and the light the
-// brightest one can no longer show spills into the others, so an overexposed highlight fades to white, as on film,
-// instead of flattening into a patch of its own color.
+// Light past the knee eases toward white instead of clipping at it. Each channel eases on its own, and the share of the
+// brightest one past white spills into the others, so an overexposed highlight fades to white, as on film, instead of
+// flattening into a patch of its own color. Colors within white keep their saturation.
 vec3 Highlight(vec3 c, float knee) {
     float peak = Peak(c);
     if (peak <= knee) {
@@ -242,8 +242,7 @@ vec3 Highlight(vec3 c, float knee) {
     }
     float room = max(1.0 - knee, 1e-3);
     vec3 eased = min(c, knee) + room * (1.0 - exp(-max(c - knee, 0.0) / room));
-    float shown = Peak(eased);
-    return mix(eased, vec3(shown), 1.0 - shown / peak);
+    return mix(eased, vec3(Peak(eased)), max(1.0 - 1.0 / peak, 0.0));
 }
 
 vec3 SkyColor(vec3 dir) {
@@ -1548,15 +1547,21 @@ void main() {
 }
 )";
 
+// The light past the threshold, which the image can carry above white. Its brightest pixels are capped, so a lone
+// glint can't flash a wide glow.
 static const char* kBloomPrefilterFs = R"(
 in vec2 vUv;
 uniform sampler2D uSource;
 uniform float uThreshold;
 out vec4 fragColor;
+const float MAX_LUMA = 6.0;
 void main() {
     vec3 c = texture(uSource, vUv).rgb;
     float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
-    float knee = 0.15;
+    c *= min(1.0, MAX_LUMA / max(l, 1e-4));
+    l = min(l, MAX_LUMA);
+    // Light eases into the glow over a band around the threshold, as wide as a fifth of it
+    float knee = max(uThreshold, 0.05) * 0.2;
     float soft = clamp(l - uThreshold + knee, 0.0, 2.0 * knee);
     soft = soft * soft / (4.0 * knee + 1e-4);
     float contrib = max(soft, l - uThreshold) / max(l, 1e-4);
@@ -1612,9 +1617,28 @@ uniform float uWarmth;
 uniform float uVignetteOn;
 uniform float uVignetteStrength;
 uniform float uHighlightKnee; // Where the image starts easing into white, 0 when it can't pass white
+uniform float uFloatTarget;   // The target is R11F_G11F_B10F
+uniform float uRoundsDown;    // The GPU rounds down when it writes that format
 uniform sampler2D uShadowRaw;
 
 out vec4 fragColor;
+
+// R11F_G11F_B10F's step at each channel's value: 6 mantissa bits for red and green, 5 for blue
+vec3 FloatStep(vec3 c) {
+    return exp2(floor(log2(max(c, vec3(1.0 / 16384.0)))) - vec3(6.0, 6.0, 5.0));
+}
+
+// Noise a step wide breaks up banding where the target stores the image, and after it on the 8-bit display. A target
+// that rounds down lost half a step on average when the scene was drawn into it, and loses another half here.
+vec3 Dither(vec3 c, float noise) {
+    vec3 step = vec3(1.0 / 255.0);
+    vec3 lost = vec3(0.0);
+    if (uFloatTarget > 0.5) {
+        step = max(FloatStep(c), step);
+        lost = FloatStep(c) * uRoundsDown;
+    }
+    return c + (noise - 0.5) * step + lost;
+}
 
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
@@ -1655,9 +1679,7 @@ void main() {
         }
     }
 
-    // Break up 8-bit banding from the grading
-    c += (Hash12(gl_FragCoord.xy + float(uFrame % 64)) - 0.5) / 255.0;
-    fragColor = vec4(c, 1.0);
+    fragColor = vec4(Dither(c, Hash12(gl_FragCoord.xy + float(uFrame % 64))), 1.0);
 }
 )";
 

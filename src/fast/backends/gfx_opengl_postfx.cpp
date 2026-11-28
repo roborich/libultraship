@@ -120,6 +120,8 @@ constexpr float kIdleTargetSeconds = 5.0f;
 constexpr float kFloatFramebufferLingerSeconds = 2.0f;
 // Where the final pass starts easing float light into white. Below it the image shows as drawn.
 constexpr float kHighlightKnee = 0.8f;
+// Without float light the image can't pass white, so the bloom threshold stops short of it
+constexpr float kMaxClippedBloomThreshold = 0.8f;
 
 struct Vec3 {
     float x, y, z;
@@ -327,6 +329,11 @@ void SetDepthClamp(bool enabled) {
 #endif
 }
 
+// The game framebuffer can hold light brighter than white
+bool HoldsFloat(const FramebufferOGL& fb) {
+    return fb.color_format != GL_RGB8;
+}
+
 bool AnyShadowCastingLight(const PostFxFrame& frame) {
     return std::any_of(frame.pointLights, frame.pointLights + frame.numPointLights,
                        [](const PostFxPointLight& l) { return l.castsShadow != 0; });
@@ -389,7 +396,8 @@ struct PostFxWorldPlan {
     bool worldPass;
     bool depthOfField;
     bool bloom;
-    float highlightKnee; // Where the final pass eases the image into white, 0 when it can't pass white
+    float highlightKnee;  // Where the final pass eases the image into white, 0 when it can't pass white
+    float bloomThreshold; // Brightness, relative to white, that glows
     bool run;
     bool needsDepth;
 };
@@ -416,6 +424,7 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
     // Without float light, the lighting already eased into white and only what grading and bloom push past it eases
     bool passesWhite = floatLight || plan.worldPass || plan.bloom || s.grading;
     plan.highlightKnee = !passesWhite ? 0.0f : floatLight ? kHighlightKnee : 1.0f;
+    plan.bloomThreshold = floatLight ? s.bloomThreshold : std::min(s.bloomThreshold, kMaxClippedBloomThreshold);
     plan.run = floatLight || plan.worldPass || plan.depthOfField || plan.bloom || s.grading || s.vignette ||
                s.debugView == POSTFX_DEBUG_SHADOW_MAP;
     plan.needsDepth = plan.worldPass || plan.depthOfField;
@@ -439,18 +448,9 @@ PostFxOGL::PostFxOGL()
       mBloomUpProgram{ "bloom_up", PostFxShaders::kFullscreenVs, PostFxShaders::kBloomUpFs, 0 },
       mFinalProgram{ "final", PostFxShaders::kFullscreenVs, PostFxShaders::kFinalFs, kCore },
       mCopyProgram{ "copy", PostFxShaders::kFullscreenVs, PostFxShaders::kCopyFs, 0 },
-      mPrograms{ &mShadowProgram,
-                 &mShadowCutoutProgram,
-                 &mGBufferResolveProgram,
-                 &mLightingProgram,
-                 &mOpaqueCompositeProgram,
-                 &mFogProgram,
-                 &mWorldProgram,
-                 &mDofProgram,
-                 &mBloomPrefilterProgram,
-                 &mBloomDownProgram,
-                 &mBloomUpProgram,
-                 &mFinalProgram,
+      mPrograms{ &mShadowProgram,          &mShadowCutoutProgram, &mGBufferResolveProgram, &mLightingProgram,
+                 &mOpaqueCompositeProgram, &mFogProgram,          &mWorldProgram,          &mDofProgram,
+                 &mBloomPrefilterProgram,  &mBloomDownProgram,    &mBloomUpProgram,        &mFinalProgram,
                  &mCopyProgram },
       mStartTime(std::chrono::steady_clock::now()), mDevTools(std::make_unique<PostFxDevTools>()) {
     static_assert(kUnitCount <= 16, "SavedState::boundTextures holds 16 units");
@@ -1349,6 +1349,42 @@ void PostFxOGL::RunCopy(const FramebufferOGL& target, GLuint source) {
     DrawFullscreen(target.fbo, target.width, target.height);
 }
 
+// Whether this GPU rounds down when it writes the float format, which GPUs differ on. Measured once.
+bool PostFxOGL::FloatWritesRoundDown(GLenum format) {
+    if (mFloatRoundsDown < 0 && Ready(mCopyProgram)) {
+        mFloatRoundsDown = MeasureFloatRounding(format) ? 1 : 0;
+    }
+    return mFloatRoundsDown == 1;
+}
+
+// Draws a value three quarters of the way between two of R11F's steps (1/128 apart above 0.5) and reads it back
+bool PostFxOGL::MeasureFloatRounding(GLenum format) {
+    const float value = 0.5f + 0.75f / 128.0f;
+    const float texel[4] = { value, value, value, 1.0f };
+    GLuint source = 0, dest = 0, fbo = 0;
+    glGenTextures(1, &source);
+    glBindTexture(GL_TEXTURE_2D, source);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, 1, 1, 0, GL_RGBA, GL_FLOAT, texel);
+    CreateTexture(dest, format, 1, 1, GL_NEAREST);
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dest, 0);
+
+    glUseProgram(mCopyProgram.id);
+    BindTexture(kUnitScene, source);
+    DrawFullscreen(fbo, 1, 1);
+    float written[4] = {};
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_FLOAT, written);
+
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteTextures(1, &source);
+    glDeleteTextures(1, &dest);
+    bool roundsDown = written[0] < 0.5f + 0.5f / 128.0f;
+    SPDLOG_INFO("PostFx: float target writes {} ({} for {})", roundsDown ? "round down" : "round to nearest",
+                written[0], value);
+    return roundsDown;
+}
+
 void PostFxOGL::RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxOpaquePlan& plan) {
     RenderShadowInputs(frame, plan);
     if (!plan.captureDepth) {
@@ -1363,7 +1399,6 @@ void PostFxOGL::RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& 
     if (!plan.lighting || !Ready(mLightingProgram) || !Ready(mOpaqueCompositeProgram)) {
         return;
     }
-    mLightingLastRun = mTime;
     // View depth needs a half float; the terms blurred with it don't
     EnsureTarget(mLighting, std::max(mWidth / 2, 1), std::max(mHeight / 2, 1), { GL_RGBA16F, GL_RGBA8, GL_RGBA8 },
                  false);
@@ -1371,18 +1406,23 @@ void PostFxOGL::RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& 
         return;
     }
     RunLightingPass(frame, plan);
-    // The composite draws beside the lit world the share of its light that reflections leave on top, which the game
-    // framebuffer has no channel for, so it draws into mLit and is copied back
+    DrawLitWorld(target, frame, plan);
+    // The game framebuffer stays float while the lighting keeps running, and now holds this frame's light
+    mLightingLastRun = mTime;
+    mFloatLight = HoldsFloat(target);
+}
+
+// The composite draws beside the lit world the share of its light that reflections leave on top, which the game
+// framebuffer has no channel for, so it draws into mLit and is copied back
+void PostFxOGL::DrawLitWorld(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxOpaquePlan& plan) {
     EnsureTarget(mLit, mWidth, mHeight, { target.color_format, GL_R8 }, false);
-    bool floatTarget = target.color_format != GL_RGB8;
     if (mLit.complete && Ready(mCopyProgram)) {
-        RunOpaqueComposite(mLit.fbo, mWidth, mHeight, frame, plan, floatTarget);
+        RunOpaqueComposite(mLit.fbo, mWidth, mHeight, frame, plan, HoldsFloat(target));
         RunCopy(target, mLit.Color().id);
         mKeptValid = true;
     } else {
-        RunOpaqueComposite(target.fbo, (int)target.width, (int)target.height, frame, plan, floatTarget);
+        RunOpaqueComposite(target.fbo, (int)target.width, (int)target.height, frame, plan, HoldsFloat(target));
     }
-    mFloatLight = floatTarget;
 }
 
 // Mist, volumetric sun light and the glow of local lights in the air, at half resolution into mFog
@@ -1456,10 +1496,10 @@ GLuint PostFxOGL::RunDof(const PostFxFrame& frame, GLuint source, Target& dest) 
 }
 
 // The bright parts of the image, blurred down a chain of halved targets and added back up it
-GLuint PostFxOGL::RunBloom(GLuint source, const PostFxSettings& settings) {
+GLuint PostFxOGL::RunBloom(GLuint source, float threshold) {
     BindTexture(kUnitScene, source);
     glUseProgram(mBloomPrefilterProgram.id);
-    glUniform1f(mBloomPrefilterProgram.Loc("uThreshold"), settings.bloomThreshold);
+    glUniform1f(mBloomPrefilterProgram.Loc("uThreshold"), threshold);
     DrawFullscreen(mBloomChain[0].fbo, mBloomChain[0].Color().width, mBloomChain[0].Color().height);
 
     glUseProgram(mBloomDownProgram.id);
@@ -1483,6 +1523,7 @@ GLuint PostFxOGL::RunBloom(GLuint source, const PostFxSettings& settings) {
 void PostFxOGL::RunFinal(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxWorldPlan& plan,
                          GLuint source, GLuint bloom) {
     const PostFxSettings& s = frame.params->settings;
+    bool roundsDown = HoldsFloat(target) && FloatWritesRoundDown(target.color_format);
     Program& p = mFinalProgram;
     BindTexture(kUnitScene, source);
     BindTexture(kUnitBloom, bloom);
@@ -1501,6 +1542,8 @@ void PostFxOGL::RunFinal(const FramebufferOGL& target, const PostFxFrame& frame,
     glUniform1f(p.Loc("uVignetteOn"), s.vignette ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uVignetteStrength"), s.vignetteStrength);
     glUniform1f(p.Loc("uHighlightKnee"), plan.highlightKnee);
+    glUniform1f(p.Loc("uFloatTarget"), HoldsFloat(target) ? 1.0f : 0.0f);
+    glUniform1f(p.Loc("uRoundsDown"), roundsDown ? 1.0f : 0.0f);
     DrawFullscreen(target.fbo, target.width, target.height);
     glBindSampler(kUnitShadowRaw, 0);
 }
@@ -1553,7 +1596,7 @@ void PostFxOGL::RunWorldStage(const FramebufferOGL& target, const PostFxFrame& f
     if (plan.depthOfField) {
         image = RunDof(frame, image, plan.worldPass ? mPingB : mPingA);
     }
-    GLuint bloom = plan.bloom ? RunBloom(image, frame.params->settings) : 0;
+    GLuint bloom = plan.bloom ? RunBloom(image, plan.bloomThreshold) : 0;
     RunFinal(target, frame, plan, image, bloom);
 }
 
@@ -1596,8 +1639,7 @@ void PostFxOGL::Apply(const FramebufferOGL& target, const PostFxFrame& frame) {
         }
     } else if (frame.stage == POSTFX_STAGE_WORLD_END) {
         // Light brighter than white is only shown by the final pass, so a frame with float light always runs it
-        bool floatLight = mFloatLight && target.color_format != GL_RGB8;
-        PostFxWorldPlan plan = PlanWorldStage(frame, mShadowsValid, mGBufferValid, floatLight);
+        PostFxWorldPlan plan = PlanWorldStage(frame, mShadowsValid, mGBufferValid, mFloatLight);
         if (plan.run) {
             SavedState saved = BeginStage(frame);
             RunWorldStage(target, frame, plan);
