@@ -79,6 +79,15 @@ void main() {
 }
 )";
 
+// The lit opaque world, drawn back into the game framebuffer
+static const char* kCopyFs = R"(
+uniform sampler2D uSceneColor;
+out vec4 fragColor;
+void main() {
+    fragColor = vec4(texelFetch(uSceneColor, ivec2(gl_FragCoord.xy), 0).rgb, 1.0);
+}
+)";
+
 // The camera, the game's fog and light, and the helpers every pass shares.
 // DEPTH_SCALE is how much of the depth range the game's shader draws into.
 static const char* kPreludeCore = R"(
@@ -726,12 +735,14 @@ uniform sampler2D uPointShadowTex;
 uniform float uShadowStrength;
 uniform float uAoStrength;
 uniform float uBounceStrength;
-uniform float uPointScale;    // Strength of local lights, with how much they stand out in this scene's light
+uniform float uPointStrength;
+uniform float uPointGain;     // How much more local lights stand out in this scene's light, at the edge of their reach
 uniform int uPointSlot[MAX_POINT_LIGHTS]; // Row in uPointShadowTex's channels, -1 without a shadow
 uniform vec3 uLightningLight; // Color of the strike at its current brightness
 uniform vec3 uLightningDir;
 
-out vec4 fragColor;
+layout(location = 0) out vec4 fragColor;
+layout(location = 1) out vec4 outKept; // r = share of the light that reflections leave on top: highlights and glow
 
 const float LIGHT_KNEE = 0.7;  // Where added light starts easing into white
 const float METAL_DIFFUSE = 0.75;// Share of its diffuse light a polished metal keeps
@@ -833,6 +844,14 @@ void AddLocalLight(inout LocalLight local, Surface s, vec3 light, vec3 dir) {
 }
 
 // Each local light, and lightning, shades the pixel from its own direction, so each keeps its own highlight
+// In a dark scene local lights stand out more. The boost lifts the dim edge of their reach and eases toward
+// NEAR_GAIN at the light itself, so what stands right beside a torch isn't lit far past white.
+float PointBoost(float light) {
+    const float NEAR_GAIN = 1.5;
+    float nearGain = min(NEAR_GAIN, uPointGain);
+    return light * uPointGain / (1.0 + light * (uPointGain - nearGain) / nearGain);
+}
+
 LocalLight GatherLocalLight(Surface s, Lighting l) {
     LocalLight local = LocalLight(vec3(0.0), vec3(0.0));
     for (int i = 0; i < uPointCount; i++) {
@@ -846,7 +865,8 @@ LocalLight GatherLocalLight(Surface s, Lighting l) {
         }
         int slot = uPointSlot[i];
         float visibility = slot >= 0 ? l.pointShadow[slot] : 1.0;
-        AddLocalLight(local, s, uPointColor[i] * (falloff * min(nDotL, 1.0) * visibility * uPointScale), dir);
+        AddLocalLight(local, s, uPointColor[i] * (PointBoost(falloff * min(nDotL, 1.0) * visibility) * uPointStrength),
+                      dir);
     }
     if (l.lightning > 0.0) {
         AddLocalLight(local, s, uLightningLight * l.lightning, uLightningDir);
@@ -898,6 +918,7 @@ void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
     vec3 color = texelFetch(uSceneColor, p, 0).rgb;
     float depth = texelFetch(uSceneDepth, p, 0).r;
+    outKept = vec4(0.0);
     if ((IsSky(depth) && uDebugView == DEBUG_NONE) || OutsideViewport(gl_FragCoord.xy)) {
         fragColor = vec4(color, 1.0);
         return;
@@ -934,15 +955,19 @@ void main() {
     // The parts that glow keep their own color, whatever light reaches them; highlights still land on top
     float glow = s.mat.emission;
     vec3 base = mix(color * lit * aoTerm * diffuse, color, glow);
-    vec3 added = color * local.diffuse * aoTerm * diffuse * (1.0 - glow);
+    vec3 specular = vec3(0.0);
     if (s.mat.valid) {
-        added += (SunSpecular(s, l) + local.specular) * uSpecularStrength * aoTerm * fogKeep;
+        specular = (SunSpecular(s, l) + local.specular) * uSpecularStrength * aoTerm * fogKeep;
     }
+    vec3 added = color * local.diffuse * aoTerm * diffuse * (1.0 - glow) + specular;
     // Light added to a surface eases into white instead of clipping, so bright surfaces keep their texture and
     // overlapping lights and highlights don't flatten into a patch of one color
     vec3 result = Highlight(base + added, max(Peak(base), LIGHT_KNEE));
     vec3 indirect = l.bounce * (color + 0.05) * uBounceStrength + Subsurface(color, s.mat, l, s.v) * aoTerm;
-    result += indirect * fogKeep * (1.0 - glow);
+    indirect *= fogKeep * (1.0 - glow);
+    result += indirect;
+    float kept = Luma(color * glow + specular) / max(Luma(base + added + indirect), 1e-4);
+    outKept = vec4(clamp(kept, 0.0, 1.0));
     fragColor = vec4(DebugView(result, l, local, s.mapped, pos.xyz, s.mat), 1.0);
 }
 )";
@@ -1070,6 +1095,8 @@ uniform int uNumWater;
 uniform vec4 uWaterRect[16];
 uniform float uWaterY[16];
 uniform sampler2D uFogTex;
+uniform sampler2D uKept;  // r = share of the light the opaque stage added on top of the surface: highlights and glow
+uniform float uKeptValid;
 uniform float uFogOn;
 uniform float uInlineHaze; // Halos drawn here when there is no fog pass to carry them
 uniform float uMaterialsOn;
@@ -1282,7 +1309,7 @@ struct Reflection {
     float spread;  // Of a glossy reflection, 0 for a mirror
     vec3 fallback; // What it shows where the scene can't be traced
     bool trace;
-    float glow; // Share of the surface's own light, its glow, that shines through the reflection
+    float keep; // Share of the surface's light that stays on top of the reflection: its highlights and glow
 };
 
 Reflection NoReflection() {
@@ -1290,14 +1317,14 @@ Reflection NoReflection() {
 }
 
 // Smooth and metal surfaces from material maps reflect the scene and sky; rougher ones scatter the reflection
-Reflection MaterialReflection(Surface s, vec3 color, vec3 viewDir) {
+Reflection MaterialReflection(Surface s, vec3 color, vec3 viewDir, float kept) {
     Reflection r = NoReflection();
     // From the roughness after anti-aliasing, so detail too fine to resolve fades the reflection out
     float sharpness = smoothstep(0.35, 0.75, 1.0 - sqrt(s.mat.alpha)) * uSpecularStrength;
     if (!s.mat.valid || sharpness <= 0.0) {
         return r;
     }
-    r.glow = s.mat.emission;
+    r.keep = kept;
     r.n = s.mapped;
     r.dir = reflect(viewDir, r.n);
     r.spread = s.mat.alpha;
@@ -1305,8 +1332,8 @@ Reflection MaterialReflection(Surface s, vec3 color, vec3 viewDir) {
     vec3 fresnel = s.mat.f0 + (grazing - s.mat.f0) * FresnelWeight(dot(-viewDir, r.n));
     r.amount = clamp(fresnel * sharpness, 0.0, 1.0);
     // Off screen, rays toward the horizon would see more of the town than the sky, which the surface's own color
-    // stands in for
-    r.fallback = mix(color, SkyColor(r.dir), smoothstep(0.0, 0.5, r.dir.y));
+    // stands in for: what is left of it under what stays on top, so a ray missing or hitting leaves highlights alike
+    r.fallback = mix(color * (1.0 - kept), SkyColor(r.dir), smoothstep(0.0, 0.5, r.dir.y));
     // What a ray heading back toward the camera would see is off screen, so those fall back too
     float facing = smoothstep(-0.7, -0.3, dot(r.dir, viewDir));
     r.trace = max(r.amount.r, max(r.amount.g, r.amount.b)) > 0.05 && facing > 0.0;
@@ -1374,7 +1401,7 @@ Reflection WetReflection(Surface s, Wetness w, vec3 viewDir) {
 
 vec3 Reflect(vec3 color, Reflection r, vec3 traced, float hit) {
     vec3 seen = mix(r.fallback, traced, hit);
-    return color * (1.0 - r.amount * (1.0 - r.glow)) + seen * r.amount;
+    return color * (1.0 - r.amount * (1.0 - r.keep)) + seen * r.amount;
 }
 
 // Material reflections, then rain's on top. Only one of them is traced through the scene: the water where it is
@@ -1389,7 +1416,8 @@ vec3 ApplySurface(vec3 color, ivec2 p, vec3 viewDir, float noise) {
         return uDebugView == DEBUG_WETNESS ? vec3(0.0) : color;
     }
     bool materials = uMaterialsOn > 0.5 && uDebugView == DEBUG_NONE;
-    Reflection material = materials ? MaterialReflection(s, color, viewDir) : NoReflection();
+    float kept = uKeptValid > 0.5 ? texelFetch(uKept, p, 0).r : s.mat.emission;
+    Reflection material = materials ? MaterialReflection(s, color, viewDir, kept) : NoReflection();
     Wetness w = Wetness(0.0, 0.0, 0.0);
     Reflection water = NoReflection();
     if (uWetOn > 0.5) {
@@ -1399,6 +1427,7 @@ vec3 ApplySurface(vec3 color, ivec2 p, vec3 viewDir, float noise) {
         }
         if (w.wet > 0.002) {
             water = WetReflection(s, w, viewDir);
+            water.keep = kept;
         }
     }
     material.trace = material.trace && !water.trace;
@@ -1607,8 +1636,9 @@ void main() {
         c = max((c - 0.5) * uContrast + 0.5, 0.0);
     }
 
+    // Lighting already eased into white; only what grading and bloom push past it spills into the other channels
     if (uSoftClip > 0.5) {
-        c = Highlight(c, 0.8);
+        c = Highlight(c, 1.0);
     }
 
     if (uVignetteOn > 0.5) {

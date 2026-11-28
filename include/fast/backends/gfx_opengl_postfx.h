@@ -138,7 +138,8 @@ class PostFxOGL {
 
     void RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
     void RunLightingPass(const PostFxFrame& frame, const PostFxOpaquePlan& plan);
-    void RunOpaqueComposite(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
+    void RunOpaqueComposite(GLuint fbo, int width, int height, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
+    void RunCopy(const FramebufferOGL& target, GLuint source);
     bool EnsureWorldTargets(const PostFxWorldPlan& plan);
     void RunWorldStage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxWorldPlan& plan);
     void RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan);
@@ -160,7 +161,8 @@ class PostFxOGL {
     Program mBloomDownProgram;
     Program mBloomUpProgram;
     Program mFinalProgram;
-    std::array<Program*, 12> mPrograms;
+    Program mCopyProgram;
+    std::array<Program*, 13> mPrograms;
 
     GLuint mVao = 0;
     GLuint mMipSampler = 0;      // Reads the scene copy's blurred mip levels for glossy reflections
@@ -175,6 +177,8 @@ class PostFxOGL {
     Target mOpaqueScene; // color + depth copy at the opaque stage
     Target mWorldScene;  // color + depth copy at the world stage
     Target mLighting;    // Half resolution MRT: local light and depth, bounce and AO, light direction and sun
+    Target mLit;         // The lit opaque world, and the share of its light that reflections leave on top
+    bool mKeptValid = false; // mLit's share is from this frame
     Target mFog;         // Half resolution: rgb = light scattered by the air, a = transmittance
     Target mPingA, mPingB;
     static constexpr int kBloomLevels = 5;

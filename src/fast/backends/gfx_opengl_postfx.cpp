@@ -41,6 +41,7 @@ enum Unit {
     kUnitGBufferMaterial,
     kUnitBloom,
     kUnitShadowRaw,
+    kUnitKept,
     kUnitCount,
 };
 
@@ -68,6 +69,7 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uMaterialSamples", kUnitGBufferMaterial },
     { "uBloom", kUnitBloom },
     { "uShadowRaw", kUnitShadowRaw },
+    { "uKept", kUnitKept },
 };
 
 constexpr int kMinShadowMapSize = 512;
@@ -280,6 +282,8 @@ TextureFormat UploadFormat(GLenum internalFormat) {
             return { GL_RGBA, GL_HALF_FLOAT };
         case GL_RGB8:
             return { GL_RGB, GL_UNSIGNED_BYTE };
+        case GL_R8:
+            return { GL_RED, GL_UNSIGNED_BYTE };
         case GL_DEPTH24_STENCIL8:
             return { GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8 };
         case GL_DEPTH_COMPONENT24:
@@ -424,9 +428,11 @@ PostFxOGL::PostFxOGL()
       mBloomDownProgram{ "bloom_down", PostFxShaders::kFullscreenVs, PostFxShaders::kBloomDownFs, 0 },
       mBloomUpProgram{ "bloom_up", PostFxShaders::kFullscreenVs, PostFxShaders::kBloomUpFs, 0 },
       mFinalProgram{ "final", PostFxShaders::kFullscreenVs, PostFxShaders::kFinalFs, kCore },
+      mCopyProgram{ "copy", PostFxShaders::kFullscreenVs, PostFxShaders::kCopyFs, 0 },
       mPrograms{ &mShadowProgram,          &mShadowCutoutProgram, &mGBufferResolveProgram, &mLightingProgram,
                  &mOpaqueCompositeProgram, &mFogProgram,          &mWorldProgram,          &mDofProgram,
-                 &mBloomPrefilterProgram,  &mBloomDownProgram,    &mBloomUpProgram,        &mFinalProgram },
+                 &mBloomPrefilterProgram,  &mBloomDownProgram,    &mBloomUpProgram,        &mFinalProgram,
+                 &mCopyProgram },
       mStartTime(std::chrono::steady_clock::now()), mDevTools(std::make_unique<PostFxDevTools>()) {
     static_assert(kUnitCount <= 16, "SavedState::boundTextures holds 16 units");
 }
@@ -742,7 +748,7 @@ float PostFxOGL::Seconds() const {
 void PostFxOGL::ReleaseIdleTargets() {
     float now = Seconds();
     auto idle = [now](float lastUsed) { return now - lastUsed > kIdleTargetSeconds; };
-    for (Target* t : { &mOpaqueScene, &mWorldScene, &mLighting, &mFog, &mPingA, &mPingB }) {
+    for (Target* t : { &mOpaqueScene, &mWorldScene, &mLighting, &mLit, &mFog, &mPingA, &mPingB }) {
         if (t->fbo != 0 && idle(t->lastUsed)) {
             DestroyTarget(*t);
         }
@@ -1285,8 +1291,8 @@ void PostFxOGL::RunLightingPass(const PostFxFrame& frame, const PostFxOpaquePlan
 }
 
 // Blurs the lighting terms up to full resolution, lights each pixel with the local lights and applies it all to the
-// game framebuffer
-void PostFxOGL::RunOpaqueComposite(const FramebufferOGL& target, const PostFxFrame& frame,
+// opaque world
+void PostFxOGL::RunOpaqueComposite(GLuint fbo, int width, int height, const PostFxFrame& frame,
                                    const PostFxOpaquePlan& plan) {
     const PostFxParams& params = *frame.params;
     const PostFxSettings& s = params.settings;
@@ -1299,13 +1305,20 @@ void PostFxOGL::RunOpaqueComposite(const FramebufferOGL& target, const PostFxFra
     SetPlannedPointLights(p, frame, plan);
     float pointGain = std::clamp(kPointGainAmbient / std::max(Luma(params.ambientColor), 1e-3f), 1.0f, kMaxPointGain);
     float flash = mLightningMapValid ? params.lightningFlash * s.lightningStrength : 0.0f;
-    glUniform1f(p.Loc("uPointScale"), s.pointLightStrength * pointGain);
+    glUniform1f(p.Loc("uPointStrength"), s.pointLightStrength);
+    glUniform1f(p.Loc("uPointGain"), pointGain);
     glUniform3f(p.Loc("uLightningLight"), kLightningColor[0] * flash, kLightningColor[1] * flash,
                 kLightningColor[2] * flash);
     glUniform3fv(p.Loc("uLightningDir"), 1, params.lightningDir);
     glUniform1f(p.Loc("uShadowStrength"), plan.sunShadows && mShadowsValid ? s.shadowStrength : 0.0f);
     glUniform1f(p.Loc("uAoStrength"), s.ssao ? s.aoStrength : 0.0f);
     glUniform1f(p.Loc("uBounceStrength"), s.bounceLight ? s.bounceStrength : 0.0f);
+    DrawFullscreen(fbo, width, height);
+}
+
+void PostFxOGL::RunCopy(const FramebufferOGL& target, GLuint source) {
+    glUseProgram(mCopyProgram.id);
+    BindTexture(kUnitScene, source);
     DrawFullscreen(target.fbo, target.width, target.height);
 }
 
@@ -1329,7 +1342,16 @@ void PostFxOGL::RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& 
         return;
     }
     RunLightingPass(frame, plan);
-    RunOpaqueComposite(target, frame, plan);
+    // The composite draws beside the lit world the share of its light that reflections leave on top, which the game
+    // framebuffer has no channel for, so it draws into mLit and is copied back
+    EnsureTarget(mLit, mWidth, mHeight, { GL_RGB8, GL_R8 }, false);
+    if (mLit.complete && Ready(mCopyProgram)) {
+        RunOpaqueComposite(mLit.fbo, mWidth, mHeight, frame, plan);
+        RunCopy(target, mLit.Color().id);
+        mKeptValid = true;
+    } else {
+        RunOpaqueComposite(target.fbo, (int)target.width, (int)target.height, frame, plan);
+    }
 }
 
 // Mist, volumetric sun light and the glow of local lights in the air, at half resolution into mFog
@@ -1364,9 +1386,11 @@ GLuint PostFxOGL::RunWorldPass(const PostFxFrame& frame, const PostFxWorldPlan& 
     BindTexture(kUnitDepth, mWorldScene.depth.id);
     BindTexture(kUnitOpaqueDepth, mOpaqueScene.depth.id);
     BindTexture(kUnitFog, mFog.Color().id);
+    BindTexture(kUnitKept, mKeptValid ? mLit.colors[1].id : 0);
     SetViewUniforms(p, frame);
     SetShadowUniforms(p, frame);
     SetGBufferUniforms(p, frame);
+    glUniform1f(p.Loc("uKeptValid"), mKeptValid ? 1.0f : 0.0f);
     bool inlineHaze = plan.haze > 0.0f && !plan.fogPass;
     if (inlineHaze) {
         SetPointLightUniforms(p, frame);
@@ -1531,6 +1555,7 @@ void PostFxOGL::Apply(const FramebufferOGL& target, const PostFxFrame& frame) {
         ResetShadowInputs();
         // While the G-buffer lingers after material maps leave the screen, it holds nothing worth shading
         mGBufferValid = mGBufferValid && frame.materialMaps;
+        mKeptValid = false;
         PostFxOpaquePlan plan = PlanOpaqueStage(frame, mGBufferValid);
         if (plan.Any()) {
             SavedState saved = BeginStage(frame);
@@ -1545,6 +1570,7 @@ void PostFxOGL::Apply(const FramebufferOGL& target, const PostFxFrame& frame) {
             EndStage(target, frame, saved);
         }
         mGBufferValid = false;
+        mKeptValid = false;
     }
 }
 
