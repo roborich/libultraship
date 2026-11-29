@@ -28,7 +28,7 @@ class PostFxOGL final : public PostFxBackend {
 
     PostFxCaps GetPostFxCaps() override;
     void ApplyPostFx(int fbId, const PostFxFrame& frame) override;
-    bool BeginPostFxGBuffer(int fbId, float parallaxDepth) override;
+    bool BeginPostFxGBuffer(int fbId, float parallaxDepth, bool materialMaps) override;
     void EndPostFxGBuffer(int fbId) override;
     void SetPostFxGBufferWrite(bool enable) override;
     bool WantsFloatGameFramebuffer() override;
@@ -102,7 +102,7 @@ class PostFxOGL final : public PostFxBackend {
         GLint readFbo, drawFbo, program, vao, arrayBuffer, activeTexture, depthFunc;
         GLfloat polygonOffsetFactor, polygonOffsetUnits;
         GLint viewport[4], scissorBox[4];
-        GLint boundTextures[16];
+        GLint boundTextures[24];
         GLboolean blend, depthTest, scissorTest, cullFace, polygonOffset, depthMask, depthClamp;
     };
 
@@ -110,7 +110,7 @@ class PostFxOGL final : public PostFxBackend {
     FramebufferOGL* Framebuffer(int fbId);
     void Apply(const FramebufferOGL& target, const PostFxFrame& frame);
     // Attaches the G-buffer to the game framebuffer for the opaque world, then resolves and detaches it
-    bool BeginGBuffer(const FramebufferOGL& target, bool blending);
+    bool BeginGBuffer(const FramebufferOGL& target, bool blending, bool materialMaps);
     void EndGBuffer(const FramebufferOGL& target);
 
     static SavedState SaveState();
@@ -234,16 +234,20 @@ class PostFxOGL final : public PostFxBackend {
     bool mRainMapValid = false;
     bool mLightningMapValid = false;
 
-    // The opaque world's G-buffer from texture packs' LabPBR maps: [0] normal map tilt and AO, [1] material.
-    // Multisampled textures stand in while drawing when the game framebuffer uses MSAA.
-    std::array<Texture, 2> mGBuffer;
-    std::array<GLuint, 2> mGBufferMsaa{};
+    // The opaque world's G-buffer: [0] normal map tilt and AO and [1] material, from texture packs' LabPBR maps, and
+    // [2] lit models' own normals. Multisampled textures stand in while drawing when the game framebuffer uses MSAA.
+    static constexpr int kGBufferTargets = 3;
+    std::array<Texture, kGBufferTargets> mGBuffer;
+    std::array<GLuint, kGBufferTargets> mGBufferMsaa{};
     uint32_t mGBufferSamples = 0;
     GLuint mGBufferResolveFbo = 0;
     GLuint mGBufferCheckedFbo = 0; // Game framebuffer the current G-buffer was last checked against
     bool mGBufferAttaches = false; // Whether it attaches to that framebuffer
     bool mGBufferActive = false;   // Attached to the game framebuffer
     bool mGBufferValid = false;
+    bool mGBufferMaps = false;         // Its material map targets were drawn
+    bool mMapsValid = false;           // This frame's material maps can be shaded with
+    bool mSurfaceNormalsValid = false; // Likewise lit models' normals
     float mGBufferLastUsed = 0.0f;
 
     float mLightingLastRun = -1.0f; // Seconds; keeps the game framebuffer float a while after the lighting stops

@@ -1622,6 +1622,8 @@ void Interpreter::GfxSpVertex(size_t n_vertices, size_t dest_index, const F3DVtx
         if (postFxWorld) {
             memcpy(d->world, world_pos, sizeof(world_pos));
             d->billboard = mRsp->modelview_billboard[mRsp->modelview_matrix_stack_size - 1];
+            PostFxWorldNormal(mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1],
+                              (mRsp->geometry_mode & G_LIGHTING) ? vn->n : nullptr, d->normal);
         }
 
         x = AdjXForAspectRatio(x);
@@ -2309,6 +2311,12 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
             mBufVbo[mBufVboLen++] = v_arr[i]->world[0] - eye[0];
             mBufVbo[mBufVboLen++] = v_arr[i]->world[1] - eye[1];
             mBufVbo[mBufVboLen++] = v_arr[i]->world[2] - eye[2];
+        }
+
+        if (material.surfaceNormal) {
+            mBufVbo[mBufVboLen++] = v_arr[i]->normal[0];
+            mBufVbo[mBufVboLen++] = v_arr[i]->normal[1];
+            mBufVbo[mBufVboLen++] = v_arr[i]->normal[2];
         }
 
         // struct RGBA *color = &v_arr[i]->color;
@@ -5555,6 +5563,7 @@ void gfx_cc_get_features(uint64_t shader_id0, uint64_t shader_id1, struct CCFeat
     cc_features->used_normal_map = materialTexUsed && (shader_id1 & SHADER_OPT(MATERIAL_NORMAL)) != 0;
     cc_features->used_specular_map = materialTexUsed && (shader_id1 & SHADER_OPT(MATERIAL_SPECULAR)) != 0;
     cc_features->used_parallax = cc_features->used_normal_map && (shader_id1 & SHADER_OPT(MATERIAL_PARALLAX)) != 0;
+    cc_features->used_surface_normal = (shader_id1 & SHADER_OPT(SURFACE_NORMAL)) != 0;
 
     cc_features->shader_id = Fast::ShaderIdUnmask(shader_id1);
 }

@@ -15,9 +15,9 @@ struct TextureMipLevel {
 
 // What a rendering backend can do of the post-fx pipeline
 struct PostFxCaps {
-    bool effects = false;      // The post-fx stages themselves
-    bool materialMaps = false; // The G-buffer that LabPBR maps from texture packs are drawn into
-    bool floatColor = false;   // A float game framebuffer, for light brighter than white
+    bool effects = false;    // The post-fx stages themselves
+    bool gbuffer = false;    // The G-buffer that lit models' normals and texture packs' LabPBR maps are drawn into
+    bool floatColor = false; // A float game framebuffer, for light brighter than white
 };
 
 struct PostFxBounds {
@@ -67,8 +67,9 @@ struct PostFxFrame {
     // params' point lights at this rendered frame's point between game ticks
     int numPointLights;
     PostFxPointLight pointLights[POSTFX_MAX_POINT_LIGHTS];
-    bool materialMaps; // The G-buffer holds LabPBR maps this frame
-    bool specularMaps; // ...including material maps
+    bool surfaceNormals; // The G-buffer holds lit models' normals this frame
+    bool materialMaps;   // The G-buffer holds LabPBR maps this frame
+    bool specularMaps;   // ...including material maps
 };
 
 // Which effects need the world's shadow casters captured, shared by the interpreter and the backends
@@ -92,6 +93,13 @@ inline bool PostFxWantsPointShadows(const PostFxSettings& s) {
 inline bool PostFxWantsCasters(const PostFxParams& p) {
     return PostFxWantsSunShadowMap(p) || PostFxWantsPointShadows(p.settings) || PostFxWantsRainMap(p) ||
            (p.settings.lightning && p.stormy);
+}
+
+// Lighting that turns with the surface. N64 models have few faces, so lit ones shade with their own normals, which
+// are smooth across them, rather than the flat ones from depth.
+inline bool PostFxWantsSurfaceNormals(const PostFxParams& p) {
+    const PostFxSettings& s = p.settings;
+    return (s.shadows && p.hasSun) || s.ssao || s.bounceLight || s.pointLights || (s.lightning && p.stormy);
 }
 
 inline bool PostFxWantsMaterialMaps(const PostFxSettings& s) {

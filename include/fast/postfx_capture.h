@@ -14,7 +14,8 @@ struct PostFxCutoutVertex {
 };
 
 // What the interpreter gathers for post-fx while the world draws, between its G_POSTFX markers: world-space shadow
-// casters, and whether the opaque world is filling the G-buffer for texture packs' material maps.
+// casters, and whether the opaque world is filling the G-buffer with lit models' normals and texture packs' material
+// maps.
 class PostFxCapture {
   public:
     // Nothing carries over from one frame's display list to the next, or past a world left open
@@ -40,9 +41,13 @@ class PostFxCapture {
     void AddCaster(const float v1[3], const float v2[3], const float v3[3], bool billboard);
     void AddCutout(uint32_t textureId, bool billboard, const PostFxCutoutVertex tri[3]);
 
-    // Material maps: which kinds are on, and whether the G-buffer they draw into should be attached this frame. It
-    // costs every opaque pixel two more writes, so it is only wanted while maps are on screen: from the frame after
-    // one is first drawn until a while after the last.
+    // Lit models write their normals to the G-buffer for the lighting that turns with the surface
+    bool SurfaceNormalsOn() const {
+        return mSurfaceNormals;
+    }
+    // Material maps: which kinds are on, and whether the G-buffer targets they draw into should be drawn this frame.
+    // They cost every opaque pixel two more writes, so they are only wanted while maps are on screen: from the frame
+    // after one is first drawn until a while after the last.
     bool MaterialMapsOn() const {
         return mNormalMaps || mSpecularMaps;
     }
@@ -55,8 +60,11 @@ class PostFxCapture {
     bool ParallaxOn() const {
         return mParallax;
     }
-    bool WantsGBuffer() const {
+    bool WantsMaterialMapTargets() const {
         return MaterialMapsOn() && mFramesWithoutMaterialMaps < kMaterialMapLingerFrames;
+    }
+    bool WantsGBuffer() const {
+        return mSurfaceNormals || WantsMaterialMapTargets();
     }
     void NoteMaterialMapDrawn(bool specular);
 
@@ -82,6 +90,7 @@ class PostFxCapture {
 
     bool mCapturingCasters = false;
     bool mOpaqueWorld = false;
+    bool mSurfaceNormals = false;
     bool mNormalMaps = false;
     bool mSpecularMaps = false;
     bool mParallax = false;

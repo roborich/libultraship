@@ -3,6 +3,8 @@
 #include "fast/interpreter.h"
 #include "fast/postfx_backend.h"
 
+#include <cmath>
+
 namespace Fast {
 
 namespace {
@@ -47,6 +49,21 @@ constexpr uint32_t kFramesWithoutWorldBeforeRelease = 3600;
 constexpr uint32_t kMapUploadsPerWorld = 2;
 
 } // namespace
+
+void PostFxWorldNormal(const float modelview[4][4], const int8_t* n, float out[3]) {
+    out[0] = out[1] = out[2] = 0.0f;
+    if (n == nullptr) {
+        return;
+    }
+    for (int j = 0; j < 3; j++) {
+        out[j] = n[0] * modelview[0][j] + n[1] * modelview[1][j] + n[2] * modelview[2][j];
+    }
+    float len2 = out[0] * out[0] + out[1] * out[1] + out[2] * out[2];
+    float scale = len2 > 1e-12f ? 1.0f / sqrtf(len2) : 0.0f;
+    for (int j = 0; j < 3; j++) {
+        out[j] *= scale;
+    }
+}
 
 InterpreterPostFx::InterpreterPostFx(Interpreter& gfx) : mGfx(gfx) {
 }
@@ -113,7 +130,7 @@ void InterpreterPostFx::BeginWorld(const PostFxParams* params) {
 
     float parallaxDepth = mCapture.ParallaxOn() ? params->settings.parallaxDepth * kParallaxDepthScale : 0.0f;
     if (mCapture.WantsGBuffer() && mGfx.mRendersToFb && !mGfx.mFbActive &&
-        mBackend->BeginPostFxGBuffer(mGfx.mGameFb, parallaxDepth)) {
+        mBackend->BeginPostFxGBuffer(mGfx.mGameFb, parallaxDepth, mCapture.WantsMaterialMapTargets())) {
         mGBufferFb = mGfx.mGameFb;
         mGBufferWrite = true;
     }
@@ -201,15 +218,27 @@ void InterpreterPostFx::ClearMaterialMaps() {
     mGfx.mRdp->loaded_texture[1].material_maps = nullptr;
 }
 
-// Opaque world surfaces fill the post-fx G-buffer while one is attached, and those with LabPBR maps write them. The
-// maps are texture 0's, else texture 1's. Only textures the combiner samples count, since a texture slot keeps
-// whatever an earlier draw loaded into it.
+// Opaque world surfaces fill the post-fx G-buffer while one is attached. Lit ones write their models' normals, and
+// those with LabPBR maps write them.
 MaterialDraw InterpreterPostFx::SelectMaterialDraw(const ColorCombiner* comb, bool opaqueSurface) {
     MaterialDraw draw;
-    if (!opaqueSurface || !mCapture.InOpaqueWorld() || !mCapture.MaterialMapsOn()) {
+    if (!opaqueSurface || !mCapture.InOpaqueWorld()) {
         return draw;
     }
     draw.gbufferWrite = mGBufferFb >= 0 && DrawsWithDefaultShader(comb);
+    if (draw.gbufferWrite && mCapture.SurfaceNormalsOn() && (mGfx.mRsp->geometry_mode & G_LIGHTING)) {
+        draw.surfaceNormal = true;
+        draw.shaderOpts |= SHADER_OPT(SURFACE_NORMAL);
+    }
+    if (mCapture.MaterialMapsOn()) {
+        SelectMaterialMaps(comb, draw);
+    }
+    return draw;
+}
+
+// The maps are texture 0's, else texture 1's. Only textures the combiner samples count, since a texture slot keeps
+// whatever an earlier draw loaded into it.
+void InterpreterPostFx::SelectMaterialMaps(const ColorCombiner* comb, MaterialDraw& draw) {
     for (int i = 0; i < 2; i++) {
         const MaterialMaps* maps = mGfx.mRdp->loaded_texture[i].material_maps;
         if (maps == nullptr || !comb->usedTextures[i]) {
@@ -227,17 +256,16 @@ MaterialDraw InterpreterPostFx::SelectMaterialDraw(const ColorCombiner* comb, bo
             draw.specularMap = specular ? MapTexture(*maps, true) : 0;
             draw.heightRange = maps->heightRange;
             bool parallax = maps->heightRange > 0.0f && mCapture.ParallaxOn();
-            draw.shaderOpts = (draw.normalMap != 0 ? SHADER_OPT(MATERIAL_NORMAL) : 0) |
-                              (draw.specularMap != 0 ? SHADER_OPT(MATERIAL_SPECULAR) : 0) |
-                              (draw.normalMap != 0 && parallax ? SHADER_OPT(MATERIAL_PARALLAX) : 0);
-            if (draw.shaderOpts != 0) {
+            uint64_t mapOpts = (draw.normalMap != 0 ? SHADER_OPT(MATERIAL_NORMAL) : 0) |
+                               (draw.specularMap != 0 ? SHADER_OPT(MATERIAL_SPECULAR) : 0) |
+                               (draw.normalMap != 0 && parallax ? SHADER_OPT(MATERIAL_PARALLAX) : 0);
+            if (mapOpts != 0) {
                 draw.tex = i;
-                draw.shaderOpts |= i == 1 ? SHADER_OPT(MATERIAL_TEXEL1) : 0;
+                draw.shaderOpts |= mapOpts | (i == 1 ? SHADER_OPT(MATERIAL_TEXEL1) : 0);
             }
         }
-        break;
+        return;
     }
-    return draw;
 }
 
 // The maps of texture `tex`, if the draw has them, wrapping like that texture

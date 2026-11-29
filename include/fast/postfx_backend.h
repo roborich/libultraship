@@ -11,9 +11,10 @@ class PostFxBackend {
 
     virtual PostFxCaps GetPostFxCaps() = 0;
     virtual void ApplyPostFx(int fbId, const PostFxFrame& frame) = 0;
-    // Extra render targets the opaque world draws texture packs' material maps into, read by the opaque post-fx
-    // stage. parallaxDepth is how deep normal map heights cut into surfaces, in texture widths.
-    virtual bool BeginPostFxGBuffer(int fbId, float parallaxDepth) = 0;
+    // Extra render targets the opaque world draws lit models' normals and texture packs' material maps into, read by
+    // the post-fx stages. The material map targets are only drawn when materialMaps is set. parallaxDepth is how deep
+    // normal map heights cut into surfaces, in texture widths.
+    virtual bool BeginPostFxGBuffer(int fbId, float parallaxDepth, bool materialMaps) = 0;
     virtual void EndPostFxGBuffer(int fbId) = 0;
     virtual void SetPostFxGBufferWrite(bool enable) = 0;
     // The game framebuffer holds floats while the lighting runs, so light brighter than white lasts until the

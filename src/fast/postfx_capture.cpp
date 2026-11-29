@@ -154,7 +154,8 @@ void PostFxCapture::BeginWorld(const PostFxParams& params, PostFxCaps caps, cons
 
     const PostFxSettings& s = params.settings;
     mCapturingCasters = caps.effects && PostFxWantsCasters(params);
-    bool materialMaps = caps.effects && caps.materialMaps && PostFxWantsMaterialMaps(s);
+    mSurfaceNormals = caps.effects && caps.gbuffer && PostFxWantsSurfaceNormals(params);
+    bool materialMaps = caps.effects && caps.gbuffer && PostFxWantsMaterialMaps(s);
     mNormalMaps = materialMaps && s.normalMaps;
     mSpecularMaps = materialMaps && s.specularMaps;
     mParallax = mNormalMaps && s.parallax && s.parallaxDepth > 0.0f;
@@ -237,6 +238,7 @@ void PostFxCapture::FillFrame(PostFxFrame& frame) const {
     frame.cutoutVertCount = mSortedCutoutVerts.size() / kPostFxCutoutVertexFloats;
     frame.cutoutBatches = mSortedCutoutBatches.data();
     frame.cutoutBatchCount = mSortedCutoutBatches.size();
+    frame.surfaceNormals = mSurfaceNormals;
     frame.materialMaps = mMaterialMapsDrawn;
     frame.specularMaps = mSpecularMapsDrawn;
 }

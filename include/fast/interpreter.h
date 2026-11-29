@@ -85,6 +85,7 @@ enum class ShaderOpts {
     MATERIAL_SPECULAR,                   // LabPBR material ("specular") map, likewise
     MATERIAL_TEXEL1,                     // The maps belong to texture 1 rather than texture 0
     MATERIAL_PARALLAX,                   // Parallax occlusion from the normal map's heights
+    SURFACE_NORMAL,                      // The lit model's own normal, written to the post-fx G-buffer
     MAX
 };
 
@@ -124,10 +125,11 @@ struct CCFeatures {
     bool usedTextures[2];
     bool used_masks[2];
     bool used_blend[2];
-    bool used_normal_map;   // LabPBR normal map
-    bool used_specular_map; // LabPBR material map
-    bool used_parallax;     // Parallax occlusion from the normal map
-    int material_tex;       // Texture the maps belong to
+    bool used_normal_map;     // LabPBR normal map
+    bool used_specular_map;   // LabPBR material map
+    bool used_parallax;       // Parallax occlusion from the normal map
+    int material_tex;         // Texture the maps belong to
+    bool used_surface_normal; // The model's own normal
     bool clamp[2][2];
     int numInputs;
     bool do_single[2][2];
@@ -230,8 +232,9 @@ struct RGBA {
 
 struct LoadedVertex {
     float x, y, z, w;
-    float world[3]; // Only filled while post-fx captures the world
-    bool billboard; // Transformed by a camera-facing matrix, likewise
+    float world[3];  // Only filled while post-fx captures the world
+    float normal[3]; // World-space normal of a lit vertex, likewise; zero for one that isn't lit
+    bool billboard;  // Transformed by a camera-facing matrix, likewise
     float u, v;
     struct RGBA color;
     uint8_t clip_rej;

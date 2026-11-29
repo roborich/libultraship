@@ -55,6 +55,12 @@
         @{update_floats(3)}
     @end
 
+    @if(o_surface_normal)
+        @{attr} vec3 aSurfaceNormal;
+        @{out} vec3 vSurfaceNormal;
+        @{update_floats(3)}
+    @end
+
     void main() {
         @for(i in 0..2)
             @if(o_textures[i])
@@ -82,6 +88,9 @@
         @if(o_normal_map)
             vFromEye = aFromEye;
         @end
+        @if(o_surface_normal)
+            vSurfaceNormal = aSurfaceNormal;
+        @end
         gl_Position = aVtxPos;
         @if(opengles)
             gl_Position.z *= 0.3f;
@@ -91,9 +100,10 @@
     @if(core_opengl || opengles)
     layout(location = 0) out vec4 vOutColor;
     // Post-fx G-buffer, only attached while the opaque world draws: a normal map's tilt as a world-space offset
-    // along the surface plus its AO, and the material map. Zero means the surface has none.
+    // along the surface plus its AO, the material map, and a lit model's own normal. Zero means the surface has none.
     layout(location = 1) out vec4 vOutNormal;
     layout(location = 2) out vec4 vOutMaterial;
+    layout(location = 3) out vec4 vOutSurfaceNormal;
     @end
 
     @for(i in 0..2)
@@ -113,6 +123,7 @@
 
     @if(o_fog) @{attr} vec4 vFog;
     @if(o_grayscale) @{attr} vec4 vGrayscaleColor;
+    @if(o_surface_normal) @{attr} vec3 vSurfaceNormal;
 
     @for(i in 0..o_inputs)
         @if(o_alpha)
@@ -508,6 +519,13 @@
             @{vOutMaterial} = SpecularMapGBuffer(specularMap, texVal@{o_material_tex}.rgb);
         @else
             @{vOutMaterial} = vec4(0.0);
+        @end
+        @if(o_surface_normal)
+            float normalLen2 = dot(vSurfaceNormal, vSurfaceNormal);
+            @{vOutSurfaceNormal} = normalLen2 > 1e-4 ? vec4(vSurfaceNormal * inversesqrt(normalLen2) * 0.5 + 0.5, 1.0)
+                                                     : vec4(0.0);
+        @else
+            @{vOutSurfaceNormal} = vec4(0.0);
         @end
 
         @if(o_prim_depth)

@@ -70,12 +70,15 @@ void main() {
 static const char* kGBufferResolveFs = R"(
 uniform sampler2DMS uNormalSamples;
 uniform sampler2DMS uMaterialSamples;
+uniform sampler2DMS uSurfaceNormalSamples;
 layout(location = 0) out vec4 outNormal;
 layout(location = 1) out vec4 outMaterial;
+layout(location = 2) out vec4 outSurfaceNormal;
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
     outNormal = texelFetch(uNormalSamples, p, 0);
     outMaterial = texelFetch(uMaterialSamples, p, 0);
+    outSurfaceNormal = texelFetch(uSurfaceNormalSamples, p, 0);
 }
 )";
 
@@ -416,12 +419,15 @@ vec3 Halos(vec3 dir, float sceneDist) {
 }
 )";
 
-// The G-buffer texture packs' LabPBR maps are drawn into: [normal] rgb = the normal map's tilt as a world-space offset
-// along the surface, a = its AO; [material] the "_s" map with emission moved up a step. Zero alpha means no map.
+// The G-buffer the opaque world is drawn into. From texture packs' LabPBR maps: [normal] rgb = the normal map's tilt as
+// a world-space offset along the surface, a = its AO; [material] the "_s" map with emission moved up a step. Zero alpha
+// means no map. [surface normal] rgb = a lit model's own world-space normal, a = 1 where there is one.
 static const char* kPreludeGBuffer = R"(
 uniform sampler2D uGBufferNormal;
 uniform sampler2D uGBufferMaterial;
-uniform float uGBufferValid;
+uniform sampler2D uGBufferSurfaceNormal;
+uniform float uGBufferValid;        // The map targets hold this frame's maps
+uniform float uSurfaceNormalsValid; // The surface normal target holds this frame's normals
 uniform float uNormalMapStrength;
 uniform float uSpecularStrength;
 
@@ -435,6 +441,21 @@ GBufferTexel GBufferAt(ivec2 p) {
         return GBufferTexel(vec4(0.0), vec4(0.0));
     }
     return GBufferTexel(texelFetch(uGBufferNormal, p, 0), texelFetch(uGBufferMaterial, p, 0));
+}
+
+// The normal the surface is lit with. Lit models have their own, smooth across their faces, where the one from depth
+// is flat on each face and would show every one of them. Double-sided faces seen from behind have theirs turned away,
+// so it is turned to the side the flat one faces.
+vec3 SurfaceNormal(sampler2D depthTex, ivec2 p, vec4 pos) {
+    vec3 faceNormal = ReconstructNormal(depthTex, p, pos);
+    vec4 model = uSurfaceNormalsValid > 0.5 ? texelFetch(uGBufferSurfaceNormal, p, 0) : vec4(0.0);
+    vec3 n = model.rgb * 2.0 - 1.0;
+    float len2 = dot(n, n);
+    if (model.a <= 0.0 || len2 < 0.25) {
+        return faceNormal;
+    }
+    n *= inversesqrt(len2);
+    return dot(n, faceNormal) < 0.0 ? -n : n;
 }
 
 bool HasMaps(GBufferTexel g) {
@@ -552,8 +573,8 @@ vec3 SpecularLobe(vec3 n, vec3 v, vec3 l, float alpha, vec3 f0) {
     return lobe / (1.0 + lobe / SPECULAR_LIMIT);
 }
 
-// How much more (or less) light from dir the mapped surface catches than the flat one. The game's own lighting
-// already shades the flat surface, so the map only scales it.
+// How much more (or less) light from dir the mapped surface catches than the unmapped one. The game's own lighting
+// already shades the unmapped surface, so the map only scales it.
 float NormalMapShade(vec3 mapped, vec3 n, vec3 dir) {
     const float k = 0.3; // Keeps light at grazing angles from blowing the ratio up
     return clamp((max(dot(mapped, dir), 0.0) + k) / (max(dot(n, dir), 0.0) + k), 0.3, 1.7);
@@ -704,7 +725,7 @@ void main() {
         return;
     }
 
-    vec3 n = ReconstructNormal(uSceneDepth, p, pos);
+    vec3 n = SurfaceNormal(uSceneDepth, p, pos);
     float noise = InterleavedGradientNoise(gl_FragCoord.xy);
 
     float visibility = 1.0;
@@ -760,7 +781,7 @@ struct Lighting {
 // A pixel as the lights see it
 struct Surface {
     vec3 pos;
-    vec3 n;      // Flat, from depth; the half resolution terms were lit with it
+    vec3 n;      // Without the normal map; the half resolution terms were lit with it
     vec3 mapped; // With the normal map
     vec3 v;      // Toward the eye
     bool bumpy;  // Has a normal map
@@ -821,13 +842,13 @@ Lighting UpsampleLighting(ivec2 p, float viewZ) {
     return l;
 }
 
-// Normal maps shade at full resolution, around the flat normal the half resolution terms were lit with. Local lights
-// need that normal even without a map.
+// Normal maps shade at full resolution, around the normal the half resolution terms were lit with. Local lights need
+// that normal even without a map.
 Surface SurfaceAt(ivec2 p, vec4 pos, GBufferTexel g, vec3 color, bool localLight) {
     Surface s;
     s.pos = pos.xyz;
     bool needsNormal = HasMaps(g) || localLight || uDebugView == DEBUG_NORMALS;
-    s.n = needsNormal ? ReconstructNormal(uSceneDepth, p, pos) : vec3(0.0, 1.0, 0.0);
+    s.n = needsNormal ? SurfaceNormal(uSceneDepth, p, pos) : vec3(0.0, 1.0, 0.0);
     s.mapped = MappedNormal(g, s.n);
     s.v = normalize(uEye - pos.xyz);
     s.bumpy = g.normal.a > 0.0;
@@ -835,7 +856,7 @@ Surface SurfaceAt(ivec2 p, vec4 pos, GBufferTexel g, vec3 color, bool localLight
     return s;
 }
 
-// light already carries how squarely it lands on the flat surface; a normal map only scales it
+// light already carries how squarely it lands on the unmapped surface; a normal map only scales it
 void AddLocalLight(inout LocalLight local, Surface s, vec3 light, vec3 dir) {
     if (s.bumpy) {
         light *= NormalMapShade(s.mapped, s.n, dir);

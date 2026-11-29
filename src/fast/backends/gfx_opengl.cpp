@@ -257,6 +257,7 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
         { "o_blend", M_ARRAY(cc_features.used_blend, bool, 2) },
         { "o_normal_map", cc_features.used_normal_map },
         { "o_specular_map", cc_features.used_specular_map },
+        { "o_surface_normal", cc_features.used_surface_normal },
         { "o_parallax", cc_features.used_parallax },
         { "o_material_tex", cc_features.material_tex },
         { "o_clamp", M_ARRAY(cc_features.clamp, bool, 2, 2) },
@@ -295,6 +296,7 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
         { "vOutColor", "vOutColor" },
         { "vOutNormal", "vOutNormal" },
         { "vOutMaterial", "vOutMaterial" },
+        { "vOutSurfaceNormal", "vOutSurfaceNormal" },
 #elif defined(USE_OPENGLES)
         { "GLSL_VERSION", "#version 300 es\nprecision mediump float;" },
         { "attr", "in" },
@@ -304,6 +306,7 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
         { "vOutColor", "vOutColor" },
         { "vOutNormal", "vOutNormal" },
         { "vOutMaterial", "vOutMaterial" },
+        { "vOutSurfaceNormal", "vOutSurfaceNormal" },
 #else
         { "GLSL_VERSION", "#version 130" },
         { "attr", "varying" },
@@ -314,6 +317,7 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
         { "vOutColor", "gl_FragData[0]" },
         { "vOutNormal", "gl_FragData[1]" },
         { "vOutMaterial", "gl_FragData[2]" },
+        { "vOutSurfaceNormal", "gl_FragData[3]" },
 #endif
     };
     processor.populate(mContext);
@@ -364,6 +368,7 @@ static std::string BuildVsShader(const CCFeatures& cc_features) {
                                      { "o_alpha", cc_features.opt_alpha },
                                      { "o_inputs", cc_features.numInputs },
                                      { "o_normal_map", cc_features.used_normal_map },
+                                     { "o_surface_normal", cc_features.used_surface_normal },
                                      { "update_floats", (InvokeFunc)UpdateFloats },
 #ifdef __APPLE__
                                      { "GLSL_VERSION", "#version 410 core" },
@@ -507,6 +512,12 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
 
     if (cc_features.used_normal_map) {
         prg->attribLocations[cnt] = glGetAttribLocation(shader_program, "aFromEye");
+        prg->attribSizes[cnt] = 3;
+        ++cnt;
+    }
+
+    if (cc_features.used_surface_normal) {
+        prg->attribLocations[cnt] = glGetAttribLocation(shader_program, "aSurfaceNormal");
         prg->attribSizes[cnt] = 3;
         ++cnt;
     }

@@ -21,15 +21,20 @@ struct PostFxTriangle {
     bool captureCutout = false; // An alpha-tested shadow caster, captured with its texture coordinates
 };
 
-// How a triangle uses its texture's LabPBR maps
+// What a triangle writes to the G-buffer: its model's own normal and its texture's LabPBR maps
 struct MaterialDraw {
-    bool gbufferWrite = false; // The triangle is an opaque world surface, filling the G-buffer
-    int tex = -1;              // Texture the maps belong to, or -1 without any
-    uint32_t normalMap = 0;    // GL textures of the maps drawn, 0 for a kind that is off or not ready
+    bool gbufferWrite = false;  // The triangle is an opaque world surface, filling the G-buffer
+    bool surfaceNormal = false; // It is lit, so its vertices carry normals
+    int tex = -1;               // Texture the maps belong to, or -1 without any
+    uint32_t normalMap = 0;     // GL textures of the maps drawn, 0 for a kind that is off or not ready
     uint32_t specularMap = 0;
     float heightRange = 0.0f; // How deep the normal map's heights reach, of LabPBR's full depth
-    uint64_t shaderOpts = 0;  // SHADER_OPT(MATERIAL_*) bits of the program that draws them
+    uint64_t shaderOpts = 0;  // SHADER_OPT bits of the program that draws them
 };
+
+// A vertex's normal turned into world space by its model's matrix, as the game's own lighting turns the lights the
+// other way. Zero for a vertex without one (n null) or whose normal is zero.
+void PostFxWorldNormal(const float modelview[4][4], const int8_t* n, float out[3]);
 
 // The interpreter's side of post-fx. At the game's G_POSTFX markers it opens and closes the world and hands each
 // stage to the backend; in between it captures shadow casters and draws texture packs' material maps into the
@@ -51,7 +56,7 @@ class InterpreterPostFx {
     bool IsBillboardMatrix(const void* addr) const {
         return mCapture.IsBillboardMatrix(addr);
     }
-    // Shadow casters and normal-mapped surfaces need world positions
+    // Shadow casters and the G-buffer's surfaces need world positions and normals
     bool WantsWorldPositions() const {
         return mCapture.CapturingCasters() || mGBufferFb >= 0;
     }
@@ -82,6 +87,7 @@ class InterpreterPostFx {
 
   private:
     PostFxTriangle ClassifyTriangle(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3);
+    void SelectMaterialMaps(const ColorCombiner* comb, MaterialDraw& draw);
     void BindMaterialMap(int slot, uint32_t texture, uint8_t cms, uint8_t cmt);
     uint32_t MapTexture(const MaterialMaps& maps, bool specular);
     void ReleaseIdleMapTextures();
