@@ -25,8 +25,8 @@ class PostFxBackend {
     // and are filtered across it. Both act on the texture the backend last selected in that slot.
     virtual void UploadMaterialMap(const TextureMipLevel* levels, size_t count) = 0;
     virtual void SetMaterialMapWrap(int slot, uint8_t cms, uint8_t cmt) = 0;
-    // Normal maps' heights are uploaded spread over the full depth; this is how much of it the selected one reaches
-    virtual void SetNormalMapHeightRange(float range) = 0;
+    // What the heights of the selected normal map hold
+    virtual void SetNormalMapHeights(const NormalMapHeights& heights) = 0;
 };
 
 } // namespace Fast

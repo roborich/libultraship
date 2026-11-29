@@ -25,7 +25,7 @@ struct MaterialMapBuilds;
 struct MaterialMaps {
     std::shared_ptr<Fast::Texture> normal;   // "_n"
     std::shared_ptr<Fast::Texture> specular; // "_s"
-    float heightRange = 0.0f;                // How deep the normal map's heights reach, of LabPBR's full depth
+    NormalMapHeights heights;
     std::shared_ptr<MaterialMapBuilds> builds;
 };
 

@@ -297,6 +297,7 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
         { "vOutNormal", "vOutNormal" },
         { "vOutMaterial", "vOutMaterial" },
         { "vOutSurfaceNormal", "vOutSurfaceNormal" },
+        { "vOutRelief", "vOutRelief" },
 #elif defined(USE_OPENGLES)
         { "GLSL_VERSION", "#version 300 es\nprecision mediump float;" },
         { "attr", "in" },
@@ -307,6 +308,7 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
         { "vOutNormal", "vOutNormal" },
         { "vOutMaterial", "vOutMaterial" },
         { "vOutSurfaceNormal", "vOutSurfaceNormal" },
+        { "vOutRelief", "vOutRelief" },
 #else
         { "GLSL_VERSION", "#version 130" },
         { "attr", "varying" },
@@ -318,6 +320,7 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
         { "vOutNormal", "gl_FragData[1]" },
         { "vOutMaterial", "gl_FragData[2]" },
         { "vOutSurfaceNormal", "gl_FragData[3]" },
+        { "vOutRelief", "gl_FragData[4]" },
 #endif
     };
     processor.populate(mContext);
@@ -536,6 +539,7 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
     prg->frameCountLocation = glGetUniformLocation(shader_program, "frame_count");
     prg->parallaxDepthLocation = glGetUniformLocation(shader_program, "uParallaxDepth");
     prg->materialMirrorLocation = glGetUniformLocation(shader_program, "uMaterialMirror");
+    prg->gapLineLocation = glGetUniformLocation(shader_program, "uGapLine");
     prg->noiseScaleLocation = glGetUniformLocation(shader_program, "noise_scale");
     prg->prim_depth_location = glGetUniformLocation(shader_program, "prim_depth");
     prg->texture_width_location = glGetUniformLocation(shader_program, "texture_width");

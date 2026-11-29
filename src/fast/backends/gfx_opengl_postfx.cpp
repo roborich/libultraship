@@ -43,6 +43,7 @@ enum Unit {
     kUnitGBufferNormal,
     kUnitGBufferMaterial,
     kUnitGBufferSurfaceNormal,
+    kUnitGBufferRelief,
     kUnitBloom,
     kUnitShadowRaw,
     kUnitKept,
@@ -74,6 +75,8 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uMaterialSamples", kUnitGBufferMaterial },
     { "uGBufferSurfaceNormal", kUnitGBufferSurfaceNormal },
     { "uSurfaceNormalSamples", kUnitGBufferSurfaceNormal },
+    { "uGBufferRelief", kUnitGBufferRelief },
+    { "uReliefSamples", kUnitGBufferRelief },
     { "uBloom", kUnitBloom },
     { "uShadowRaw", kUnitShadowRaw },
     { "uKept", kUnitKept },
@@ -596,13 +599,16 @@ void PostFxOGL::SetMaterialMapWrap(int slot, uint8_t cms, uint8_t cmt) {
     }
 }
 
-void PostFxOGL::SetNormalMapHeightRange(float range) {
-    mNormalMapHeightRange = range;
+void PostFxOGL::SetNormalMapHeights(const NormalMapHeights& heights) {
+    mNormalMapHeights = heights;
 }
 
 void PostFxOGL::SetDrawUniforms(const ShaderProgram& prg) {
     if (prg.parallaxDepthLocation >= 0) {
-        glUniform1f(prg.parallaxDepthLocation, mParallaxDepth * mNormalMapHeightRange);
+        glUniform1f(prg.parallaxDepthLocation, mParallaxDepth * mNormalMapHeights.range);
+    }
+    if (prg.gapLineLocation >= 0) {
+        glUniform1f(prg.gapLineLocation, mNormalMapHeights.gapLine);
     }
     if (prg.materialMirrorLocation >= 0) {
         // A mirrored repeat flips the normal map's image, and the shader flips its tilt back
@@ -1203,7 +1209,7 @@ bool PostFxOGL::EnsureGBuffer(int width, int height, uint32_t samples) {
     }
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, mGBufferResolveFbo);
     // Normals smooth enough to light by need more than 8 bits
-    const GLenum formats[kGBufferTargets] = { GL_RGBA8, GL_RGBA8, GL_RGB10_A2 };
+    const GLenum formats[kGBufferTargets] = { GL_RGBA8, GL_RGBA8, GL_RGB10_A2, GL_RG8 };
     for (int i = 0; i < kGBufferTargets; i++) {
         CreateTexture(mGBuffer[i].id, formats[i], width, height, GL_NEAREST);
         mGBuffer[i].width = width;
@@ -1220,7 +1226,8 @@ bool PostFxOGL::EnsureGBuffer(int width, int height, uint32_t samples) {
             mGBufferMsaa[i] = 0;
         }
     }
-    const GLenum buffers[kGBufferTargets] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 };
+    const GLenum buffers[kGBufferTargets] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2,
+                                              GL_COLOR_ATTACHMENT3 };
     glDrawBuffers(kGBufferTargets, buffers);
     mGBufferSamples = samples;
 
@@ -1288,11 +1295,11 @@ bool PostFxOGL::BeginGBuffer(const FramebufferOGL& target, bool blending, bool m
     }
     bool complete = mGBufferAttaches;
     if (complete) {
-        // Without maps on screen their targets are left out, which spares every opaque pixel two writes
+        // Without maps on screen their targets are left out, which spares every opaque pixel three writes
         GLenum buffers[kGBufferTargets + 1] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2,
-                                                GL_COLOR_ATTACHMENT3 };
+                                                GL_COLOR_ATTACHMENT3, GL_COLOR_ATTACHMENT4 };
         if (!materialMaps) {
-            buffers[1] = buffers[2] = GL_NONE;
+            buffers[1] = buffers[2] = buffers[4] = GL_NONE;
         }
         glDrawBuffers(kGBufferTargets + 1, buffers);
         GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
@@ -1322,7 +1329,8 @@ void PostFxOGL::ResolveGBuffer(const FramebufferOGL& target) {
     if (Ready(mGBufferResolveProgram)) {
         SetPassState();
         glUseProgram(mGBufferResolveProgram.id);
-        const int units[kGBufferTargets] = { kUnitGBufferNormal, kUnitGBufferMaterial, kUnitGBufferSurfaceNormal };
+        const int units[kGBufferTargets] = { kUnitGBufferNormal, kUnitGBufferMaterial, kUnitGBufferSurfaceNormal,
+                                             kUnitGBufferRelief };
         for (int i = 0; i < kGBufferTargets; i++) {
             glActiveTexture(GL_TEXTURE0 + units[i]);
             glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, mGBufferMsaa[i]);
@@ -1418,6 +1426,7 @@ void PostFxOGL::SetGBufferUniforms(Program& p, const PostFxFrame& frame) {
     BindTexture(kUnitGBufferNormal, mGBuffer[0].id);
     BindTexture(kUnitGBufferMaterial, mGBuffer[1].id);
     BindTexture(kUnitGBufferSurfaceNormal, mGBuffer[2].id);
+    BindTexture(kUnitGBufferRelief, mGBuffer[3].id);
 }
 
 void PostFxOGL::SetPointLightUniforms(Program& p, const PostFxFrame& frame) {

@@ -137,6 +137,29 @@ float HeightRange(const Fast::Texture& normal) {
     return (255 - lowest) / 255.0f;
 }
 
+// The height, as a share of the depth the map reaches, that its lowest kGapShare of texels lie under: where rain
+// gathers first. Gaps are what the rest of the surface stands above, so a map whose deepest height alone covers more
+// than that has none, and its line is at the bottom.
+float GapLine(const Fast::Texture& normal, float range) {
+    constexpr float kGapShare = 0.15f;
+    if (range <= 0.0f) {
+        return 0.0f;
+    }
+    size_t texels = (size_t)normal.Width * normal.Height;
+    std::array<size_t, 256> counts{};
+    for (size_t i = 0; i < texels; i++) {
+        counts[normal.ImageData[i * kTexelBytes + 3]]++;
+    }
+    size_t below = 0;
+    for (int alpha = 0; alpha < 256; alpha++) {
+        if (below + counts[alpha] > texels * kGapShare) {
+            return std::clamp(1.0f - (255 - alpha) / (255.0f * range), 0.0f, 1.0f);
+        }
+        below += counts[alpha];
+    }
+    return 1.0f;
+}
+
 // Spreads heights that reach `range` of the full depth over the whole of it
 void StretchHeights(std::vector<uint8_t>& rgba, float range) {
     for (size_t i = 3; i < rgba.size(); i += kTexelBytes) {
@@ -150,7 +173,7 @@ void StretchHeights(std::vector<uint8_t>& rgba, float range) {
 // A map's mip chain, built off the render thread
 struct BuiltMap {
     MipChain mips;
-    float heightRange = 0.0f;
+    NormalMapHeights heights;
 };
 
 // The mip chains of a texture's maps, [0] normal and [1] specular: being built, or built and not yet uploaded
@@ -183,8 +206,9 @@ class MipBuilder {
             if (specular) {
                 built.mips = BuildSpecularMapMips(map->ImageData, map->Width, map->Height);
             } else {
-                built.heightRange = HeightRange(*map);
-                built.mips = BuildNormalMapMips(map->ImageData, map->Width, map->Height, built.heightRange);
+                built.heights.range = HeightRange(*map);
+                built.heights.gapLine = GapLine(*map, built.heights.range);
+                built.mips = BuildNormalMapMips(map->ImageData, map->Width, map->Height, built.heights.range);
             }
             return built;
         });
@@ -305,7 +329,9 @@ bool MaterialMapCache::FinishFirstBuilds(Entry& entry) {
         if (slot.building.valid()) {
             BuiltMap built = slot.building.get();
             slot.built = std::move(built.mips);
-            entry.maps.heightRange = std::max(entry.maps.heightRange, built.heightRange);
+            if (i == 0) {
+                entry.maps.heights = built.heights;
+            }
         }
     }
     entry.ready = true;

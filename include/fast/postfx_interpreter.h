@@ -28,8 +28,8 @@ struct MaterialDraw {
     int tex = -1;               // Texture the maps belong to, or -1 without any
     uint32_t normalMap = 0;     // GL textures of the maps drawn, 0 for a kind that is off or not ready
     uint32_t specularMap = 0;
-    float heightRange = 0.0f; // How deep the normal map's heights reach, of LabPBR's full depth
-    uint64_t shaderOpts = 0;  // SHADER_OPT bits of the program that draws them
+    NormalMapHeights heights;
+    uint64_t shaderOpts = 0; // SHADER_OPT bits of the program that draws them
 };
 
 // A vertex's normal turned into world space by its model's matrix, as the game's own lighting turns the lights the

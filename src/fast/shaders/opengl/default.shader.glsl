@@ -100,10 +100,12 @@
     @if(core_opengl || opengles)
     layout(location = 0) out vec4 vOutColor;
     // Post-fx G-buffer, only attached while the opaque world draws: a normal map's tilt as a world-space offset
-    // along the surface plus its AO, the material map, and a lit model's own normal. Zero means the surface has none.
+    // along the surface plus its AO, the material map, a lit model's own normal, and the normal map's relief. Zero
+    // means the surface has none.
     layout(location = 1) out vec4 vOutNormal;
     layout(location = 2) out vec4 vOutMaterial;
     layout(location = 3) out vec4 vOutSurfaceNormal;
+    layout(location = 4) out vec4 vOutRelief;
     @end
 
     @for(i in 0..2)
@@ -145,6 +147,7 @@
     @if(o_normal_map)
     uniform sampler2D uTexNormal0;
     uniform vec2 uMaterialMirror; // 1 on each axis the texture mirrors every other repeat
+    uniform float uGapLine;       // Height its lowest texels lie under, where rain gathers first
     @{attr} vec3 vFromEye; // World position relative to the eye
 
     // How texture coordinates change along the surface, per world unit. Found from how they and the world position
@@ -251,16 +254,25 @@
     }
     @end
 
+    // Mip levels follow the unshifted coordinates, which change smoothly where parallax steps
+    vec4 NormalMapAt(vec2 uv, vec2 uvRaw) {
+        return textureGrad(uTexNormal0, uv, dFdx(uvRaw), dFdy(uvRaw));
+    }
+
     // LabPBR normal map: X right and Y down the image (DirectX), blue is AO. A mirrored repeat shows the image
     // flipped, so its tilt along that axis flips back.
-    // Mip levels follow the unshifted coordinates, which change smoothly where parallax steps
-    vec4 NormalMapGBuffer(vec2 uv, vec2 uvRaw, vec3 gradU, vec3 gradV) {
-        vec4 map = textureGrad(uTexNormal0, uv, dFdx(uvRaw), dFdy(uvRaw));
+    vec4 NormalMapGBuffer(vec4 map, vec2 uv, vec3 gradU, vec3 gradV) {
         vec2 xy = (map.rg * 2.0 - 1.0) * (1.0 - 2.0 * uMaterialMirror * mod(floor(uv), 2.0));
         vec3 tDir = gradU * inversesqrt(max(dot(gradU, gradU), 1e-30));
         vec3 bDir = gradV * inversesqrt(max(dot(gradV, gradV), 1e-30));
         vec3 offset = tDir * xy.x + bDir * xy.y;
         return vec4(clamp(offset * 0.5 + 0.5, 0.0, 1.0), max(map.b, 1.0 / 255.0));
+    }
+
+    // Where rain gathers: how far down the map's heights the surface seen lies, from 0 at the top to 1 at the
+    // deepest, and the line its gaps lie under
+    vec4 ReliefGBuffer(vec4 map) {
+        return vec4(1.0 - map.a, uGapLine, 0.0, 0.0);
     }
     @end
 
@@ -416,7 +428,8 @@
 
         // Post-fx G-buffer values are found here, as screen-space derivatives are undefined after a discard
         @if(o_normal_map)
-            vec4 normalOut = NormalMapGBuffer(vTexCoordAdj@{o_material_tex}, vTexCoord@{o_material_tex}, gradU, gradV);
+            vec4 normalMap = NormalMapAt(vTexCoordAdj@{o_material_tex}, vTexCoord@{o_material_tex});
+            vec4 normalOut = NormalMapGBuffer(normalMap, vTexCoordAdj@{o_material_tex}, gradU, gradV);
         @end
         @if(o_specular_map)
             vec4 specularMap = SpecularMapAt(vTexCoordAdj@{o_material_tex}, vTexCoord@{o_material_tex});
@@ -512,8 +525,10 @@
 
         @if(o_normal_map)
             @{vOutNormal} = normalOut;
+            @{vOutRelief} = ReliefGBuffer(normalMap);
         @else
             @{vOutNormal} = vec4(0.0);
+            @{vOutRelief} = vec4(0.0);
         @end
         @if(o_specular_map)
             @{vOutMaterial} = SpecularMapGBuffer(specularMap, texVal@{o_material_tex}.rgb);

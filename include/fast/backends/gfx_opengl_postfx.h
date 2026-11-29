@@ -35,7 +35,7 @@ class PostFxOGL final : public PostFxBackend {
     void SetFramebufferFloat(int fbId, bool enable) override;
     void UploadMaterialMap(const TextureMipLevel* levels, size_t count) override;
     void SetMaterialMapWrap(int slot, uint8_t cms, uint8_t cmt) override;
-    void SetNormalMapHeightRange(float range) override;
+    void SetNormalMapHeights(const NormalMapHeights& heights) override;
 
     // The GL backend's hooks
     // It turned blending on, which the G-buffer's targets must not do
@@ -176,7 +176,7 @@ class PostFxOGL final : public PostFxBackend {
 
     std::vector<FramebufferOGL>& mFrameBuffers;
     float mParallaxDepth = 0.0f;        // How deep the G-buffer's normal map heights cut, in texture widths
-    float mNormalMapHeightRange = 0.0f; // How much of that depth the selected normal map reaches
+    NormalMapHeights mNormalMapHeights; // Of the selected normal map
     bool mNormalMapMirror[2] = {};      // The normal map's sampler mirrors every other repeat, in s and t
     Program mShadowProgram;
     Program mShadowCutoutProgram;
@@ -234,9 +234,10 @@ class PostFxOGL final : public PostFxBackend {
     bool mRainMapValid = false;
     bool mLightningMapValid = false;
 
-    // The opaque world's G-buffer: [0] normal map tilt and AO and [1] material, from texture packs' LabPBR maps, and
-    // [2] lit models' own normals. Multisampled textures stand in while drawing when the game framebuffer uses MSAA.
-    static constexpr int kGBufferTargets = 3;
+    // The opaque world's G-buffer: [0] normal map tilt and AO, [1] material and [3] relief, from texture packs' LabPBR
+    // maps, and [2] lit models' own normals. Multisampled textures stand in while drawing when the game framebuffer
+    // uses MSAA.
+    static constexpr int kGBufferTargets = 4;
     std::array<Texture, kGBufferTargets> mGBuffer;
     std::array<GLuint, kGBufferTargets> mGBufferMsaa{};
     uint32_t mGBufferSamples = 0;

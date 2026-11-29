@@ -13,6 +13,12 @@ struct TextureMipLevel {
     uint32_t width, height;
 };
 
+// What a normal map's heights hold. They are uploaded spread over the full depth.
+struct NormalMapHeights {
+    float range = 0.0f;   // How deep they reach, of LabPBR's full depth: 0 for a flat map
+    float gapLine = 0.0f; // Height its lowest texels lie under, where rain gathers first: 0 (none) to 1 of the range
+};
+
 // What a rendering backend can do of the post-fx pipeline
 struct PostFxCaps {
     bool effects = false;    // The post-fx stages themselves

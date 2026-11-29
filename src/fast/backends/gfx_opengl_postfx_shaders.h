@@ -71,14 +71,17 @@ static const char* kGBufferResolveFs = R"(
 uniform sampler2DMS uNormalSamples;
 uniform sampler2DMS uMaterialSamples;
 uniform sampler2DMS uSurfaceNormalSamples;
+uniform sampler2DMS uReliefSamples;
 layout(location = 0) out vec4 outNormal;
 layout(location = 1) out vec4 outMaterial;
 layout(location = 2) out vec4 outSurfaceNormal;
+layout(location = 3) out vec4 outRelief;
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
     outNormal = texelFetch(uNormalSamples, p, 0);
     outMaterial = texelFetch(uMaterialSamples, p, 0);
     outSurfaceNormal = texelFetch(uSurfaceNormalSamples, p, 0);
+    outRelief = texelFetch(uReliefSamples, p, 0);
 }
 )";
 
@@ -426,6 +429,7 @@ static const char* kPreludeGBuffer = R"(
 uniform sampler2D uGBufferNormal;
 uniform sampler2D uGBufferMaterial;
 uniform sampler2D uGBufferSurfaceNormal;
+uniform sampler2D uGBufferRelief;
 uniform float uGBufferValid;        // The map targets hold this frame's maps
 uniform float uSurfaceNormalsValid; // The surface normal target holds this frame's normals
 uniform float uNormalMapStrength;
@@ -457,6 +461,12 @@ vec3 SurfaceNormal(sampler2D depthTex, ivec2 p, vec4 pos, out bool litModel) {
     }
     n *= inversesqrt(len2);
     return dot(n, faceNormal) < 0.0 ? -n : n;
+}
+
+// How far down its normal map's heights the surface lies, from 0 at the top to 1 at the deepest, and the line the map's
+// gaps lie under. Both are 0 without heights.
+vec2 ReliefAt(ivec2 p) {
+    return uGBufferValid > 0.5 ? texelFetch(uGBufferRelief, p, 0).rg : vec2(0.0);
 }
 
 bool HasMaps(GBufferTexel g) {
@@ -1160,6 +1170,8 @@ out vec4 fragColor;
 const int SURFACE_TRACE_STEPS = 28;
 const int WATER_TRACE_STEPS = 40;
 const float MIN_TRACED_REFLECTION = 0.08; // Fainter reflections only show the sky
+const float WATER_EDGE = 0.06;            // Of a relief's height, how far water takes to cover the ground
+const float PUDDLE_SHORE = 0.05;          // Of standing water, how far before a puddle it rises through a relief
 const float MAX_REFLECTION_LOD = 6.0;     // Blurriest level of the scene copy that glossy reflections read
 
 float OpaqueViewDepthAt(vec2 pix) {
@@ -1325,6 +1337,8 @@ struct Surface {
     vec3 n;      // Without the normal map
     vec3 mapped; // With it
     Material mat;
+    float ground;  // Height within the normal map's relief, from 0 at its deepest to 1 at its top or without one
+    float gapLine; // Of the relief, the height its gaps lie under
     float fogKeep;
 };
 
@@ -1346,6 +1360,9 @@ Surface SurfaceAt(ivec2 p, vec3 color) {
     s.n = ReconstructNormal(uOpaqueDepth, p, pos);
     s.mapped = MappedNormal(g, s.n);
     s.mat = MaterialFrom(g, p, color);
+    vec2 relief = ReliefAt(p);
+    s.ground = 1.0 - relief.x;
+    s.gapLine = relief.y;
     s.fogKeep = 1.0 - FogFactor(pos.xyz);
     return s;
 }
@@ -1397,8 +1414,15 @@ struct Wetness {
     float puddle; // Level, rippling water
 };
 
+// How far under water standing at `level` the ground is, both as heights within the surface's relief, eased in
+// over the water's edge
+float Submerged(float level, float ground) {
+    return clamp((level - ground) / WATER_EDGE, 0.0, 1.0);
+}
+
 // Rain soaks surfaces open to the sky. Where water stands on the ground it reflects: a thin, uneven film around the
-// edges and rippling puddles in the deepest spots. Fewer puddles shrink both into scattered patches.
+// edges and rippling puddles in the deepest spots, which with a normal map's heights are its low points. Fewer
+// puddles shrink both into scattered patches.
 Wetness WetnessAt(Surface s, float noise) {
     // Rain is tested from well above the surface, so people and other low things don't leave dry spots under them;
     // roofs and awnings are higher. Covered ground still stays half damp from splashes.
@@ -1414,7 +1438,17 @@ Wetness WetnessAt(Surface s, float noise) {
         float puddleStart = mix(0.85, 0.45, uPuddleAmount);
         float filmStart = puddleStart - mix(0.06, 0.22, uPuddleAmount);
         float soak = exposure * smoothstep(0.4, 1.0, uWetness);
-        w.puddle = smoothstep(puddleStart, puddleStart + 0.04, water) * smoothstep(0.96, 0.995, s.n.y) * soak;
+        // A normal map's gaps fill first, soon after rain starts, and dry last. Like puddles, they hold more water
+        // where it stands: just their deepest spots away from it, filling as puddles near, until along a puddle's
+        // shore the water rises out of them and over the top of the relief where the puddle is.
+        float shoreStart = puddleStart - PUDDLE_SHORE;
+        // Finer patches break the gaps' water up, so some stretches away from puddles hold a little too
+        float gapWater = water + (ValueNoise(s.pos.xz / 24.0 + 31.0) - 0.5) * 0.12;
+        float gapFill = smoothstep(shoreStart - mix(0.06, 0.18, uPuddleAmount), shoreStart, gapWater);
+        float gaps = s.gapLine * gapFill * exposure * smoothstep(0.2, 0.6, uWetness) * smoothstep(0.75, 0.95, s.n.y);
+        float pool = smoothstep(shoreStart, puddleStart, water) +
+                     WATER_EDGE * smoothstep(puddleStart, puddleStart + 0.04, water);
+        w.puddle = max(Submerged(pool, s.ground) * smoothstep(0.96, 0.995, s.n.y) * soak, Submerged(gaps, s.ground));
         w.film = smoothstep(filmStart, puddleStart, water) * smoothstep(0.6, 0.95, s.n.y) * soak;
     }
     return w;
