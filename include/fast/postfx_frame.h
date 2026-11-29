@@ -109,6 +109,9 @@ struct PostFxFrame {
     // params' point lights at this rendered frame's point between game ticks
     int numPointLights;
     PostFxPointLight pointLights[POSTFX_MAX_POINT_LIGHTS];
+    // params' searchlight beams, likewise
+    int numBeams;
+    PostFxBeam beams[POSTFX_MAX_BEAMS];
     bool surfaceNormals; // The G-buffer holds lit models' normals this frame
     bool materialMaps;   // The G-buffer holds LabPBR maps this frame
     bool specularMaps;   // ...including material maps
@@ -125,6 +128,14 @@ inline bool PostFxWantsLightningMap(const PostFxParams& p) {
 
 inline bool PostFxWantsSunShadowMap(const PostFxParams& p) {
     return (p.settings.shadows || p.settings.godRays) && p.hasSun;
+}
+
+inline bool PostFxWantsClouds(const PostFxParams& p) {
+    return p.settings.clouds && p.sky.cloudCover > 0.0f;
+}
+
+inline bool PostFxWantsStars(const PostFxParams& p) {
+    return p.settings.stars && p.settings.starBrightness > 0.0f && p.sky.starAmount > 0.0f;
 }
 
 inline bool PostFxWantsPointShadows(const PostFxSettings& s) {

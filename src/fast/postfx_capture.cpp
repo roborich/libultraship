@@ -1,6 +1,7 @@
 #include "fast/postfx_capture.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace Fast {
 
@@ -97,6 +98,25 @@ void PostFxInterpolatePointLights(PostFxFrame& frame, const PostFxParams& params
         }
         light.radius = Lerp(light.prevRadius, light.radius, t);
         frame.pointLights[i] = light;
+    }
+}
+
+void PostFxInterpolateBeams(PostFxFrame& frame, const PostFxParams& params, float t) {
+    frame.numBeams = std::clamp(params.sky.numBeams, 0, POSTFX_MAX_BEAMS);
+    for (int i = 0; i < frame.numBeams; i++) {
+        PostFxBeam beam = params.sky.beams[i];
+        float len2 = 0.0f;
+        for (int j = 0; j < 3; j++) {
+            beam.origin[j] = Lerp(beam.prevOrigin[j], beam.origin[j], t);
+            beam.dir[j] = Lerp(beam.prevDir[j], beam.dir[j], t);
+            len2 += beam.dir[j] * beam.dir[j];
+        }
+        // Directions a turn apart blend through the middle, which is shorter than a unit vector
+        float scale = len2 > 1e-6f ? 1.0f / std::sqrt(len2) : 0.0f;
+        for (float& d : beam.dir) {
+            d *= scale;
+        }
+        frame.beams[i] = beam;
     }
 }
 

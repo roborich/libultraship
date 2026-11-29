@@ -140,8 +140,9 @@ class PostFxCapture {
 // Sets the frame's camera from the world-to-clip matrix the geometry was drawn with. False if it can't be inverted.
 bool PostFxSetView(PostFxFrame& frame, const float viewProj[4][4]);
 
-// Lights move once per game tick, so they are blended like the interpolated geometry they light: t = 0 is the last
-// tick, 1 the current one
+// Lights and beams move once per game tick, so they are blended like the interpolated geometry they light: t = 0 is
+// the last tick, 1 the current one
 void PostFxInterpolatePointLights(PostFxFrame& frame, const PostFxParams& params, float t);
+void PostFxInterpolateBeams(PostFxFrame& frame, const PostFxParams& params, float t);
 
 } // namespace Fast

@@ -12,6 +12,8 @@
 #define POSTFX_MAX_WATER_PLANES 16
 #define POSTFX_MAX_POINT_LIGHTS 8
 #define POSTFX_MAX_POINT_SHADOWS 4
+#define POSTFX_MAX_SKY_STARS 16
+#define POSTFX_MAX_BEAMS 2
 
 typedef enum PostFxDebugView {
     POSTFX_DEBUG_NONE,
@@ -66,6 +68,9 @@ typedef struct PostFxSettings {
     uint8_t specularMaps; // Their "_s" maps
     uint8_t parallax;     // Parallax occlusion from normal map heights
     uint8_t grass;        // Blades of grass growing from grassy ground
+    uint8_t clouds;       // A drifting cloud layer that shades the ground and the air below it
+    uint8_t stars;        // A twinkling star field in place of the game's own stars
+    uint8_t beams;        // Searchlight beams light the air they pass through
     uint8_t debugView;    // PostFxDebugView
 
     int32_t shadowMapSize;
@@ -94,20 +99,60 @@ typedef struct PostFxSettings {
     float mistHeight; // World units over which the mist thins out above the ground
     float haloStrength;
     float normalMapStrength;
-    float specularStrength;   // Highlights and reflections from material maps
-    float parallaxDepth;      // Surface depth that normal map heights span, relative to the default
-    float grassDensity;       // Share of grassy ground that grows a clump, 0 to 1
-    float grassHeight;        // World units a full-grown blade stands
-    float grassWidth;         // Blade width, relative to the default
-    float grassBlades;        // Blades in a full clump, 1 to 8
-    float grassTaper;         // How soon blades narrow toward their tip, relative to the default
-    float grassSizeVariation; // How much clumps' size follows patches of noise over the ground, 0 to 1
-    float grassPatchSize;     // World units across the noise's patches
-    float grassLargeClumps;   // Percent of the grid's cells that grow a large clump of their own
-    float grassLargeSize;     // How much larger large clumps grow
-    float grassWind;          // How far the wind sways the blades, 0 for still
-    float grassDistance;      // World units from the camera that grass reaches
+    float specularStrength;    // Highlights and reflections from material maps
+    float parallaxDepth;       // Surface depth that normal map heights span, relative to the default
+    float grassDensity;        // Share of grassy ground that grows a clump, 0 to 1
+    float grassHeight;         // World units a full-grown blade stands
+    float grassWidth;          // Blade width, relative to the default
+    float grassBlades;         // Blades in a full clump, 1 to 8
+    float grassTaper;          // How soon blades narrow toward their tip, relative to the default
+    float grassSizeVariation;  // How much clumps' size follows patches of noise over the ground, 0 to 1
+    float grassPatchSize;      // World units across the noise's patches
+    float grassLargeClumps;    // Percent of the grid's cells that grow a large clump of their own
+    float grassLargeSize;      // How much larger large clumps grow
+    float grassWind;           // How far the wind sways the blades, 0 for still
+    float grassDistance;       // World units from the camera that grass reaches
+    float cloudShadowStrength; // How much of the sun a cloud overhead keeps from the ground, 0 to 1
+    float cloudSize;           // Size of the clouds, relative to the default
+    float starBrightness;
+    float starTwinkle; // How much the stars flicker, 0 for steady
+    float beamStrength;
 } PostFxSettings;
+
+// A star the sky always shows in the same place, brighter than the field around it
+typedef struct PostFxStar {
+    float dir[3]; // Unit vector, on the star sphere before it turns
+    float color[3];
+} PostFxStar;
+
+// A searchlight's beam through the air: a soft tube widening from radius[0] at its origin to radius[1] at its far end
+typedef struct PostFxBeam {
+    float origin[3];
+    float dir[3]; // Unit vector along the beam
+    float length;
+    float radius[2];
+    float color[3]; // At its current brightness
+    // Last game tick's origin and direction, blended toward them on interpolated frames
+    float prevOrigin[3];
+    float prevDir[3];
+} PostFxBeam;
+
+typedef struct PostFxSky {
+    float cloudCover;   // 0 for a clear sky, 1 for overcast; 0 also where the scene shows no open sky
+    float cloudBaseY;   // World height of the cloud layer
+    float cloudWind[2]; // World units per second the clouds drift, along x and z
+    // The colors the game's own sky paints a white cloud in, and its darkest parts, this time of day
+    float cloudLitColor[3];
+    float cloudShadeColor[3];
+    float starAmount;   // 0 by day to 1 at night: how much of the star field shows
+    float starDensity;  // Share of the full star field this sky holds
+    float starTurn;     // Radians the stars have turned around the sky's pole
+    uint8_t upsideDown; // The sky is drawn upside down (Stone Tower, inverted)
+    int32_t numStars;
+    PostFxStar stars[POSTFX_MAX_SKY_STARS];
+    int32_t numBeams;
+    PostFxBeam beams[POSTFX_MAX_BEAMS];
+} PostFxSky;
 
 typedef struct PostFxParams {
     // Mtx* used for the main camera's projection and viewing matrices this frame. Resolved through the frame
@@ -148,6 +193,8 @@ typedef struct PostFxParams {
     float mistGroundY;     // Height the ground mist settles at
     float haze;            // 0-1, how much the air glows around local lights
     float lightningDir[3]; // Unit vector toward this strike
+
+    PostFxSky sky;
 
     PostFxSettings settings;
 } PostFxParams;

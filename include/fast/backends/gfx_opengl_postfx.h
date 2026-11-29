@@ -56,6 +56,8 @@ class PostFxOGL final : public PostFxBackend {
         kShadows = 1 << 1,
         kLights = 1 << 2,
         kGBuffer = 1 << 3,
+        kClouds = 1 << 4, // Needs kCore
+        kBeams = 1 << 5,  // Needs kCore
     };
 
     struct Program {
@@ -127,6 +129,13 @@ class PostFxOGL final : public PostFxBackend {
     void CompileProgram(Program& p);
     void EnsureQuad();
     void CreateNoiseTexture();
+    // Sky, in gfx_opengl_postfx_sky.cpp
+    void CreateCloudTexture();
+    void AdvanceClouds(const PostFxFrame& frame);
+    void SetCloudUniforms(Program& p, const PostFxFrame& frame);
+    void SetBeamUniforms(Program& p, const PostFxFrame& frame);
+    void SetStarUniforms(Program& p, const PostFxFrame& frame);
+    void RunSkyPass(const FramebufferOGL& target, const PostFxFrame& frame);
     void EnsureCasterBuffers();
     void EnsureTarget(Target& t, int width, int height, std::initializer_list<GLenum> colorFormats, bool withDepth);
     void EnsureDepthAtlas(DepthAtlas& atlas, int width, int height, const char* what);
@@ -161,6 +170,7 @@ class PostFxOGL final : public PostFxBackend {
     void DrawFullscreen(GLuint fbo, int width, int height);
 
     void RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
+    void LightOpaqueWorld(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
     void RunLightingPass(const PostFxFrame& frame, const PostFxOpaquePlan& plan);
     void DrawLitWorld(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
     void RunOpaqueComposite(GLuint fbo, int width, int height, const PostFxFrame& frame, const PostFxOpaquePlan& plan,
@@ -210,10 +220,16 @@ class PostFxOGL final : public PostFxBackend {
     Program mGroundMapProgram;
     Program mGrassProgram;
     Program mGrassFloorProgram;
-    std::array<Program*, 16> mPrograms;
+    Program mSkyProgram;
+    std::array<Program*, 17> mPrograms;
 
     GLuint mVao = 0;
     Texture mNoise;
+    Texture mCloudTex; // The cloud layer's shapes and billows, repeating
+    // How far the cloud layer's shapes and billows have drifted, and when they were last moved
+    float mCloudOffset[2] = {};
+    float mCloudDetailOffset[2] = {};
+    float mCloudMovedAt = -1.0f;
     GLuint mMipSampler = 0;      // Reads the scene copy's blurred mip levels for glossy reflections
     GLuint mRawDepthSampler = 0; // Reads a shadow map's depths, without the compare, for its debug view
     GLuint mCasterVao = 0;

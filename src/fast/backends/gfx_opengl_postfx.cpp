@@ -4,6 +4,7 @@
 #include "gfx_opengl_postfx_devtools.h"
 #include "gfx_opengl_postfx_shaders.h"
 #include "gfx_opengl_postfx_grass_shaders.h"
+#include "gfx_opengl_postfx_sky_shaders.h"
 #include "gfx_opengl_postfx_internal.h"
 
 #include <algorithm>
@@ -67,6 +68,7 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uGroundColor", kUnitGroundColor },
     { "uGroundData", kUnitGroundData },
     { "uGrassFloor", kUnitGrassFloor },
+    { "uCloudTex", kUnitCloud },
 };
 
 constexpr int kMinShadowMapSize = 512;
@@ -361,7 +363,9 @@ struct PostFxOpaquePlan {
     bool lightningMap;
     bool sunShadows; // Sun shadows darken the scene, if their map could be drawn
     bool pointLights;
+    bool cloudShadows;
     bool lighting; // The lighting and composite passes run
+    bool sky;      // Clouds or stars are drawn over the sky
     bool captureColor;
     bool captureDepth; // Also read by the world stage's reflections
 
@@ -384,10 +388,14 @@ static PostFxOpaquePlan PlanOpaqueStage(const PostFxFrame& frame, bool mapsValid
     plan.rainMap = PostFxWantsRainMap(params);
     plan.lightningMap = PostFxWantsLightningMap(params);
     plan.sunShadows = s.shadows && params.hasSun;
-    plan.lighting =
-        plan.sunShadows || s.ssao || s.bounceLight || plan.pointLights || plan.lightningMap || mapsValid || debugOpaque;
+    bool clouds = PostFxWantsClouds(params);
+    plan.cloudShadows = clouds && params.hasSun && s.cloudShadowStrength > 0.0f;
+    plan.lighting = plan.sunShadows || plan.cloudShadows || s.ssao || s.bounceLight || plan.pointLights ||
+                    plan.lightningMap || mapsValid || debugOpaque;
+    plan.sky = clouds || PostFxWantsStars(params);
     plan.captureColor = plan.lighting;
-    plan.captureDepth = plan.lighting || (s.water && params.numWaterPlanes > 0) || plan.rainMap || debugSurfaces;
+    plan.captureDepth =
+        plan.lighting || plan.sky || (s.water && params.numWaterPlanes > 0) || plan.rainMap || debugSurfaces;
     return plan;
 }
 
@@ -397,9 +405,10 @@ struct PostFxWorldPlan {
     bool wet;
     bool materials; // Reflections from material maps
     bool godRays;
+    bool beams;
     float mist;   // 0 when too faint to draw
     float haze;   // Glow around local lights, likewise
-    bool fogPass; // Mist and god rays, with the halos, at half resolution
+    bool fogPass; // Mist, god rays and beams, with the halos, at half resolution
     bool worldPass;
     bool depthOfField;
     bool bloom;
@@ -424,7 +433,8 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
     plan.godRays = s.godRays && shadowsValid && params.hasSun && s.godRayStrength > 0.0f;
     plan.mist = mist > kMinMist ? mist : 0.0f;
     plan.haze = haze > kMinHaze ? haze : 0.0f;
-    plan.fogPass = plan.mist > 0.0f || plan.godRays || s.debugView == POSTFX_DEBUG_FOG;
+    plan.beams = s.beams && s.beamStrength > 0.0f && frame.numBeams > 0;
+    plan.fogPass = plan.mist > 0.0f || plan.godRays || plan.beams || s.debugView == POSTFX_DEBUG_FOG;
     plan.worldPass = plan.water || plan.wet || plan.materials || plan.fogPass || plan.haze > 0.0f;
     plan.depthOfField = s.depthOfField;
     plan.bloom = s.bloom && s.bloomStrength > 0.0f;
@@ -449,19 +459,6 @@ namespace {
 // Surfaces seen at a grazing angle would otherwise drop to mip levels as small as their most squeezed axis
 constexpr float kMaterialMapAnisotropy = 16.0f;
 
-// Sets how far the bound texture's filtering stretches along a squeezed axis, up to what the driver supports
-void SetAnisotropy(float wanted) {
-    static const float sMax = [] {
-        GLfloat max = 0.0f;
-        glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &max);
-        // Without the extension the query is an error, which must not be left for a later check to find
-        return glGetError() == GL_NO_ERROR ? max : 0.0f;
-    }();
-    if (sMax >= 1.0f) {
-        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, std::min(wanted, sMax));
-    }
-}
-
 #ifdef USE_OPENGLES
 bool HasExtension(const char* name) {
     GLint count = 0;
@@ -477,15 +474,29 @@ bool HasExtension(const char* name) {
 
 } // namespace
 
+// Sets how far the bound texture's filtering stretches along a squeezed axis, up to what the driver supports
+void PostFxSetAnisotropy(float wanted) {
+    static const float sMax = [] {
+        GLfloat max = 0.0f;
+        glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &max);
+        // Without the extension the query is an error, which must not be left for a later check to find
+        return glGetError() == GL_NO_ERROR ? max : 0.0f;
+    }();
+    if (sMax >= 1.0f) {
+        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, std::min(wanted, sMax));
+    }
+}
+
 PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
     : mFrameBuffers(framebuffers), mShadowProgram{ "shadow", PostFxShaders::kShadowVs, PostFxShaders::kShadowFs, 0 },
       mShadowCutoutProgram{ "shadow_cutout", PostFxShaders::kShadowCutoutVs, PostFxShaders::kShadowCutoutFs, 0 },
       mGBufferResolveProgram{ "gbuffer_resolve", PostFxShaders::kFullscreenVs, PostFxShaders::kGBufferResolveFs, 0 },
       mLightingProgram{ "lighting", PostFxShaders::kFullscreenVs, PostFxShaders::kLightingFs,
-                        kCore | kShadows | kLights | kGBuffer },
+                        kCore | kShadows | kLights | kGBuffer | kClouds },
       mOpaqueCompositeProgram{ "opaque_composite", PostFxShaders::kFullscreenVs, PostFxShaders::kOpaqueCompositeFs,
                                kCore | kLights | kGBuffer },
-      mFogProgram{ "fog", PostFxShaders::kFullscreenVs, PostFxShaders::kFogFs, kCore | kShadows | kLights },
+      mFogProgram{ "fog", PostFxShaders::kFullscreenVs, PostFxShaders::kFogFs,
+                   kCore | kShadows | kLights | kClouds | kBeams },
       mWorldProgram{ "world", PostFxShaders::kFullscreenVs, PostFxShaders::kWorldFs,
                      kCore | kShadows | kLights | kGBuffer },
       mDofProgram{ "dof", PostFxShaders::kFullscreenVs, PostFxShaders::kDofFs, kCore },
@@ -497,6 +508,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mGroundMapProgram{ "ground_map", PostFxShaders::kGroundMapVs, PostFxShaders::kGroundMapFs, 0 },
       mGrassProgram{ "grass", PostFxShaders::kGrassVs, PostFxShaders::kGrassFs, 0, GrassShaderDefines() },
       mGrassFloorProgram{ "grass_floor", PostFxShaders::kGrassFloorVs, PostFxShaders::kGrassFloorFs, 0 },
+      mSkyProgram{ "sky", PostFxShaders::kFullscreenVs, PostFxShaders::kSkyFs, kCore | kClouds },
       mPrograms{ &mShadowProgram,
                  &mShadowCutoutProgram,
                  &mGBufferResolveProgram,
@@ -512,7 +524,8 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                  &mCopyProgram,
                  &mGroundMapProgram,
                  &mGrassProgram,
-                 &mGrassFloorProgram },
+                 &mGrassFloorProgram,
+                 &mSkyProgram },
       mStartTime(std::chrono::steady_clock::now()), mDevTools(std::make_unique<PostFxDevTools>()) {
     static_assert(kUnitCount <= 24, "SavedState::boundTextures holds 24 units");
 }
@@ -583,7 +596,7 @@ void PostFxOGL::UploadMaterialMap(const TextureMipLevel* levels, size_t count) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)count - 1);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    SetAnisotropy(kMaterialMapAnisotropy);
+    PostFxSetAnisotropy(kMaterialMapAnisotropy);
 }
 
 void PostFxOGL::SetMaterialMapWrap(int slot, uint8_t cms, uint8_t cmt) {
@@ -697,10 +710,11 @@ void PostFxOGL::CompileProgram(Program& p) {
     std::string header = std::string(kVersionHeader) + kSharedDefines + p.defines;
     std::string vs = header + p.vsBody;
     std::string fs = header;
-    const std::pair<Prelude, const char*> preludes[] = { { kCore, PostFxShaders::kPreludeCore },
-                                                         { kShadows, PostFxShaders::kPreludeShadows },
-                                                         { kLights, PostFxShaders::kPreludeLights },
-                                                         { kGBuffer, PostFxShaders::kPreludeGBuffer } };
+    const std::pair<Prelude, const char*> preludes[] = {
+        { kCore, PostFxShaders::kPreludeCore },     { kShadows, PostFxShaders::kPreludeShadows },
+        { kLights, PostFxShaders::kPreludeLights }, { kGBuffer, PostFxShaders::kPreludeGBuffer },
+        { kClouds, PostFxShaders::kPreludeClouds }, { kBeams, PostFxShaders::kPreludeBeams }
+    };
     for (const auto& [flag, source] : preludes) {
         if (p.preludes & flag) {
             fs += source;
@@ -780,6 +794,7 @@ void PostFxOGL::EnsureQuad() {
     glSamplerParameteri(mRawDepthSampler, GL_TEXTURE_COMPARE_MODE, GL_NONE);
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &mMaxTextureSize);
     CreateNoiseTexture();
+    CreateCloudTexture();
 }
 
 // A random value at each lattice point, repeating, so value noise is one filtered tap instead of four hashes
@@ -1500,6 +1515,7 @@ void PostFxOGL::RunLightingPass(const PostFxFrame& frame, const PostFxOpaquePlan
     SetShadowUniforms(p, frame);
     SetGBufferUniforms(p, frame);
     SetPlannedPointLights(p, frame, plan);
+    SetCloudUniforms(p, frame);
     if (plan.pointLights) {
         glUniformMatrix4fv(p.Loc("uPointFaceViewProj"), POSTFX_MAX_POINT_SHADOWS * kCubeFaces, GL_FALSE,
                            &mPointFaceViewProj[0][0]);
@@ -1531,7 +1547,8 @@ void PostFxOGL::RunOpaqueComposite(GLuint fbo, int width, int height, const Post
     glUniform3f(p.Loc("uLightningLight"), kLightningColor[0] * flash, kLightningColor[1] * flash,
                 kLightningColor[2] * flash);
     glUniform3fv(p.Loc("uLightningDir"), 1, params.lightningDir);
-    glUniform1f(p.Loc("uShadowStrength"), plan.sunShadows && mShadowsValid ? s.shadowStrength : 0.0f);
+    bool shadows = (plan.sunShadows && mShadowsValid) || plan.cloudShadows;
+    glUniform1f(p.Loc("uShadowStrength"), shadows ? s.shadowStrength : 0.0f);
     glUniform1f(p.Loc("uAoStrength"), s.ssao ? s.aoStrength : 0.0f);
     glUniform1f(p.Loc("uBounceStrength"), s.bounceLight ? s.bounceStrength : 0.0f);
     glUniform1f(p.Loc("uFloatTarget"), floatTarget ? 1.0f : 0.0f);
@@ -1591,7 +1608,17 @@ void PostFxOGL::RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& 
         return;
     }
     CaptureScene(target, mOpaqueScene, plan.captureColor, plan.captureDepth);
-    if (!plan.lighting || !Ready(mLightingProgram) || !Ready(mOpaqueCompositeProgram)) {
+    if (plan.lighting) {
+        LightOpaqueWorld(target, frame, plan);
+    }
+    if (plan.sky) {
+        RunSkyPass(target, frame);
+    }
+}
+
+// Shadows, ambient occlusion, bounce light and local lights, applied to the opaque world
+void PostFxOGL::LightOpaqueWorld(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxOpaquePlan& plan) {
+    if (!Ready(mLightingProgram) || !Ready(mOpaqueCompositeProgram)) {
         return;
     }
     // View depth needs a half float; the terms blurred with it don't
@@ -1635,6 +1662,11 @@ void PostFxOGL::RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan) {
     glUniform1f(p.Loc("uHaze"), plan.haze);
     glUniform1f(p.Loc("uGodRayStrength"), plan.godRays ? s.godRayStrength : 0.0f);
     glUniform1f(p.Loc("uShadowDistance"), s.shadowDistance);
+    SetCloudUniforms(p, frame);
+    glUniform1i(p.Loc("uBeamCount"), 0);
+    if (plan.beams) {
+        SetBeamUniforms(p, frame);
+    }
     DrawFullscreen(mFog.fbo, mFog.Color().width, mFog.Color().height);
 }
 
@@ -1828,6 +1860,7 @@ void PostFxOGL::Apply(const FramebufferOGL& target, const PostFxFrame& frame) {
         mSurfaceNormalsValid = mGBufferValid && frame.surfaceNormals;
         mKeptValid = false;
         mFloatLight = false;
+        AdvanceClouds(frame);
         PostFxOpaquePlan plan = PlanOpaqueStage(frame, mMapsValid);
         if (plan.Any()) {
             SavedState saved = BeginStage(frame);

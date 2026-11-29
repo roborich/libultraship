@@ -272,6 +272,7 @@ bool InterpreterPostFx::BuildFrame(int stage, const PostFxParams* params, PostFx
     frame.fogColor[2] = rdp->fog_color.b / 255.0f;
     mCapture.FillFrame(frame);
     PostFxInterpolatePointLights(frame, *params, mGfx.mInterpolationT);
+    PostFxInterpolateBeams(frame, *params, mGfx.mInterpolationT);
     return true;
 }
 

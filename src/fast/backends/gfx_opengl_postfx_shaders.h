@@ -762,6 +762,9 @@ void main() {
     if (uShadowsOn > 0.5 && uHasSun > 0.5) {
         visibility = SunVisibility(pos.xyz, n, litModel, noise);
     }
+    if (uHasSun > 0.5) {
+        visibility *= CloudShadow(pos.xyz);
+    }
     if (uAoOn > 0.5 || uBounceOn > 0.5) {
         outBounce = BounceAndAo(pos, n, noise);
     }
@@ -1024,7 +1027,8 @@ void main() {
 }
 )";
 
-// World stage, pass 0: ground mist, the glow of local lights in the air and volumetric sun light, at half resolution.
+// World stage, pass 0: ground mist, the glow of local lights and searchlight beams in the air and volumetric sun light,
+// at half resolution.
 // rgb = light scattered toward the eye, a = transmittance (how much of the scene still shows through).
 static const char* kFogFs = R"(
 uniform sampler2D uSceneDepth;
@@ -1099,7 +1103,8 @@ vec4 MarchMist(vec3 dir, float sceneDist, float noise, float atlasTexel) {
         }
         vec3 light = ambient;
         if (sun) {
-            light += sunLight * (uShadowsValid > 0.5 ? FarCascadeTap(uShadowMap, p, atlasTexel) : 1.0);
+            float shadow = uShadowsValid > 0.5 ? FarCascadeTap(uShadowMap, p, atlasTexel) : 1.0;
+            light += sunLight * shadow * CloudShadow(p);
         }
         float absorbed = 1.0 - exp(-density * stepLen);
         scatter += trans * absorbed * light;
@@ -1108,14 +1113,15 @@ vec4 MarchMist(vec3 dir, float sceneDist, float noise, float atlasTexel) {
     return vec4(scatter, trans);
 }
 
-// Sun light scattered toward the eye by the air it passes through, where the shadow map lets it
+// Sun light scattered toward the eye by the air it passes through, where the shadow map and the clouds let it
 vec3 GodRays(vec3 dir, float sceneDist, float noise, float atlasTexel) {
     const int STEPS = 20;
     float maxDist = min(sceneDist, uShadowDistance);
     float stepLen = maxDist / float(STEPS);
     float lit = 0.0;
     for (int i = 0; i < STEPS; i++) {
-        lit += FarCascadeTap(uShadowMap, uEye + dir * (stepLen * (float(i) + noise)), atlasTexel);
+        vec3 p = uEye + dir * (stepLen * (float(i) + noise));
+        lit += FarCascadeTap(uShadowMap, p, atlasTexel) * CloudShadow(p);
     }
     float phase = Phase(0.55, dot(dir, uLightDir)) / (4.0 * PI);
     float density = 1.0 - exp(-maxDist / (uShadowDistance * 1.5));
@@ -1141,6 +1147,9 @@ void main() {
     }
     if (uGodRayStrength > 0.0) {
         fragColor.rgb += GodRays(ray.dir, ray.dist, noise, atlasTexel);
+    }
+    if (uBeamCount > 0) {
+        fragColor.rgb += Beams(ray.dir, ray.dist);
     }
 }
 )";

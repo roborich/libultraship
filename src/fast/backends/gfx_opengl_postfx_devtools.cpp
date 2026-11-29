@@ -114,6 +114,15 @@ void PostFxDevTools::LogFrame(const PostFxFrame& frame) {
                 l[1], l[2], frame.eye[0], frame.eye[1], frame.eye[2], frame.casterVertCount / 3,
                 frame.params->numWaterPlanes);
     SPDLOG_INFO("PostFx: caster chunks {} cutout batches {}", frame.casterChunkCount, frame.cutoutBatchCount);
+    const PostFxSky& sky = frame.params->sky;
+    SPDLOG_INFO("PostFx: cloud cover {:.2f} at y {:.0f}, stars {:.2f}, beams {}", sky.cloudCover, sky.cloudBaseY,
+                sky.starAmount, sky.numBeams);
+    for (int i = 0; i < sky.numBeams; i++) {
+        const PostFxBeam& b = sky.beams[i];
+        SPDLOG_INFO(
+            "PostFx: beam from ({:.0f}, {:.0f}, {:.0f}) along ({:.2f}, {:.2f}, {:.2f}), {:.0f} long, color {:.2f}",
+            b.origin[0], b.origin[1], b.origin[2], b.dir[0], b.dir[1], b.dir[2], b.length, b.color[0]);
+    }
 }
 
 // Timer queries and BGRA readback are desktop GL only

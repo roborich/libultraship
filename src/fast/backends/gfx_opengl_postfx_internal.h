@@ -27,6 +27,7 @@ enum PostFxTextureUnit {
     kUnitKept,
     kUnitNoise,
     kUnitGrassFloor,
+    kUnitCloud,
     kUnitCount,
     // The grass passes' own textures, on units their programs read nothing else from
     kUnitGroundTex0 = kUnitScene,
@@ -34,6 +35,9 @@ enum PostFxTextureUnit {
     kUnitGroundColor = kUnitScene,
     kUnitGroundData = kUnitDepth,
 };
+
+// Sets how far the bound texture's filtering stretches along a squeezed axis, up to what the driver supports
+void PostFxSetAnisotropy(float wanted);
 
 // The clump layout and constants the grass shader is compiled with, from the backend's
 const char* GrassShaderDefines();
