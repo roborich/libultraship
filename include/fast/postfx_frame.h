@@ -50,6 +50,35 @@ struct PostFxCutoutBatch {
 // x, y, z, u, v, then the emulated clamp bound for u and v (0 when that axis isn't clamped)
 constexpr size_t kPostFxCutoutVertexFloats = 7;
 
+// How a run of ground triangles colors itself: its textures mixed and tinted as the game's combiner does
+struct PostFxGroundMaterial {
+    uint32_t textures[2]; // 0 for a texture the combiner doesn't read
+    float texture1Share;  // How much of texture 1 mixes into texture 0
+    float tint[3];        // Constant color the textures are multiplied by
+    bool overlay;         // Drawn over the ground below it, covering it by texture 0's alpha
+
+    bool operator==(const PostFxGroundMaterial& o) const {
+        return textures[0] == o.textures[0] && textures[1] == o.textures[1] && texture1Share == o.texture1Share &&
+               tint[0] == o.tint[0] && tint[1] == o.tint[1] && tint[2] == o.tint[2] && overlay == o.overlay;
+    }
+};
+
+// A run of ground triangles sharing a material
+struct PostFxGroundBatch {
+    PostFxGroundMaterial material;
+    size_t firstVert;
+    size_t vertCount;
+};
+
+// x, y, z, texture 0's u and v, texture 1's u and v, then the game's lit vertex color
+constexpr size_t kPostFxGroundVertexFloats = 10;
+
+struct PostFxGroundVertex {
+    float world[3];
+    float uv[2][2];
+    float shade[3];
+};
+
 // Everything a post-fx stage needs from the interpreter, in the GL clip conventions the geometry was drawn with.
 // Matrices are N64 row-vector order (clip = [x y z 1] * m), so they upload to GLSL as-is for `m * v`.
 struct PostFxFrame {
@@ -70,6 +99,11 @@ struct PostFxFrame {
     size_t cutoutVertCount;
     const PostFxCutoutBatch* cutoutBatches;
     size_t cutoutBatchCount;
+    // The ground the world drew so far, which grass grows from. kPostFxGroundVertexFloats per vertex.
+    const float* groundVerts;
+    size_t groundVertCount;
+    const PostFxGroundBatch* groundBatches;
+    size_t groundBatchCount;
     // params' point lights at this rendered frame's point between game ticks
     int numPointLights;
     PostFxPointLight pointLights[POSTFX_MAX_POINT_LIGHTS];
@@ -110,6 +144,11 @@ inline bool PostFxWantsSurfaceNormals(const PostFxParams& p) {
 
 inline bool PostFxWantsMaterialMaps(const PostFxSettings& s) {
     return s.materialMaps && (s.normalMaps || s.specularMaps);
+}
+
+inline bool PostFxWantsGrass(const PostFxParams& p) {
+    return p.settings.grass && p.settings.grassDensity > 0.0f && p.settings.grassHeight > 0.0f &&
+           p.groundMtx != nullptr && p.numGrassFloorTris > 0;
 }
 
 } // namespace Fast

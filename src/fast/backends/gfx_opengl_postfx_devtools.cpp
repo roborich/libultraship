@@ -81,6 +81,18 @@ void PostFxDevTools::EndStage(PostFxOGL& fx, const FramebufferOGL& target, const
     }
 }
 
+void PostFxDevTools::BeginGrass() {
+    if (!mCaptureDir.empty()) {
+        BeginTiming(mTimers[2]);
+    }
+}
+
+void PostFxDevTools::EndGrass() {
+    if (!mCaptureDir.empty()) {
+        EndTiming(mTimers[2]);
+    }
+}
+
 PostFxDevTools::StageTimer& PostFxDevTools::Timer(int stage) {
     return mTimers[stage == POSTFX_STAGE_OPAQUE_END ? 0 : 1];
 }
@@ -131,9 +143,12 @@ void PostFxDevTools::LogTimings() {
     }
     auto now = std::chrono::steady_clock::now();
     double seconds = std::chrono::duration<double>(now - mLastReport).count();
-    SPDLOG_INFO("PostFx: opaque stage {:.2f} ms, world stage {:.2f} ms (GPU avg over {} frames), {:.0f} fps",
-                mTimers[0].totalMs / mTimers[0].samples, mTimers[1].totalMs / std::max(mTimers[1].samples, 1),
-                mTimers[0].samples, mFramesSinceReport / std::max(seconds, 1e-6));
+    SPDLOG_INFO(
+        "PostFx: opaque stage {:.2f} ms, world stage {:.2f} ms, grass {:.2f} ms (GPU avg over {} frames), {:.0f} "
+        "fps",
+        mTimers[0].totalMs / mTimers[0].samples, mTimers[1].totalMs / std::max(mTimers[1].samples, 1),
+        mTimers[2].totalMs / std::max(mTimers[2].samples, 1), mTimers[0].samples,
+        mFramesSinceReport / std::max(seconds, 1e-6));
     mLastReport = now;
     mFramesSinceReport = 0;
     for (StageTimer& timer : mTimers) {

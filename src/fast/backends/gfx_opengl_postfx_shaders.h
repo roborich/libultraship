@@ -449,18 +449,21 @@ GBufferTexel GBufferAt(ivec2 p) {
 
 // The normal the surface is lit with. Lit models have their own, smooth across their faces, where the one from depth
 // is flat on each face and would show every one of them. Double-sided faces seen from behind have theirs turned away,
-// so it is turned to the side the flat one faces. litModel is set where the normal is the model's.
+// so it is turned to the side the flat one faces. Grass, too thin for a normal from depth, writes one already turned
+// (alpha 2/3). litModel is set where the normal is the model's.
 vec3 SurfaceNormal(sampler2D depthTex, ivec2 p, vec4 pos, out bool litModel) {
-    vec3 faceNormal = ReconstructNormal(depthTex, p, pos);
     vec4 model = uSurfaceNormalsValid > 0.5 ? texelFetch(uGBufferSurfaceNormal, p, 0) : vec4(0.0);
     vec3 n = model.rgb * 2.0 - 1.0;
     float len2 = dot(n, n);
     litModel = model.a > 0.0 && len2 >= 0.25;
     if (!litModel) {
-        return faceNormal;
+        return ReconstructNormal(depthTex, p, pos);
     }
     n *= inversesqrt(len2);
-    return dot(n, faceNormal) < 0.0 ? -n : n;
+    if (model.a < 0.9) {
+        return n;
+    }
+    return dot(n, ReconstructNormal(depthTex, p, pos)) < 0.0 ? -n : n;
 }
 
 // How far down its normal map's heights the surface lies, from 0 at the top to 1 at the deepest, and the line the map's

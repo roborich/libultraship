@@ -235,6 +235,7 @@ struct LoadedVertex {
     float world[3];  // Only filled while post-fx captures the world
     float normal[3]; // World-space normal of a lit vertex, likewise; zero for one that isn't lit
     bool billboard;  // Transformed by a camera-facing matrix, likewise
+    bool ground;     // Drawn with the matrix the scene's rooms use, likewise
     float u, v;
     struct RGBA color;
     uint8_t clip_rej;
@@ -253,6 +254,7 @@ struct RawTexMetadata {
 struct RSP {
     float modelview_matrix_stack[11][4][4];
     bool modelview_billboard[11]; // That level includes a post-fx billboard matrix
+    bool modelview_ground[11];    // That level is the post-fx ground matrix itself
     uint8_t modelview_matrix_stack_size;
 
     float MP_matrix[4][4];

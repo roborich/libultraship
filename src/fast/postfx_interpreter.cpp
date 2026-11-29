@@ -4,6 +4,7 @@
 #include "fast/postfx_backend.h"
 
 #include <cmath>
+#include <utility>
 
 namespace Fast {
 
@@ -29,6 +30,47 @@ CasterKind ClassifyCaster(uint32_t geometryMode, uint32_t otherModeL) {
 // it as cleared, which reads as no material map.
 bool DrawsWithDefaultShader(const ColorCombiner* comb) {
     return ShaderIdUnmask(comb->shader_id1) == -1;
+}
+
+// Ground this steep or steeper is a slope grass doesn't take to
+constexpr float kMinGroundUp = 0.5f;
+
+// A triangle's facing from its lit vertices' normals, or else from its winding: the game's front faces turn
+// counter-clockwise
+float UpFacing(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3) {
+    float n[3];
+    for (int j = 0; j < 3; j++) {
+        n[j] = v1->normal[j] + v2->normal[j] + v3->normal[j];
+    }
+    if (n[0] == 0.0f && n[1] == 0.0f && n[2] == 0.0f) {
+        float a[3], b[3];
+        for (int j = 0; j < 3; j++) {
+            a[j] = v2->world[j] - v1->world[j];
+            b[j] = v3->world[j] - v1->world[j];
+        }
+        n[0] = a[1] * b[2] - a[2] * b[1];
+        n[1] = a[2] * b[0] - a[0] * b[2];
+        n[2] = a[0] * b[1] - a[1] * b[0];
+    }
+    float len = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    return len > 0.0f ? n[1] / len : 0.0f;
+}
+
+// How the game's combiner mixes and tints the ground's textures, for the forms rooms draw their ground with: one
+// texture, perhaps tinted by the primitive color, or two blended by the primitive LOD fraction
+PostFxGroundMaterial GroundMaterial(const RDP& rdp, uint32_t textures[2], bool overlay) {
+    uint32_t rgb = (uint32_t)(rdp.combine_mode & 0xFFFF);
+    uint32_t a = rgb & 0xF, b = (rgb >> 4) & 0xF, c = (rgb >> 8) & 0x1F, d = (rgb >> 13) & 7;
+    PostFxGroundMaterial m = { { textures[0], 0 }, 0.0f, { 1.0f, 1.0f, 1.0f }, overlay };
+    if (a == G_CCMUX_TEXEL1 && b == G_CCMUX_TEXEL0 && c == G_CCMUX_PRIM_LOD_FRAC && d == G_CCMUX_TEXEL0) {
+        m.textures[1] = textures[1];
+        m.texture1Share = rdp.prim_lod_fraction / 255.0f;
+    } else if (a == G_CCMUX_TEXEL0 && c == G_CCMUX_PRIMITIVE) {
+        m.tint[0] = rdp.prim_color.r / 255.0f;
+        m.tint[1] = rdp.prim_color.g / 255.0f;
+        m.tint[2] = rdp.prim_color.b / 255.0f;
+    }
+    return m;
 }
 
 // The camera's world position, which the view matrix moves to the origin while only rotating around it
@@ -101,12 +143,21 @@ void InterpreterPostFx::Run(int stage, const PostFxParams* params) {
         BeginWorld(params);
         return;
     }
-    if (stage == POSTFX_STAGE_OPAQUE_END) {
-        EndOpaque();
-    }
     PostFxFrame frame{};
+    if (stage == POSTFX_STAGE_OPAQUE_END) {
+        // Grass is drawn as part of the opaque world, into its G-buffer, from the ground the last world mapped
+        if (PostFxWantsGrass(*params) && BuildFrame(stage, params, frame)) {
+            mBackend->DrawPostFxGrass(mGfx.mRendersToFb ? mGfx.mGameFb : 0, frame);
+        }
+        EndOpaque();
+    } else if (stage == POSTFX_STAGE_WORLD_END) {
+        mCapture.EndWorld();
+    }
     if (BuildFrame(stage, params, frame)) {
         mBackend->ApplyPostFx(mGfx.mRendersToFb ? mGfx.mGameFb : 0, frame);
+        if (stage == POSTFX_STAGE_WORLD_END && PostFxWantsGrass(*params)) {
+            mBackend->PreparePostFxGrass(frame);
+        }
     }
 }
 
@@ -203,7 +254,35 @@ PostFxTriangle InterpreterPostFx::ClassifyTriangle(const LoadedVertex* v1, const
         }
         tri.captureCutout = caster == CasterKind::Cutout;
     }
+    tri.captureGround = mCapture.CapturingGround() && IsGround(v1, v2, v3);
     return tri;
+}
+
+// Upward-facing surfaces of the scene's rooms, near enough to the camera for grass to reach
+bool InterpreterPostFx::IsGround(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3) const {
+    return v1->ground && v2->ground && v3->ground && UpFacing(v1, v2, v3) >= kMinGroundUp &&
+           mCapture.GroundInReach(v1->world, v2->world, v3->world);
+}
+
+// The combiner reads texture 0, texture 1 or both. The one it reads alone is captured as texture 0.
+void InterpreterPostFx::AddGround(const PostFxTriangle& tri, const bool usedTextures[2], PostFxGroundVertex verts[3]) {
+    const RenderingState& state = mGfx.mRenderingState;
+    uint32_t textures[2] = {};
+    for (int i = 0; i < 2; i++) {
+        if (usedTextures[i] && state.mTextures[i] != nullptr) {
+            textures[i] = state.mTextures[i]->second.texture_id;
+        }
+    }
+    if (textures[0] == 0) {
+        std::swap(textures[0], textures[1]);
+        for (int i = 0; i < 3; i++) {
+            std::swap(verts[i].uv[0], verts[i].uv[1]);
+        }
+    }
+    if (textures[0] == 0) {
+        return;
+    }
+    mCapture.AddGround(GroundMaterial(*mGfx.mRdp, textures, !tri.opaqueSurface), verts);
 }
 
 const MaterialMaps* InterpreterPostFx::FindMaterialMaps(std::string_view texPath) {

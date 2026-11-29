@@ -3,6 +3,8 @@
 #include "fast/backends/gfx_opengl_postfx.h"
 #include "gfx_opengl_postfx_devtools.h"
 #include "gfx_opengl_postfx_shaders.h"
+#include "gfx_opengl_postfx_grass_shaders.h"
+#include "gfx_opengl_postfx_internal.h"
 
 #include <algorithm>
 #include <cmath>
@@ -27,29 +29,6 @@ constexpr const char* kVersionHeader = "#version 300 es\nprecision highp float;\
 #else
 constexpr const char* kVersionHeader = "#version 330 core\n#define DEPTH_SCALE 1.0\n";
 #endif
-
-// Texture units, each read under one sampler name
-enum Unit {
-    kUnitScene,
-    kUnitDepth,
-    kUnitShadowMap,
-    kUnitOpaqueDepth,
-    kUnitLight,
-    kUnitBounce,
-    kUnitPointShadow,
-    kUnitPointShadowMap,
-    kUnitFog,
-    kUnitSkyMap,
-    kUnitGBufferNormal,
-    kUnitGBufferMaterial,
-    kUnitGBufferSurfaceNormal,
-    kUnitGBufferRelief,
-    kUnitBloom,
-    kUnitShadowRaw,
-    kUnitKept,
-    kUnitNoise,
-    kUnitCount,
-};
 
 struct SamplerUnit {
     const char* name;
@@ -81,6 +60,11 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uShadowRaw", kUnitShadowRaw },
     { "uKept", kUnitKept },
     { "uNoiseTex", kUnitNoise },
+    { "uGroundTex0", kUnitScene },
+    { "uGroundTex1", kUnitDepth },
+    { "uGroundColor", kUnitScene },
+    { "uGroundData", kUnitDepth },
+    { "uGrassFloor", kUnitGrassFloor },
 };
 
 constexpr int kMinShadowMapSize = 512;
@@ -232,9 +216,11 @@ void CubeFaceViewProj(Vec3 eye, int face, float tanHalfFov, float zNear, float z
     }
 }
 
+} // namespace
+
 // Whether any of a box may show in a view (column-major clip matrix). A depth-clamped view flattens what lies outside
 // its depth range onto it instead of dropping it, so only its sides cull.
-bool BoxVisible(const float m[16], const PostFxBounds& b, bool depthClamped) {
+bool PostFxBoxVisible(const float m[16], const PostFxBounds& b, bool depthClamped) {
     int outside[6] = {};
     for (int corner = 0; corner < 8; corner++) {
         float x = corner & 1 ? b.max[0] : b.min[0];
@@ -252,6 +238,8 @@ bool BoxVisible(const float m[16], const PostFxBounds& b, bool depthClamped) {
     int planes = depthClamped ? 4 : 6;
     return std::none_of(outside, outside + planes, [](int count) { return count == 8; });
 }
+
+namespace {
 
 // Whether a sphere may show in the camera's view, tested against the sides of its frustum. viewProj is in the
 // interpreter's row-vector order.
@@ -504,6 +492,9 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mBloomUpProgram{ "bloom_up", PostFxShaders::kFullscreenVs, PostFxShaders::kBloomUpFs, 0 },
       mFinalProgram{ "final", PostFxShaders::kFullscreenVs, PostFxShaders::kFinalFs, kCore },
       mCopyProgram{ "copy", PostFxShaders::kFullscreenVs, PostFxShaders::kCopyFs, 0 },
+      mGroundMapProgram{ "ground_map", PostFxShaders::kGroundMapVs, PostFxShaders::kGroundMapFs, 0 },
+      mGrassProgram{ "grass", PostFxShaders::kGrassVs, PostFxShaders::kGrassFs, 0 },
+      mGrassFloorProgram{ "grass_floor", PostFxShaders::kGrassFloorVs, PostFxShaders::kGrassFloorFs, 0 },
       mPrograms{ &mShadowProgram,
                  &mShadowCutoutProgram,
                  &mGBufferResolveProgram,
@@ -516,7 +507,10 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                  &mBloomDownProgram,
                  &mBloomUpProgram,
                  &mFinalProgram,
-                 &mCopyProgram },
+                 &mCopyProgram,
+                 &mGroundMapProgram,
+                 &mGrassProgram,
+                 &mGrassFloorProgram },
       mStartTime(std::chrono::steady_clock::now()), mDevTools(std::make_unique<PostFxDevTools>()) {
     static_assert(kUnitCount <= 24, "SavedState::boundTextures holds 24 units");
 }
@@ -725,6 +719,7 @@ void PostFxOGL::CompileProgram(Program& p) {
     glBindAttribLocation(program, 0, "aPos");
     glBindAttribLocation(program, 1, "aUv");
     glBindAttribLocation(program, 2, "aClamp");
+    glBindAttribLocation(program, 3, "aShade");
     glLinkProgram(program);
     glDeleteShader(vsId);
     glDeleteShader(fsId);
@@ -944,7 +939,8 @@ float PostFxOGL::Seconds() const {
 void PostFxOGL::ReleaseIdleTargets() {
     float now = Seconds();
     auto idle = [now](float lastUsed) { return now - lastUsed > kIdleTargetSeconds; };
-    for (Target* t : { &mOpaqueScene, &mWorldScene, &mLighting, &mLit, &mFog, &mPingA, &mPingB }) {
+    for (Target* t :
+         { &mOpaqueScene, &mWorldScene, &mLighting, &mLit, &mFog, &mPingA, &mPingB, &mGroundMap, &mGrassFloorMap }) {
         if (t->fbo != 0 && idle(t->lastUsed)) {
             DestroyTarget(*t);
         }
@@ -1054,7 +1050,7 @@ void PostFxOGL::DrawCasters(const PostFxFrame& frame, const float viewProj[16], 
     size_t chunkCount = pointLight ? frame.pointCasterChunkCount : frame.casterChunkCount;
     for (size_t i = 0; i < chunkCount; i++) {
         const PostFxCasterChunk& chunk = frame.casterChunks[i];
-        if (BoxVisible(viewProj, chunk.bounds, depthClamped)) {
+        if (PostFxBoxVisible(viewProj, chunk.bounds, depthClamped)) {
             solid.Add(chunk.firstVert, chunk.vertCount);
         }
     }
@@ -1071,7 +1067,7 @@ void PostFxOGL::DrawCasters(const PostFxFrame& frame, const float viewProj[16], 
     uint32_t boundTexture = 0;
     for (size_t i = 0; i < frame.cutoutBatchCount; i++) {
         const PostFxCutoutBatch& batch = frame.cutoutBatches[i];
-        if ((pointLight && batch.billboard) || !BoxVisible(viewProj, batch.bounds, depthClamped)) {
+        if ((pointLight && batch.billboard) || !PostFxBoxVisible(viewProj, batch.bounds, depthClamped)) {
             continue;
         }
         if (batch.textureId != boundTexture) {

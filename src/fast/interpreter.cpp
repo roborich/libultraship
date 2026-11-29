@@ -1522,6 +1522,7 @@ void Interpreter::GfxSpMatrix(uint8_t parameters, const int32_t* addr) {
     const int8_t mtx_push = get_attr(MTX_PUSH);
 
     bool billboard = mPostFx->IsBillboardMatrix(addr);
+    bool ground = mPostFx->IsGroundMatrix(addr);
 
     if (parameters & mtx_projection) {
         if (parameters & mtx_load) {
@@ -1536,16 +1537,20 @@ void Interpreter::GfxSpMatrix(uint8_t parameters, const int32_t* addr) {
                    mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 2], sizeof(matrix));
             mRsp->modelview_billboard[mRsp->modelview_matrix_stack_size - 1] =
                 mRsp->modelview_billboard[mRsp->modelview_matrix_stack_size - 2];
+            mRsp->modelview_ground[mRsp->modelview_matrix_stack_size - 1] =
+                mRsp->modelview_ground[mRsp->modelview_matrix_stack_size - 2];
         }
         if (parameters & mtx_load) {
             if (mRsp->modelview_matrix_stack_size == 0)
                 ++mRsp->modelview_matrix_stack_size;
             memcpy(mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1], matrix, sizeof(matrix));
             mRsp->modelview_billboard[mRsp->modelview_matrix_stack_size - 1] = billboard;
+            mRsp->modelview_ground[mRsp->modelview_matrix_stack_size - 1] = ground;
         } else {
             MatrixMul(mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1], matrix,
                       mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1]);
             mRsp->modelview_billboard[mRsp->modelview_matrix_stack_size - 1] |= billboard;
+            mRsp->modelview_ground[mRsp->modelview_matrix_stack_size - 1] = false;
         }
         mRsp->lights_changed = 1;
     }
@@ -1622,6 +1627,7 @@ void Interpreter::GfxSpVertex(size_t n_vertices, size_t dest_index, const F3DVtx
         if (postFxWorld) {
             memcpy(d->world, world_pos, sizeof(world_pos));
             d->billboard = mRsp->modelview_billboard[mRsp->modelview_matrix_stack_size - 1];
+            d->ground = mRsp->modelview_ground[mRsp->modelview_matrix_stack_size - 1];
             PostFxWorldNormal(mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1],
                               (mRsp->geometry_mode & G_LIGHTING) ? vn->n : nullptr, d->normal);
         }
@@ -1846,9 +1852,9 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
         }
     }
 
-    // Hidden cutout triangles still need their texture and coordinates for the post-fx shadow map, so they go through
-    // the usual setup while capturing and are dropped from the vertex buffer afterwards
-    bool shadowOnly = offscreen && postFx.captureCutout;
+    // Hidden cutout and ground triangles still need their textures and coordinates for the post-fx shadow map and
+    // grass, so they go through the usual setup while capturing and are dropped from the vertex buffer afterwards
+    bool shadowOnly = offscreen && (postFx.captureCutout || postFx.captureGround);
     if (offscreen && !shadowOnly) {
         return;
     }
@@ -2122,6 +2128,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
     struct GfxClipParameters clip_parameters = mRapi->GetClipParameters();
     size_t triVboStart = mBufVboLen;
     PostFxCutoutVertex cutoutTri[3];
+    PostFxGroundVertex groundTri[3] = {};
 
     for (int i = 0; i < 3; i++) {
         float z = v_arr[i]->z, w = v_arr[i]->w;
@@ -2186,6 +2193,10 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
                 mBufVbo[mBufVboLen++] = clampV;
             }
 
+            if (postFx.captureGround) {
+                groundTri[i].uv[t][0] = u / tex_width[t];
+                groundTri[i].uv[t][1] = v / tex_height[t];
+            }
             if (t == 0 && postFx.captureCutout) {
                 cutoutTri[i] = { { v_arr[i]->world[0], v_arr[i]->world[1], v_arr[i]->world[2] },
                                  u / tex_width[t],
@@ -2193,6 +2204,13 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
                                  clampU,
                                  clampV };
             }
+        }
+
+        if (postFx.captureGround) {
+            std::copy(v_arr[i]->world, v_arr[i]->world + 3, groundTri[i].world);
+            groundTri[i].shade[0] = v_arr[i]->color.r / 255.0f;
+            groundTri[i].shade[1] = v_arr[i]->color.g / 255.0f;
+            groundTri[i].shade[2] = v_arr[i]->color.b / 255.0f;
         }
 
         if (use_fog) {
@@ -2328,6 +2346,9 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
 
     if (postFx.captureCutout && usedTextures[0] && mRenderingState.mTextures[0] != nullptr) {
         mPostFx->AddCutout(mRenderingState.mTextures[0]->second.texture_id, v_arr[0]->billboard, cutoutTri);
+    }
+    if (postFx.captureGround) {
+        mPostFx->AddGround(postFx, usedTextures, groundTri);
     }
     if (shadowOnly) {
         mBufVboLen = triVboStart;

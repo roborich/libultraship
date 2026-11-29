@@ -19,6 +19,7 @@ struct ShaderProgram;
 struct PostFxTriangle {
     bool opaqueSurface = false; // Depth-writing and unblended: it fills the G-buffer and casts shadows
     bool captureCutout = false; // An alpha-tested shadow caster, captured with its texture coordinates
+    bool captureGround = false; // Ground grass may grow from, captured with its textures and color
 };
 
 // What a triangle writes to the G-buffer: its model's own normal and its texture's LabPBR maps
@@ -56,9 +57,12 @@ class InterpreterPostFx {
     bool IsBillboardMatrix(const void* addr) const {
         return mCapture.IsBillboardMatrix(addr);
     }
-    // Shadow casters and the G-buffer's surfaces need world positions and normals
+    bool IsGroundMatrix(const void* addr) const {
+        return mCapture.IsGroundMatrix(addr);
+    }
+    // Shadow casters, the ground and the G-buffer's surfaces need world positions and normals
     bool WantsWorldPositions() const {
-        return mCapture.CapturingCasters() || mGBufferFb >= 0;
+        return mCapture.CapturingCasters() || mCapture.CapturingGround() || mGBufferFb >= 0;
     }
     const MaterialMaps* FindMaterialMaps(std::string_view texPath);
     void ClearMaterialMaps();
@@ -69,7 +73,8 @@ class InterpreterPostFx {
     // Captures a solid shadow caster before view culling, since geometry outside the view still casts into it
     PostFxTriangle BeginTriangle(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3,
                                  bool offscreenTarget) {
-        if (offscreenTarget || !(mCapture.CapturingCasters() || mCapture.InOpaqueWorld())) {
+        if (offscreenTarget ||
+            !(mCapture.CapturingCasters() || mCapture.InOpaqueWorld() || mCapture.CapturingGround())) {
             return {};
         }
         return ClassifyTriangle(v1, v2, v3);
@@ -77,6 +82,8 @@ class InterpreterPostFx {
     void AddCutout(uint32_t textureId, bool billboard, const PostFxCutoutVertex tri[3]) {
         mCapture.AddCutout(textureId, billboard, tri);
     }
+    // A ground triangle drawn with the current combiner, which reads the textures marked used
+    void AddGround(const PostFxTriangle& tri, const bool usedTextures[2], PostFxGroundVertex verts[3]);
     MaterialDraw SelectMaterialDraw(const ColorCombiner* comb, bool opaqueSurface);
     void BindMaterialMaps(const MaterialDraw& material, int tex, uint8_t cms, uint8_t cmt);
     ShaderProgram* MaterialShaderProgram(const ColorCombiner* comb, uint32_t tm, const MaterialDraw& material);
@@ -87,6 +94,7 @@ class InterpreterPostFx {
 
   private:
     PostFxTriangle ClassifyTriangle(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3);
+    bool IsGround(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3) const;
     void SelectMaterialMaps(const ColorCombiner* comb, MaterialDraw& draw);
     void BindMaterialMap(int slot, uint32_t texture, uint8_t cms, uint8_t cmt);
     uint32_t MapTexture(const MaterialMaps& maps, bool specular);

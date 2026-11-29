@@ -14,8 +14,8 @@ struct PostFxCutoutVertex {
 };
 
 // What the interpreter gathers for post-fx while the world draws, between its G_POSTFX markers: world-space shadow
-// casters, and whether the opaque world is filling the G-buffer with lit models' normals and texture packs' material
-// maps.
+// casters, the ground grass grows from, and whether the opaque world is filling the G-buffer with lit models' normals
+// and texture packs' material maps.
 class PostFxCapture {
   public:
     // Nothing carries over from one frame's display list to the next, or past a world left open
@@ -23,6 +23,8 @@ class PostFxCapture {
     void BeginWorld(const PostFxParams& params, PostFxCaps caps, const float eye[3]);
     // Closes the caster capture; the casters stay readable until the next BeginWorld
     void EndOpaque();
+    // Closes the ground capture, which runs on past the opaque world for the ground's translucent overlays
+    void EndWorld();
 
     bool CapturingCasters() const {
         return mCapturingCasters;
@@ -38,8 +40,19 @@ class PostFxCapture {
         return mCapturingCasters && bytes >= mBillboardMtx && bytes < mBillboardMtx + mBillboardMtxBytes;
     }
 
+    // Whether a matrix is the one the game draws its rooms with
+    bool IsGroundMatrix(const void* addr) const {
+        return mCapturingGround && addr == mGroundMtx;
+    }
+    bool CapturingGround() const {
+        return mCapturingGround;
+    }
+    // Ground beyond the grass's reach isn't kept
+    bool GroundInReach(const float v1[3], const float v2[3], const float v3[3]) const;
+
     void AddCaster(const float v1[3], const float v2[3], const float v3[3], bool billboard);
     void AddCutout(uint32_t textureId, bool billboard, const PostFxCutoutVertex tri[3]);
+    void AddGround(const PostFxGroundMaterial& material, const PostFxGroundVertex tri[3]);
 
     // Lit models write their normals to the G-buffer for the lighting that turns with the surface
     bool SurfaceNormalsOn() const {
@@ -75,6 +88,13 @@ class PostFxCapture {
     void FillFrame(PostFxFrame& frame) const;
 
   private:
+    struct GroundList {
+        std::vector<float> verts; // kPostFxGroundVertexFloats per vertex
+        std::vector<PostFxGroundBatch> batches;
+
+        void Clear();
+    };
+
     struct CasterList {
         std::vector<float> verts;
         std::vector<PostFxCasterChunk> chunks;
@@ -89,6 +109,7 @@ class PostFxCapture {
     static constexpr int kMaterialMapLingerFrames = 60;
 
     bool mCapturingCasters = false;
+    bool mCapturingGround = false;
     bool mOpaqueWorld = false;
     bool mSurfaceNormals = false;
     bool mNormalMaps = false;
@@ -101,6 +122,8 @@ class PostFxCapture {
 
     const uint8_t* mBillboardMtx = nullptr;
     size_t mBillboardMtxBytes = 0;
+    const void* mGroundMtx = nullptr;
+    float mGroundReach = 0.0f;
 
     CasterList mCasters;          // Solid casters; billboards join them when the capture ends
     CasterList mBillboardCasters; // Solid casters drawn with a camera-facing matrix
@@ -110,6 +133,8 @@ class PostFxCapture {
     std::vector<std::pair<uint32_t, size_t>> mCutoutOrder; // Texture and index of each batch, kept for its capacity
     std::vector<float> mSortedCutoutVerts;
     std::vector<PostFxCutoutBatch> mSortedCutoutBatches;
+    // The ground this world draws. Its overlays draw after the opaque world.
+    GroundList mGround;
 };
 
 // Sets the frame's camera from the world-to-clip matrix the geometry was drawn with. False if it can't be inverted.

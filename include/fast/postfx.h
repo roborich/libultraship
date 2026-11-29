@@ -65,6 +65,7 @@ typedef struct PostFxSettings {
     uint8_t normalMaps;   // Their "_n" maps
     uint8_t specularMaps; // Their "_s" maps
     uint8_t parallax;     // Parallax occlusion from normal map heights
+    uint8_t grass;        // Blades of grass growing from grassy ground
     uint8_t debugView;    // PostFxDebugView
 
     int32_t shadowMapSize;
@@ -95,6 +96,13 @@ typedef struct PostFxSettings {
     float normalMapStrength;
     float specularStrength; // Highlights and reflections from material maps
     float parallaxDepth;    // Surface depth that normal map heights span, relative to the default
+    float grassDensity;     // Share of grassy ground that grows a clump, 0 to 1
+    float grassHeight;      // World units a full-grown blade stands
+    float grassWidth;       // Blade width, relative to the default
+    float grassBlades;      // Blades in a full clump, 1 to 8
+    float grassTaper;       // How soon blades narrow toward their tip, relative to the default
+    float grassWind;        // How far the wind sways the blades, 0 for still
+    float grassDistance;    // World units from the camera that grass reaches
 } PostFxSettings;
 
 typedef struct PostFxParams {
@@ -106,6 +114,13 @@ typedef struct PostFxParams {
     // stable point light shadow.
     const void* billboardMtx;
     uint32_t billboardMtxBytes;
+    // The matrix the scene's rooms are drawn with. Upward-facing surfaces drawn with it are the ground grass grows on.
+    const void* groundMtx;
+    // The scene's floors the game treats as grass (its footsteps rustle on them), x y z per corner, 3 corners each.
+    // Grass only grows on drawn ground lying on one of them.
+    const float* grassFloorTris;
+    int32_t numGrassFloorTris;
+    float playerPos[3]; // Where blades of grass bend away from
 
     float lightDir[3]; // Unit vector pointing toward the sun/moon, world space
     float lightColor[3];

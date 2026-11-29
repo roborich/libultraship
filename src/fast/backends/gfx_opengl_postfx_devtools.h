@@ -12,7 +12,7 @@ namespace Fast {
 // Dev aids, off unless their environment variables are set:
 // LUS_POSTFX_SHADER_DIR=<dir> overrides and hot-reloads shaders from <dir>/<name>.glsl
 // LUS_POSTFX_CAPTURE_DIR=<dir> writes the finished world image there as a TGA every few seconds, and logs GPU time
-// per stage and GL errors
+// per stage and for grass, and GL errors
 class PostFxDevTools {
   public:
     PostFxDevTools();
@@ -22,6 +22,9 @@ class PostFxDevTools {
     void ReloadChangedShaders(PostFxOGL& fx);
     void BeginStage(int stage);
     void EndStage(PostFxOGL& fx, const FramebufferOGL& target, const PostFxFrame& frame);
+    // Grass draws apart from the stages, before the opaque one
+    void BeginGrass();
+    void EndGrass();
 
   private:
     struct StageTimer {
@@ -48,7 +51,7 @@ class PostFxDevTools {
     std::string mCaptureDir;
     uint32_t mReloadCheckCounter = 0;
     int mErrorsReported = 0;
-    StageTimer mTimers[2];
+    StageTimer mTimers[3]; // Opaque stage, world stage, grass
     std::chrono::steady_clock::time_point mLastReport = std::chrono::steady_clock::now();
     int mFramesSinceReport = 0;
 };

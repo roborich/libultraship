@@ -28,6 +28,8 @@ class PostFxOGL final : public PostFxBackend {
 
     PostFxCaps GetPostFxCaps() override;
     void ApplyPostFx(int fbId, const PostFxFrame& frame) override;
+    void PreparePostFxGrass(const PostFxFrame& frame) override;
+    void DrawPostFxGrass(int fbId, const PostFxFrame& frame) override;
     bool BeginPostFxGBuffer(int fbId, float parallaxDepth, bool materialMaps) override;
     void EndPostFxGBuffer(int fbId) override;
     void SetPostFxGBufferWrite(bool enable) override;
@@ -168,6 +170,15 @@ class PostFxOGL final : public PostFxBackend {
     bool EnsureWorldTargets(const FramebufferOGL& target, const PostFxWorldPlan& plan);
     void RunWorldStage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxWorldPlan& plan);
     void RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan);
+    // Grass, in gfx_opengl_postfx_grass.cpp
+    void EnsureGroundBuffers();
+    bool RenderGroundMap(const PostFxFrame& frame);
+    void DrawGroundBatches(const PostFxFrame& frame, bool overlays);
+    void DrawGrassFloors(const PostFxParams& params);
+    void MarkGroundTiles(const PostFxFrame& frame);
+    void FindGrassTiles(const PostFxFrame& frame);
+    void DrawGrass(const FramebufferOGL& target, const PostFxFrame& frame);
+
     GLuint RunWorldPass(const PostFxFrame& frame, const PostFxWorldPlan& plan, GLuint source, Target& dest);
     GLuint RunDof(const PostFxFrame& frame, GLuint source, Target& dest);
     GLuint RunBloom(GLuint source, float threshold);
@@ -191,7 +202,10 @@ class PostFxOGL final : public PostFxBackend {
     Program mBloomUpProgram;
     Program mFinalProgram;
     Program mCopyProgram;
-    std::array<Program*, 13> mPrograms;
+    Program mGroundMapProgram;
+    Program mGrassProgram;
+    Program mGrassFloorProgram;
+    std::array<Program*, 16> mPrograms;
 
     GLuint mVao = 0;
     Texture mNoise;
@@ -257,6 +271,27 @@ class PostFxOGL final : public PostFxBackend {
     uint32_t mFrame = 0;
     std::chrono::steady_clock::time_point mStartTime;
     float mTime = 0.0f; // Seconds, for animated effects
+
+    // The ground around the camera from straight above, which grass grows from: [0] its grassy color and [1] its
+    // height, grassiness and the height of the grass floor under it
+    Target mGroundMap;
+    // The scene's grass floors from straight above: their height, under the ground map's center
+    Target mGrassFloorMap;
+    bool mGroundMapValid = false;
+    float mGroundMapCenter[3] = {};
+    float mGroundMapHalfSize = 0.0f;
+    // The map's grid of tiles, marking those with ground, and the ground's height range
+    struct GroundTiles {
+        int first[2] = {};
+        int count = 0;
+        std::vector<uint8_t> hasGround;
+        float minY = 0.0f, maxY = 0.0f;
+    } mGroundTiles;
+    GLuint mGroundVao = 0;
+    GLuint mGroundVbo = 0;
+    GLuint mGrassFloorVao = 0;
+    GLuint mGrassFloorVbo = 0;
+    std::vector<float> mGrassTiles; // World x and z of each tile of cells grass may grow in this frame
 
     std::unique_ptr<PostFxDevTools> mDevTools;
 };
