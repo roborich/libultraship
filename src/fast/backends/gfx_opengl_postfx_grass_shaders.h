@@ -120,6 +120,10 @@ uniform float uHeight;
 uniform float uWidth;
 uniform int uBlades;
 uniform float uTaper;
+uniform float uSizeVariation;
+uniform float uPatchSize;
+uniform float uLargeChance;
+uniform float uLargeSize;
 uniform float uWind;
 uniform float uReach;
 uniform vec3 uPlayerPos;
@@ -144,6 +148,7 @@ struct Clump {
     vec2 cellKey;
     vec4 hash;
     vec2 root;
+    bool large; // Grows on its own, larger and fuller than the clumps around it
 };
 
 vec4 Hash4(vec2 p) {
@@ -168,7 +173,25 @@ Clump ClumpAt(int index) {
     c.cellKey = floor(cellOrigin / uCell + 0.5);
     c.hash = Hash4(c.cellKey);
     c.root = cellOrigin + c.hash.xy * uCell;
+    c.large = Hash4(c.cellKey + 91.7).x < uLargeChance;
     return c;
+}
+
+// Smooth noise, 0 to 1: random values on a lattice of unit cells, blended across each cell
+float ValueNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = Hash4(i).x, b = Hash4(i + vec2(1.0, 0.0)).x;
+    float c = Hash4(i + vec2(0.0, 1.0)).x, d = Hash4(i + vec2(1.0, 1.0)).x;
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// Patches of taller and shorter grass: broad noise with finer noise over it, around 1
+float PatchScale(vec2 xz) {
+    vec2 p = xz / uPatchSize;
+    float n = ValueNoise(p) * 0.65 + ValueNoise(p * 2.7 + 17.0) * 0.35;
+    return mix(1.0, 0.35 + 1.3 * n, uSizeVariation);
 }
 
 // The map texel under a point, false off the map's edge (whose texels have no neighbours to slope by)
@@ -194,9 +217,9 @@ vec3 GroundNormal(ivec2 texel) {
     return normalize(vec3(-slope.x, 2.0 * texelWorld, -slope.y));
 }
 
-// Fewer blades further off
-int BladeCount(float dist) {
-    float nearBlades = float(clamp(uBlades, 1, BLADES));
+// Fewer blades further off. Large clumps grow all of theirs.
+int BladeCount(float dist, bool large) {
+    float nearBlades = large ? float(BLADES) : float(clamp(uBlades, 1, BLADES));
     float nearness = 1.0 - smoothstep(uReach * 0.25, uReach * 0.8, dist);
     return int(mix(min(FAR_BLADES, nearBlades), nearBlades, nearness) + 0.5);
 }
@@ -233,8 +256,9 @@ void main() {
         data = texelFetch(uGroundData, texel, 0);
     }
     float grass = data.g;
-    if (data.r < NO_GROUND || clump.hash.z >= uDensity * smoothstep(0.3, 0.7, grass) || reachFade <= 0.0 ||
-        blade >= BladeCount(dist)) {
+    // Large clumps grow wherever the ground is grassy, however sparse the grass around them
+    bool grows = clump.large ? grass >= 0.5 : clump.hash.z < uDensity * smoothstep(0.3, 0.7, grass);
+    if (data.r < NO_GROUND || !grows || reachFade <= 0.0 || blade >= BladeCount(dist, clump.large)) {
         Collapse();
         return;
     }
@@ -249,7 +273,8 @@ void main() {
     float side = k == BLADE_POINTS - 1 ? 0.0 : float(k % 2) * 2.0 - 1.0;
 
     vec4 bladeHash = Hash4(clump.cellKey * 1.37 + float(blade) * 17.13);
-    float clumpScale = uHeight * (0.65 + 0.7 * clump.hash.w) * smoothstep(0.3, 0.8, grass) * reachFade;
+    float clumpScale = uHeight * (0.65 + 0.7 * clump.hash.w) * PatchScale(clump.root) *
+                       (clump.large ? uLargeSize : 1.0) * smoothstep(0.3, 0.8, grass) * reachFade;
     float len = clumpScale * (0.55 + 0.6 * bladeHash.x);
     float width = len * (0.09 + 0.06 * bladeHash.y) * uWidth;
     float angle = float(blade) * GOLDEN_ANGLE + clump.hash.x * 6.2832;

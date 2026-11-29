@@ -94,15 +94,19 @@ typedef struct PostFxSettings {
     float mistHeight; // World units over which the mist thins out above the ground
     float haloStrength;
     float normalMapStrength;
-    float specularStrength; // Highlights and reflections from material maps
-    float parallaxDepth;    // Surface depth that normal map heights span, relative to the default
-    float grassDensity;     // Share of grassy ground that grows a clump, 0 to 1
-    float grassHeight;      // World units a full-grown blade stands
-    float grassWidth;       // Blade width, relative to the default
-    float grassBlades;      // Blades in a full clump, 1 to 8
-    float grassTaper;       // How soon blades narrow toward their tip, relative to the default
-    float grassWind;        // How far the wind sways the blades, 0 for still
-    float grassDistance;    // World units from the camera that grass reaches
+    float specularStrength;   // Highlights and reflections from material maps
+    float parallaxDepth;      // Surface depth that normal map heights span, relative to the default
+    float grassDensity;       // Share of grassy ground that grows a clump, 0 to 1
+    float grassHeight;        // World units a full-grown blade stands
+    float grassWidth;         // Blade width, relative to the default
+    float grassBlades;        // Blades in a full clump, 1 to 8
+    float grassTaper;         // How soon blades narrow toward their tip, relative to the default
+    float grassSizeVariation; // How much clumps' size follows patches of noise over the ground, 0 to 1
+    float grassPatchSize;     // World units across the noise's patches
+    float grassLargeClumps;   // Percent of the grid's cells that grow a large clump of their own
+    float grassLargeSize;     // How much larger large clumps grow
+    float grassWind;          // How far the wind sways the blades, 0 for still
+    float grassDistance;      // World units from the camera that grass reaches
 } PostFxSettings;
 
 typedef struct PostFxParams {

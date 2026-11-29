@@ -45,6 +45,12 @@ void SnapMapCenter(const float eye[3], float halfSize, float center[3]) {
     center[2] = std::floor(eye[2] / texel) * texel;
 }
 
+// How far above the ground the tallest clump can reach: blades grow up to 1.55 times the height, in patches up to 1.65
+// times their usual size, and large clumps larger still
+float TallestClump(const PostFxSettings& s) {
+    return s.grassHeight * 1.6f * (1.0f + 0.65f * s.grassSizeVariation) * std::max(s.grassLargeSize, 1.0f);
+}
+
 // Tiles from the one holding min to the one holding max, relative to the grid's first, clamped to the grid
 void TileRange(float min, float max, int first, int count, int& from, int& to) {
     from = std::max((int)std::floor(min / kGrassTileSize) - first, 0);
@@ -264,7 +270,7 @@ void PostFxOGL::FindGrassTiles(const PostFxFrame& frame) {
     mGrassTiles.clear();
     const GroundTiles& t = mGroundTiles;
     const float reach = frame.params->settings.grassDistance;
-    const float maxY = t.maxY + frame.params->settings.grassHeight * 2.0f;
+    const float maxY = t.maxY + TallestClump(frame.params->settings);
     for (int z = 0; z < t.count; z++) {
         for (int x = 0; x < t.count; x++) {
             if (!t.hasGround[(size_t)z * t.count + x]) {
@@ -318,6 +324,10 @@ void PostFxOGL::SetGrassUniforms(Program& p, const PostFxFrame& frame) {
     glUniform1f(p.Loc("uWidth"), s.grassWidth);
     glUniform1i(p.Loc("uBlades"), (int)std::lround(s.grassBlades));
     glUniform1f(p.Loc("uTaper"), std::max(s.grassTaper, 0.1f));
+    glUniform1f(p.Loc("uSizeVariation"), std::clamp(s.grassSizeVariation, 0.0f, 1.0f));
+    glUniform1f(p.Loc("uPatchSize"), std::max(s.grassPatchSize, 1.0f));
+    glUniform1f(p.Loc("uLargeChance"), std::clamp(s.grassLargeClumps, 0.0f, 100.0f) / 100.0f);
+    glUniform1f(p.Loc("uLargeSize"), std::max(s.grassLargeSize, 1.0f));
     glUniform1f(p.Loc("uWind"), s.grassWind);
     glUniform1f(p.Loc("uReach"), s.grassDistance);
     glUniform3fv(p.Loc("uPlayerPos"), 1, params.playerPos);
