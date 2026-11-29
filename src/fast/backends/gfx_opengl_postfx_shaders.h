@@ -445,13 +445,14 @@ GBufferTexel GBufferAt(ivec2 p) {
 
 // The normal the surface is lit with. Lit models have their own, smooth across their faces, where the one from depth
 // is flat on each face and would show every one of them. Double-sided faces seen from behind have theirs turned away,
-// so it is turned to the side the flat one faces.
-vec3 SurfaceNormal(sampler2D depthTex, ivec2 p, vec4 pos) {
+// so it is turned to the side the flat one faces. litModel is set where the normal is the model's.
+vec3 SurfaceNormal(sampler2D depthTex, ivec2 p, vec4 pos, out bool litModel) {
     vec3 faceNormal = ReconstructNormal(depthTex, p, pos);
     vec4 model = uSurfaceNormalsValid > 0.5 ? texelFetch(uGBufferSurfaceNormal, p, 0) : vec4(0.0);
     vec3 n = model.rgb * 2.0 - 1.0;
     float len2 = dot(n, n);
-    if (model.a <= 0.0 || len2 < 0.25) {
+    litModel = model.a > 0.0 && len2 >= 0.25;
+    if (!litModel) {
         return faceNormal;
     }
     n *= inversesqrt(len2);
@@ -606,6 +607,21 @@ layout(location = 2) out vec4 outPointShadow;
 
 const float SKY_VIEW_DEPTH = 60000.0; // Fits a half float
 const float SELF_SHADOW_START = -0.02; // n.l where a face turned from the sun starts to catch its light
+const float MODEL_SHADOW_FULL = 0.25;  // n.l from which a lit model takes the shadow map's shadows in full
+
+// Faces turned from the light are in their own shadow, whatever the shadow map says. A lit model's own shading already
+// darkens them, so on it shadows fade out as it turns away instead. Its smooth normals also turn away before its flat
+// faces do, which the shadow map would otherwise shade in blotches.
+float SunVisibility(vec3 pos, vec3 n, bool litModel, float noise) {
+    float nDotL = dot(n, uLightDir);
+    if (litModel) {
+        float facing = smoothstep(0.0, MODEL_SHADOW_FULL, nDotL);
+        return facing > 0.0 ? mix(1.0, SampleShadow(uShadowMap, pos, n, noise), facing) : 1.0;
+    }
+    return nDotL > SELF_SHADOW_START
+               ? SampleShadow(uShadowMap, pos, n, noise) * smoothstep(SELF_SHADOW_START, 0.12, nDotL)
+               : 0.0;
+}
 
 // The cube face looking along the major axis of the light-to-point direction
 int CubeFace(vec3 d) {
@@ -725,16 +741,13 @@ void main() {
         return;
     }
 
-    vec3 n = SurfaceNormal(uSceneDepth, p, pos);
+    bool litModel;
+    vec3 n = SurfaceNormal(uSceneDepth, p, pos, litModel);
     float noise = InterleavedGradientNoise(gl_FragCoord.xy);
 
     float visibility = 1.0;
     if (uShadowsOn > 0.5 && uHasSun > 0.5) {
-        // Faces turned from the light are in their own shadow, whatever the shadow map says
-        float nDotL = dot(n, uLightDir);
-        visibility = nDotL > SELF_SHADOW_START
-                         ? SampleShadow(uShadowMap, pos.xyz, n, noise) * smoothstep(SELF_SHADOW_START, 0.12, nDotL)
-                         : 0.0;
+        visibility = SunVisibility(pos.xyz, n, litModel, noise);
     }
     if (uAoOn > 0.5 || uBounceOn > 0.5) {
         outBounce = BounceAndAo(pos, n, noise);
@@ -848,7 +861,8 @@ Surface SurfaceAt(ivec2 p, vec4 pos, GBufferTexel g, vec3 color, bool localLight
     Surface s;
     s.pos = pos.xyz;
     bool needsNormal = HasMaps(g) || localLight || uDebugView == DEBUG_NORMALS;
-    s.n = needsNormal ? SurfaceNormal(uSceneDepth, p, pos) : vec3(0.0, 1.0, 0.0);
+    bool litModel;
+    s.n = needsNormal ? SurfaceNormal(uSceneDepth, p, pos, litModel) : vec3(0.0, 1.0, 0.0);
     s.mapped = MappedNormal(g, s.n);
     s.v = normalize(uEye - pos.xyz);
     s.bumpy = g.normal.a > 0.0;
