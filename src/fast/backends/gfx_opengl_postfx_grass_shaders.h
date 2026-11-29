@@ -40,7 +40,7 @@ void main() {
 static const char* kGroundMapVs = R"(
 in vec3 aPos;
 in vec2 aUv;
-in vec2 aClamp;
+in vec2 aUv1;
 in vec3 aShade;
 uniform vec3 uMapCenter;
 uniform float uMapHalfSize;
@@ -51,7 +51,7 @@ out vec3 vShade;
 out float vHeight;
 void main() {
     vUv0 = aUv;
-    vUv1 = aClamp;
+    vUv1 = aUv1;
     vShade = aShade;
     vHeight = aPos.y - uMapCenter.y;
     gl_Position = vec4((aPos.xz - uMapCenter.xz) / uMapHalfSize, -vHeight / uMapDepthRange, 1.0);
@@ -98,8 +98,10 @@ void main() {
 }
 )";
 
-// Clumps of blades on a grid of cells fixed in the world, generated from the vertex id: BLADES blades of 9 vertices
-// each, joined into one triangle strip by repeating each blade's first and last vertex
+// Clumps of blades on a grid of cells fixed in the world, generated from the vertex id: BLADES blades, each a strip
+// zigzagging up BLADE_ROWS rows to a point, joined into one triangle strip by repeating each blade's first and last
+// vertex (BLADE_VERTS in all). BLADES, BLADE_ROWS, BLADE_VERTS, CLUMPS_PER_INSTANCE, TILES_PER_DRAW and NO_GROUND
+// come from the backend.
 static const char* kGrassVs = R"(
 uniform mat4 uViewProj;
 uniform vec3 uEye;
@@ -110,7 +112,7 @@ uniform sampler2D uGroundColor;
 uniform sampler2D uGroundData;
 uniform vec3 uMapCenter;
 uniform float uMapHalfSize;
-uniform vec2 uTiles[128]; // kGrassTilesPerDraw
+uniform vec2 uTiles[TILES_PER_DRAW];
 uniform float uCell;
 uniform int uTileCells;
 uniform float uDensity;
@@ -125,13 +127,24 @@ out vec3 vColor;
 out vec3 vNormal;
 out float vFog;
 
-const int BLADES = 8;
-const int BLADE_VERTS = 9;
 const int CLUMP_VERTS = BLADES * BLADE_VERTS;
-// Instances are costly on their own, so each draws several clumps, joined into one strip like the blades
-const int CLUMPS_PER_INSTANCE = 16;
+const int BLADE_POINTS = BLADE_VERTS - 2; // Without the repeated ends
 const float GOLDEN_ANGLE = 2.39996;
-const float NO_GROUND = -1000.0;
+// Blades the furthest clumps keep at most
+const float FAR_BLADES = 3.0;
+// A neighbouring texel this many texels' width higher or lower is a step, which the ground's slope ignores
+const float MAX_SLOPE_STEP = 8.0;
+// The player pushes blades aside fully within the first distance, not at all past the second, and not when this far
+// above or below them
+const vec2 PUSH_RANGE = vec2(10.0, 40.0);
+const float PUSH_HEIGHT = 40.0;
+const float PUSH_STRENGTH = 1.2;
+
+struct Clump {
+    vec2 cellKey;
+    vec4 hash;
+    vec2 root;
+};
 
 vec4 Hash4(vec2 p) {
     vec4 p4 = fract(vec4(p.xyxy) * vec4(0.1031, 0.1030, 0.0973, 0.1099));
@@ -146,91 +159,112 @@ void Collapse() {
     vFog = 0.0;
 }
 
-// Ground height at a map texel, NO_GROUND where none was drawn
+// The clump's cell, from the tile it lies in, and where in the cell it roots
+Clump ClumpAt(int index) {
+    int cellsPerTile = uTileCells * uTileCells;
+    int cellIndex = index % cellsPerTile;
+    vec2 cellOrigin = uTiles[index / cellsPerTile] + vec2(cellIndex % uTileCells, cellIndex / uTileCells) * uCell;
+    Clump c;
+    c.cellKey = floor(cellOrigin / uCell + 0.5);
+    c.hash = Hash4(c.cellKey);
+    c.root = cellOrigin + c.hash.xy * uCell;
+    return c;
+}
+
+// The map texel under a point, false off the map's edge (whose texels have no neighbours to slope by)
+bool MapTexel(vec2 xz, out ivec2 texel) {
+    ivec2 mapSize = textureSize(uGroundData, 0);
+    texel = ivec2(floor(((xz - uMapCenter.xz) / (2.0 * uMapHalfSize) + 0.5) * vec2(mapSize)));
+    return all(greaterThanEqual(texel, ivec2(1))) && all(lessThan(texel, mapSize - 1));
+}
+
+// Ground height at a map texel, under NO_GROUND where none was drawn
 float HeightAt(ivec2 texel) {
     return texelFetch(uGroundData, texel, 0).r;
 }
 
-void main() {
-    int clump = gl_InstanceID * CLUMPS_PER_INSTANCE + gl_VertexID / CLUMP_VERTS;
-    int cellsPerTile = uTileCells * uTileCells;
-    int cellIndex = clump % cellsPerTile;
-    vec2 cellOrigin = uTiles[clump / cellsPerTile] + vec2(cellIndex % uTileCells, cellIndex / uTileCells) * uCell;
-    vec2 cellKey = floor(cellOrigin / uCell + 0.5);
-    vec4 clumpHash = Hash4(cellKey);
-    vec2 root = cellOrigin + clumpHash.xy * uCell;
-
-    // The ground under the clump
-    ivec2 mapSize = textureSize(uGroundData, 0);
-    vec2 mapUv = (root - uMapCenter.xz) / (2.0 * uMapHalfSize) + 0.5;
-    ivec2 texel = ivec2(floor(mapUv * vec2(mapSize)));
-    if (any(lessThan(texel, ivec2(1))) || any(greaterThanEqual(texel, mapSize - 1))) {
-        Collapse();
-        return;
-    }
-    vec4 data = texelFetch(uGroundData, texel, 0);
-    float grass = data.g;
-    float dist = distance(root, uEye.xz);
-    float reachFade = 1.0 - smoothstep(uReach * 0.7, uReach, dist);
-    if (data.r < NO_GROUND || clumpHash.z >= uDensity * smoothstep(0.3, 0.7, grass) || reachFade <= 0.0) {
-        Collapse();
-        return;
-    }
-    float texelWorld = 2.0 * uMapHalfSize / float(mapSize.x);
+// Flat along an axis whose neighbour is off the ground (an edge) or far from it (a step)
+vec3 GroundNormal(ivec2 texel) {
+    float texelWorld = 2.0 * uMapHalfSize / float(textureSize(uGroundData, 0).x);
+    float maxStep = MAX_SLOPE_STEP * texelWorld;
     float hl = HeightAt(texel - ivec2(1, 0)), hr = HeightAt(texel + ivec2(1, 0));
     float hd = HeightAt(texel - ivec2(0, 1)), hu = HeightAt(texel + ivec2(0, 1));
-    // A neighbour off the ground (an edge) or far from it (a step) leaves that axis flat
-    vec2 slope = vec2(hl > NO_GROUND && hr > NO_GROUND && abs(hr - hl) < 8.0 * texelWorld ? hr - hl : 0.0,
-                      hd > NO_GROUND && hu > NO_GROUND && abs(hu - hd) < 8.0 * texelWorld ? hu - hd : 0.0);
-    vec3 groundNormal = normalize(vec3(-slope.x, 2.0 * texelWorld, -slope.y));
-    vec3 base = vec3(root.x, uMapCenter.y + data.r, root.y);
+    vec2 slope = vec2(hl > NO_GROUND && hr > NO_GROUND && abs(hr - hl) < maxStep ? hr - hl : 0.0,
+                      hd > NO_GROUND && hu > NO_GROUND && abs(hu - hd) < maxStep ? hu - hd : 0.0);
+    return normalize(vec3(-slope.x, 2.0 * texelWorld, -slope.y));
+}
+
+// Fewer blades further off
+int BladeCount(float dist) {
+    float nearBlades = float(clamp(uBlades, 1, BLADES));
+    float nearness = 1.0 - smoothstep(uReach * 0.25, uReach * 0.8, dist);
+    return int(mix(min(FAR_BLADES, nearBlades), nearBlades, nearness) + 0.5);
+}
+
+// How far a blade's tip is carried off upright: its own lean, the wind in slow gusts across the field and a faster
+// flutter, and the player pushing it aside
+vec3 Bend(vec3 base, vec3 outward, float lean) {
+    vec2 windDir = normalize(vec2(1.0, 0.45));
+    float gust = sin(dot(base.xz, windDir) * 0.012 - uTime * 1.3) * 0.6 +
+                 sin(dot(base.xz, vec2(-0.021, 0.017)) + uTime * 3.1) * 0.25;
+    vec3 bend = outward * lean + vec3(windDir.x, 0.0, windDir.y) * gust * uWind;
+    vec2 away = base.xz - uPlayerPos.xz;
+    float push = (1.0 - smoothstep(PUSH_RANGE.x, PUSH_RANGE.y, length(away))) *
+                 step(abs(base.y - uPlayerPos.y), PUSH_HEIGHT);
+    vec2 awayDir = normalize(away + 1e-4);
+    return bend + vec3(awayDir.x, 0.0, awayDir.y) * push * PUSH_STRENGTH;
+}
+
+// Leaves curve across their width. The post-fx lighting gives lit surfaces sun by their normal, so the blades take
+// mostly the ground's: thin blades turned to the sun would otherwise glint through shade.
+vec3 BladeNormal(vec3 across, vec3 tangent, float side, vec3 pos, vec3 groundNormal) {
+    vec3 normal = normalize(normalize(cross(across, tangent)) + across * side * 0.35);
+    return normalize(mix(normal * sign(dot(normal, uEye - pos) + 1e-4), groundNormal, 0.8));
+}
+
+void main() {
+    Clump clump = ClumpAt(gl_InstanceID * CLUMPS_PER_INSTANCE + gl_VertexID / CLUMP_VERTS);
+    int blade = (gl_VertexID % CLUMP_VERTS) / BLADE_VERTS;
+    float dist = distance(clump.root, uEye.xz);
+    float reachFade = 1.0 - smoothstep(uReach * 0.7, uReach, dist);
+    ivec2 texel;
+    vec4 data = vec4(NO_GROUND - 1.0, 0.0, 0.0, 0.0);
+    if (MapTexel(clump.root, texel)) {
+        data = texelFetch(uGroundData, texel, 0);
+    }
+    float grass = data.g;
+    if (data.r < NO_GROUND || clump.hash.z >= uDensity * smoothstep(0.3, 0.7, grass) || reachFade <= 0.0 ||
+        blade >= BladeCount(dist)) {
+        Collapse();
+        return;
+    }
+    vec3 base = vec3(clump.root.x, uMapCenter.y + data.r, clump.root.y);
+    vec3 groundNormal = GroundNormal(texel);
     // Weighted by how grassy, so dividing it out leaves the grass's own color
     vec3 groundColor = texelFetch(uGroundColor, texel, 0).rgb / max(grass, 1e-3);
 
-    int clumpVertex = gl_VertexID % CLUMP_VERTS;
-    int blade = clumpVertex / BLADE_VERTS;
-    // Fewer blades further off
-    float nearBlades = float(clamp(uBlades, 1, BLADES));
-    int blades = int(mix(min(3.0, nearBlades), nearBlades, 1.0 - smoothstep(uReach * 0.25, uReach * 0.8, dist)) + 0.5);
-    if (blade >= blades) {
-        Collapse();
-        return;
-    }
-    int k = clamp(clumpVertex % BLADE_VERTS - 1, 0, 6);
-    float t = float(k / 2) / 3.0;
-    float side = k == 6 ? 0.0 : float(k % 2) * 2.0 - 1.0;
+    // This vertex's row up the blade (t, root to tip) and its side across it, 0 at the point
+    int k = clamp(gl_VertexID % BLADE_VERTS - 1, 0, BLADE_POINTS - 1);
+    float t = float(k / 2) / float(BLADE_ROWS);
+    float side = k == BLADE_POINTS - 1 ? 0.0 : float(k % 2) * 2.0 - 1.0;
 
-    vec4 bladeHash = Hash4(cellKey * 1.37 + float(blade) * 17.13);
-    float clumpScale = uHeight * (0.65 + 0.7 * clumpHash.w) * smoothstep(0.3, 0.8, grass) * reachFade;
+    vec4 bladeHash = Hash4(clump.cellKey * 1.37 + float(blade) * 17.13);
+    float clumpScale = uHeight * (0.65 + 0.7 * clump.hash.w) * smoothstep(0.3, 0.8, grass) * reachFade;
     float len = clumpScale * (0.55 + 0.6 * bladeHash.x);
     float width = len * (0.09 + 0.06 * bladeHash.y) * uWidth;
-    float angle = float(blade) * GOLDEN_ANGLE + clumpHash.x * 6.2832;
+    float angle = float(blade) * GOLDEN_ANGLE + clump.hash.x * 6.2832;
     vec3 outward = vec3(cos(angle), 0.0, sin(angle));
-    float lean = 0.35 + 0.65 * bladeHash.z;
     float twist = (bladeHash.w - 0.5) * 1.6;
     vec3 across = normalize(vec3(-outward.z, 0.0, outward.x) * cos(twist) + vec3(0.0, sin(twist) * 0.3, 0.0));
     vec3 start = base + outward * clumpScale * 0.35 * sqrt(bladeHash.y);
-
-    // Wind in slow gusts across the field, and a faster flutter
-    vec2 windDir = normalize(vec2(1.0, 0.45));
-    float gust = sin(dot(base.xz, windDir) * 0.012 - uTime * 1.3) * 0.6 + sin(dot(base.xz, vec2(-0.021, 0.017)) + uTime * 3.1) * 0.25;
-    vec3 bend = outward * lean + vec3(windDir.x, 0.0, windDir.y) * gust * uWind;
-    // Stepped-on blades lean away from the player
-    vec2 away = base.xz - uPlayerPos.xz;
-    float push = (1.0 - smoothstep(10.0, 40.0, length(away))) * step(abs(base.y - uPlayerPos.y), 40.0);
-    bend += vec3(normalize(away + 1e-4).x, 0.0, normalize(away + 1e-4).y) * push * 1.2;
+    vec3 bend = Bend(base, outward, 0.35 + 0.65 * bladeHash.z);
 
     float up = 1.0 - 0.45 * min(length(bend), 1.5) * t;
     vec3 pos = start + groundNormal * len * t * up + bend * len * t * t;
     // Broad at the base, narrowing to a point: the higher the taper, the sooner
     pos += across * side * width * (1.0 - pow(t, 2.0 / uTaper)) * 0.5;
-
     vec3 tangent = normalize(groundNormal * up + bend * 2.0 * t + 1e-4);
-    vec3 normal = normalize(cross(across, tangent));
-    // Leaves curve across their width. The post-fx lighting gives lit surfaces sun by their normal, so the blades take
-    // mostly the ground's: thin blades turned to the sun would otherwise glint through shade.
-    normal = normalize(normal + across * side * 0.35);
-    vNormal = normalize(mix(normal * sign(dot(normal, uEye - pos) + 1e-4), groundNormal, 0.8));
+    vNormal = BladeNormal(across, tangent, side, pos, groundNormal);
 
     float shade = mix(0.78, 1.15, t) * (0.9 + 0.2 * bladeHash.x);
     vec3 tipTint = mix(vec3(1.0), vec3(1.12, 1.06, 0.72), t * t * bladeHash.z);
@@ -238,7 +272,8 @@ void main() {
 
     vec4 clip = uViewProj * vec4(pos, 1.0);
     vFog = clamp((clip.z / clip.w * uFogMul + uFogOffset) / 255.0, 0.0, 1.0);
-    gl_Position = clip;
+    // Into the share of the depth range the game's own shader draws into
+    gl_Position = vec4(clip.xy, clip.z * DEPTH_SCALE, clip.w);
 }
 )";
 
@@ -259,8 +294,8 @@ void main() {
     oColor = vec4(color, 1.0);
     oNormal = vec4(0.0);
     oMaterial = vec4(0.0);
-    // Alpha 2/3 marks the normal as already facing the right way, which the lighting can't tell from depth on blades
-    oSurfaceNormal = vec4(normalize(vNormal) * 0.5 + 0.5, 2.0 / 3.0);
+    // The marker tells the lighting the normal already faces the right way, which it can't tell from depth on blades
+    oSurfaceNormal = vec4(normalize(vNormal) * 0.5 + 0.5, GRASS_NORMAL_ALPHA);
     oRelief = vec4(0.0);
 }
 )";

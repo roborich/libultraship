@@ -1854,8 +1854,8 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
 
     // Hidden cutout and ground triangles still need their textures and coordinates for the post-fx shadow map and
     // grass, so they go through the usual setup while capturing and are dropped from the vertex buffer afterwards
-    bool shadowOnly = offscreen && (postFx.captureCutout || postFx.captureGround);
-    if (offscreen && !shadowOnly) {
+    bool captureOnly = offscreen && (postFx.captureCutout || postFx.captureGround);
+    if (offscreen && !captureOnly) {
         return;
     }
 
@@ -1970,7 +1970,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
     key.options = cc_options;
 
     ColorCombiner* comb = LookupOrCreateColorCombiner(key);
-    const MaterialDraw material = mPostFx->SelectMaterialDraw(comb, postFx.opaqueSurface);
+    const MaterialDraw material = mPostFx->SelectMaterialDraw(comb, postFx.opaqueSurface, !captureOnly);
 
     uint32_t tm = 0;
     uint32_t tex_width[2], tex_height[2], tex_width2[2], tex_height2[2];
@@ -2350,7 +2350,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
     if (postFx.captureGround) {
         mPostFx->AddGround(postFx, usedTextures, groundTri);
     }
-    if (shadowOnly) {
+    if (captureOnly) {
         mBufVboLen = triVboStart;
         return;
     }

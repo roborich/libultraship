@@ -3,6 +3,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <algorithm>
+
 #include "fast/postfx.h"
 
 namespace Fast {
@@ -144,6 +146,19 @@ inline bool PostFxWantsSurfaceNormals(const PostFxParams& p) {
 
 inline bool PostFxWantsMaterialMaps(const PostFxSettings& s) {
     return s.materialMaps && (s.normalMaps || s.specularMaps);
+}
+
+// Squared distance across the ground (x and z) from a point to the nearest point of a box
+inline float PostFxDistanceSqXZ(float minX, float minZ, float maxX, float maxZ, const float p[3]) {
+    float dx = std::max({ minX - p[0], 0.0f, p[0] - maxX });
+    float dz = std::max({ minZ - p[2], 0.0f, p[2] - maxZ });
+    return dx * dx + dz * dz;
+}
+
+// How far around the camera the ground is mapped for grass: its reach, with a margin for the camera to move by
+// before the next frame's grass reads the map
+inline float PostFxGroundMapHalfSize(const PostFxSettings& s) {
+    return std::max(s.grassDistance, 100.0f) * 1.15f;
 }
 
 inline bool PostFxWantsGrass(const PostFxParams& p) {

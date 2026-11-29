@@ -63,6 +63,7 @@ class PostFxOGL final : public PostFxBackend {
         const char* vsBody;
         const char* fsBody;
         uint32_t preludes;
+        const char* defines = ""; // Prepended to both stages
         GLuint id = 0;
         bool compiled = false; // Tried, whether or not it worked
         int64_t overrideMtime = -1;
@@ -171,13 +172,17 @@ class PostFxOGL final : public PostFxBackend {
     void RunWorldStage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxWorldPlan& plan);
     void RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan);
     // Grass, in gfx_opengl_postfx_grass.cpp
-    void EnsureGroundBuffers();
+    bool EnsureGroundTargets();
     bool RenderGroundMap(const PostFxFrame& frame);
-    void DrawGroundBatches(const PostFxFrame& frame, bool overlays);
     void DrawGrassFloors(const PostFxParams& params);
+    void DrawSolidGround(const PostFxFrame& frame);
+    void DrawGroundOverlays(const PostFxFrame& frame);
+    void DrawGroundBatches(const PostFxFrame& frame, bool overlays);
     void MarkGroundTiles(const PostFxFrame& frame);
     void FindGrassTiles(const PostFxFrame& frame);
     void DrawGrass(const FramebufferOGL& target, const PostFxFrame& frame);
+    void SetGrassUniforms(Program& p, const PostFxFrame& frame);
+    void DrawGrassTiles(Program& p);
 
     GLuint RunWorldPass(const PostFxFrame& frame, const PostFxWorldPlan& plan, GLuint source, Target& dest);
     GLuint RunDof(const PostFxFrame& frame, GLuint source, Target& dest);
@@ -273,11 +278,12 @@ class PostFxOGL final : public PostFxBackend {
     float mTime = 0.0f; // Seconds, for animated effects
 
     // The ground around the camera from straight above, which grass grows from: [0] its grassy color and [1] its
-    // height, grassiness and the height of the grass floor under it
+    // height, grassiness and coverage
     Target mGroundMap;
     // The scene's grass floors from straight above: their height, under the ground map's center
     Target mGrassFloorMap;
     bool mGroundMapValid = false;
+    uint32_t mGroundMapFloorsVersion = 0; // The grass floors the map was drawn with
     float mGroundMapCenter[3] = {};
     float mGroundMapHalfSize = 0.0f;
     // The map's grid of tiles, marking those with ground, and the ground's height range

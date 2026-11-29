@@ -139,26 +139,58 @@ void InterpreterPostFx::Run(int stage, const PostFxParams* params) {
         return;
     }
     mGfx.Flush();
-    if (stage == POSTFX_STAGE_WORLD_BEGIN) {
-        BeginWorld(params);
-        return;
+    switch (stage) {
+        case POSTFX_STAGE_WORLD_BEGIN:
+            BeginWorld(params);
+            break;
+        case POSTFX_STAGE_OPAQUE_END:
+            EndOpaqueWorld(params);
+            break;
+        case POSTFX_STAGE_WORLD_END:
+            EndWorld(params);
+            break;
     }
+}
+
+int InterpreterPostFx::GameFb() const {
+    return mGfx.mRendersToFb ? mGfx.mGameFb : 0;
+}
+
+// Grass is drawn as part of the opaque world, into its G-buffer, so it is drawn before the opaque world ends: its frame
+// is the opaque world's, and the post-fx stage's frame follows from what the world's end leaves
+void InterpreterPostFx::EndOpaqueWorld(const PostFxParams* params) {
+    DrawGrass(params);
+    EndOpaque();
     PostFxFrame frame{};
-    if (stage == POSTFX_STAGE_OPAQUE_END) {
-        // Grass is drawn as part of the opaque world, into its G-buffer, from the ground the last world mapped
-        if (PostFxWantsGrass(*params) && BuildFrame(stage, params, frame)) {
-            mBackend->DrawPostFxGrass(mGfx.mRendersToFb ? mGfx.mGameFb : 0, frame);
-        }
-        EndOpaque();
-    } else if (stage == POSTFX_STAGE_WORLD_END) {
-        mCapture.EndWorld();
+    if (BuildFrame(POSTFX_STAGE_OPAQUE_END, params, frame)) {
+        mBackend->ApplyPostFx(GameFb(), frame);
     }
-    if (BuildFrame(stage, params, frame)) {
-        mBackend->ApplyPostFx(mGfx.mRendersToFb ? mGfx.mGameFb : 0, frame);
-        if (stage == POSTFX_STAGE_WORLD_END && PostFxWantsGrass(*params)) {
-            mBackend->PreparePostFxGrass(frame);
-        }
+}
+
+void InterpreterPostFx::EndWorld(const PostFxParams* params) {
+    mCapture.EndWorld();
+    PostFxFrame frame{};
+    bool built = BuildFrame(POSTFX_STAGE_WORLD_END, params, frame);
+    if (built) {
+        mBackend->ApplyPostFx(GameFb(), frame);
     }
+    MapGround(built ? &frame : nullptr);
+}
+
+// The ground this world drew, mapped for the next world's grass, which only grows from the world just before it
+void InterpreterPostFx::MapGround(const PostFxFrame* frame) {
+    mGroundMapped = frame != nullptr && PostFxWantsGrass(*frame->params);
+    if (mGroundMapped) {
+        mBackend->PreparePostFxGrass(*frame);
+    }
+}
+
+void InterpreterPostFx::DrawGrass(const PostFxParams* params) {
+    PostFxFrame frame{};
+    if (mGroundMapped && PostFxWantsGrass(*params) && BuildFrame(POSTFX_STAGE_OPAQUE_END, params, frame)) {
+        mBackend->DrawPostFxGrass(GameFb(), frame);
+    }
+    mGroundMapped = false;
 }
 
 void InterpreterPostFx::BeginWorld(const PostFxParams* params) {
@@ -299,7 +331,9 @@ void InterpreterPostFx::ClearMaterialMaps() {
 
 // Opaque world surfaces fill the post-fx G-buffer while one is attached. Lit ones write their models' normals, and
 // those with LabPBR maps write them.
-MaterialDraw InterpreterPostFx::SelectMaterialDraw(const ColorCombiner* comb, bool opaqueSurface) {
+// A triangle that isn't drawn (captured for the post-fx only) keeps the program its neighbours draw with, but neither
+// uploads maps nor counts as maps seen
+MaterialDraw InterpreterPostFx::SelectMaterialDraw(const ColorCombiner* comb, bool opaqueSurface, bool drawn) {
     MaterialDraw draw;
     if (!opaqueSurface || !mCapture.InOpaqueWorld()) {
         return draw;
@@ -310,14 +344,14 @@ MaterialDraw InterpreterPostFx::SelectMaterialDraw(const ColorCombiner* comb, bo
         draw.shaderOpts |= SHADER_OPT(SURFACE_NORMAL);
     }
     if (mCapture.MaterialMapsOn()) {
-        SelectMaterialMaps(comb, draw);
+        SelectMaterialMaps(comb, draw, drawn);
     }
     return draw;
 }
 
 // The maps are texture 0's, else texture 1's. Only textures the combiner samples count, since a texture slot keeps
 // whatever an earlier draw loaded into it.
-void InterpreterPostFx::SelectMaterialMaps(const ColorCombiner* comb, MaterialDraw& draw) {
+void InterpreterPostFx::SelectMaterialMaps(const ColorCombiner* comb, MaterialDraw& draw, bool drawn) {
     for (int i = 0; i < 2; i++) {
         const MaterialMaps* maps = mGfx.mRdp->loaded_texture[i].material_maps;
         if (maps == nullptr || !comb->usedTextures[i]) {
@@ -329,10 +363,12 @@ void InterpreterPostFx::SelectMaterialMaps(const ColorCombiner* comb, MaterialDr
             continue;
         }
         // Seeing maps is what attaches the G-buffer, from the next frame on
-        mCapture.NoteMaterialMapDrawn(specular && draw.gbufferWrite);
+        if (drawn) {
+            mCapture.NoteMaterialMapDrawn(specular && draw.gbufferWrite);
+        }
         if (draw.gbufferWrite) {
-            draw.normalMap = normal ? MapTexture(*maps, false) : 0;
-            draw.specularMap = specular ? MapTexture(*maps, true) : 0;
+            draw.normalMap = normal ? MapTexture(*maps, false, drawn) : 0;
+            draw.specularMap = specular ? MapTexture(*maps, true, drawn) : 0;
             draw.heights = maps->heights;
             bool parallax = maps->heights.range > 0.0f && mCapture.ParallaxOn();
             uint64_t mapOpts = (draw.normalMap != 0 ? SHADER_OPT(MATERIAL_NORMAL) : 0) |
@@ -374,12 +410,13 @@ void InterpreterPostFx::BindMaterialMap(int slot, uint32_t texture, uint8_t cms,
     }
 }
 
-// A map's GL texture, uploaded from the mip chain built for it in the background. 0 until that chain is ready.
-uint32_t InterpreterPostFx::MapTexture(const MaterialMaps& maps, bool specular) {
+// A map's GL texture, uploaded from the mip chain built for it in the background. 0 until that chain is ready, or
+// while it isn't uploaded and mayUpload is false.
+uint32_t InterpreterPostFx::MapTexture(const MaterialMaps& maps, bool specular, bool mayUpload) {
     const uint8_t* image = (specular ? maps.specular : maps.normal)->ImageData;
     auto it = mMapTextures.find(image);
     if (it == mMapTextures.end()) {
-        if (mMapUploadsThisWorld == kMapUploadsPerWorld) {
+        if (!mayUpload || mMapUploadsThisWorld == kMapUploadsPerWorld) {
             return 0;
         }
         std::optional<MipChain> mips = mMaterialMaps.TakeMips(maps, specular);

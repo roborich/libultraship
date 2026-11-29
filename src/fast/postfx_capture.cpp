@@ -162,7 +162,7 @@ void PostFxCapture::BeginWorld(const PostFxParams& params, PostFxCaps caps, cons
     mCapturingGround = caps.effects && caps.gbuffer && PostFxWantsGrass(params);
     mGroundMtx = params.groundMtx;
     // The map the ground is drawn into reaches a little past the grass
-    mGroundReach = params.settings.grassDistance * 1.15f;
+    mGroundReach = PostFxGroundMapHalfSize(params.settings);
 
     const PostFxSettings& s = params.settings;
     mCapturingCasters = caps.effects && PostFxWantsCasters(params);
@@ -198,9 +198,7 @@ void PostFxCapture::EndWorld() {
 bool PostFxCapture::GroundInReach(const float v1[3], const float v2[3], const float v3[3]) const {
     float minX = std::min({ v1[0], v2[0], v3[0] }), maxX = std::max({ v1[0], v2[0], v3[0] });
     float minZ = std::min({ v1[2], v2[2], v3[2] }), maxZ = std::max({ v1[2], v2[2], v3[2] });
-    float dx = std::max({ minX - mEye[0], 0.0f, mEye[0] - maxX });
-    float dz = std::max({ minZ - mEye[2], 0.0f, mEye[2] - maxZ });
-    return dx * dx + dz * dz <= mGroundReach * mGroundReach;
+    return PostFxDistanceSqXZ(minX, minZ, maxX, maxZ, mEye) <= mGroundReach * mGroundReach;
 }
 
 void PostFxCapture::AddGround(const PostFxGroundMaterial& material, const PostFxGroundVertex tri[3]) {

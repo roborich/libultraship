@@ -120,7 +120,8 @@ typedef struct PostFxParams {
     // Grass only grows on drawn ground lying on one of them.
     const float* grassFloorTris;
     int32_t numGrassFloorTris;
-    float playerPos[3]; // Where blades of grass bend away from
+    uint32_t grassFloorsVersion; // Changes whenever the floors do, so ground mapped from earlier ones goes unused
+    float playerPos[3];          // Where blades of grass bend away from
 
     float lightDir[3]; // Unit vector pointing toward the sun/moon, world space
     float lightColor[3];

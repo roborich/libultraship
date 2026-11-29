@@ -84,7 +84,7 @@ class InterpreterPostFx {
     }
     // A ground triangle drawn with the current combiner, which reads the textures marked used
     void AddGround(const PostFxTriangle& tri, const bool usedTextures[2], PostFxGroundVertex verts[3]);
-    MaterialDraw SelectMaterialDraw(const ColorCombiner* comb, bool opaqueSurface);
+    MaterialDraw SelectMaterialDraw(const ColorCombiner* comb, bool opaqueSurface, bool drawn);
     void BindMaterialMaps(const MaterialDraw& material, int tex, uint8_t cms, uint8_t cmt);
     ShaderProgram* MaterialShaderProgram(const ColorCombiner* comb, uint32_t tm, const MaterialDraw& material);
     void SetGBufferWrite(bool enable);
@@ -95,12 +95,17 @@ class InterpreterPostFx {
   private:
     PostFxTriangle ClassifyTriangle(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3);
     bool IsGround(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3) const;
-    void SelectMaterialMaps(const ColorCombiner* comb, MaterialDraw& draw);
+    void SelectMaterialMaps(const ColorCombiner* comb, MaterialDraw& draw, bool drawn);
     void BindMaterialMap(int slot, uint32_t texture, uint8_t cms, uint8_t cmt);
-    uint32_t MapTexture(const MaterialMaps& maps, bool specular);
+    uint32_t MapTexture(const MaterialMaps& maps, bool specular, bool mayUpload);
     void ReleaseIdleMapTextures();
     void ReleaseMapTextures();
+    int GameFb() const;
     void BeginWorld(const PostFxParams* params);
+    void EndOpaqueWorld(const PostFxParams* params);
+    void EndWorld(const PostFxParams* params);
+    void MapGround(const PostFxFrame* frame);
+    void DrawGrass(const PostFxParams* params);
     void EndOpaque();
     void EndGBuffer();
     bool BuildFrame(int stage, const PostFxParams* params, PostFxFrame& frame) const;
@@ -112,6 +117,7 @@ class InterpreterPostFx {
     MaterialMapCache mMaterialMaps;
     int mGBufferFb = -1;        // Framebuffer the opaque world writes its G-buffer into, or -1
     bool mGBufferWrite = false; // The G-buffer takes the current draw's output
+    bool mGroundMapped = false; // The last world's end mapped its ground for grass
     // GL textures of the maps, by their pixels. They are kept apart from the game's texture cache, which would hand
     // a map's texture on to a game texture with its mip levels still attached.
     struct MapTextureEntry {

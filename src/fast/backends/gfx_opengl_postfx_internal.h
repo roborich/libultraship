@@ -28,7 +28,15 @@ enum PostFxTextureUnit {
     kUnitNoise,
     kUnitGrassFloor,
     kUnitCount,
+    // The grass passes' own textures, on units their programs read nothing else from
+    kUnitGroundTex0 = kUnitScene,
+    kUnitGroundTex1 = kUnitDepth,
+    kUnitGroundColor = kUnitScene,
+    kUnitGroundData = kUnitDepth,
 };
+
+// The clump layout and constants the grass shader is compiled with, from the backend's
+const char* GrassShaderDefines();
 
 // Whether any of a box may show in a view (column-major clip matrix). A depth-clamped view flattens what lies outside
 // its depth range onto it instead of dropping it, so only its sides cull.

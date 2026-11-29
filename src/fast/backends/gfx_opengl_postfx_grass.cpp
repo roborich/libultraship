@@ -6,32 +6,62 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
 
 namespace Fast {
 
 namespace {
 
-// The ground map covers the grass's reach around the camera at this many texels a side, with a margin for the camera
-// to move by before the next frame's grass reads it
+// Texels along a side of the ground map, which covers PostFxGroundMapHalfSize around the camera
 constexpr int kGroundMapSize = 1024;
-constexpr float kGroundMapMargin = 1.15f;
 // Ground this far above or below the camera still lands on the map
 constexpr float kGroundMapDepthRange = 4000.0f;
-// What the map holds where no ground was drawn; under kNoGround in the grass shader
+// What the map holds where no ground was drawn, and the height the grass shader takes anything under as none. Drawn
+// ground always lies above it.
 constexpr float kNoGroundHeight = -30000.0f;
+constexpr float kNoGroundBelow = -2.0f * kGroundMapDepthRange;
+static_assert(kNoGroundHeight < kNoGroundBelow);
 // World units between clumps on the grid they grow on, and cells along a side of the tiles the grid is culled in
 constexpr float kGrassCell = 7.0f;
 constexpr int kGrassTileCells = 16;
-// Tiles one draw takes; the size of uTiles in the grass shader
+constexpr float kGrassTileSize = kGrassCell * kGrassTileCells;
+// Tiles one draw takes
 constexpr int kGrassTilesPerDraw = 128;
-// Strip vertices of a clump: 8 blades of 9 (CLUMP_VERTS in the grass shader), and clumps an instance draws
-// (CLUMPS_PER_INSTANCE). A tile's clumps divide evenly among its instances.
-constexpr int kGrassClumpVerts = 8 * 9;
+// A clump's blades, each a triangle strip zigzagging up its rows to a point, joined to the next by repeating its
+// first and last vertex
+constexpr int kGrassBlades = 8;
+constexpr int kGrassBladeRows = 3;
+constexpr int kGrassBladeVerts = 2 * kGrassBladeRows + 3;
+constexpr int kGrassClumpVerts = kGrassBlades * kGrassBladeVerts;
+// Clumps an instance draws. A tile's clumps divide evenly among its instances.
 constexpr int kGrassClumpsPerInstance = 16;
 static_assert(kGrassTileCells * kGrassTileCells % kGrassClumpsPerInstance == 0);
-constexpr float kGrassTileSize = kGrassCell * kGrassTileCells;
+
+// Centered on the camera, snapped to whole texels so the map doesn't shimmer as it moves
+void SnapMapCenter(const float eye[3], float halfSize, float center[3]) {
+    float texel = 2.0f * halfSize / kGroundMapSize;
+    center[0] = std::floor(eye[0] / texel) * texel;
+    center[1] = eye[1];
+    center[2] = std::floor(eye[2] / texel) * texel;
+}
+
+// Tiles from the one holding min to the one holding max, relative to the grid's first, clamped to the grid
+void TileRange(float min, float max, int first, int count, int& from, int& to) {
+    from = std::max((int)std::floor(min / kGrassTileSize) - first, 0);
+    to = std::min((int)std::floor(max / kGrassTileSize) - first, count - 1);
+}
 
 } // namespace
+
+// The layout the grass shader is generated for
+const char* GrassShaderDefines() {
+    static const std::string defines =
+        "#define BLADES " + std::to_string(kGrassBlades) + "\n#define BLADE_ROWS " + std::to_string(kGrassBladeRows) +
+        "\n#define BLADE_VERTS " + std::to_string(kGrassBladeVerts) + "\n#define CLUMPS_PER_INSTANCE " +
+        std::to_string(kGrassClumpsPerInstance) + "\n#define TILES_PER_DRAW " + std::to_string(kGrassTilesPerDraw) +
+        "\n#define NO_GROUND " + std::to_string(kNoGroundBelow) + "\n";
+    return defines.c_str();
+}
 
 // The ground map is drawn at the end of the world, where the post-fx passes already leave the game framebuffer.
 // Drawing it just before the grass would have a tile-based GPU store and reload the whole game framebuffer and
@@ -42,33 +72,42 @@ void PostFxOGL::PreparePostFxGrass(const PostFxFrame& frame) {
         return;
     }
     SavedState saved = SaveState();
+    mDevTools->BeginPass(PostFxDevTools::kGroundMapPass);
     EnsureQuad();
     if (Ready(mGroundMapProgram) && Ready(mGrassFloorProgram) && RenderGroundMap(frame)) {
         MarkGroundTiles(frame);
         mGroundMapValid = true;
+        mGroundMapFloorsVersion = frame.params->grassFloorsVersion;
     }
+    mDevTools->EndPass(PostFxDevTools::kGroundMapPass);
     RestoreState(saved);
 }
 
 void PostFxOGL::DrawPostFxGrass(int fbId, const PostFxFrame& frame) {
     FramebufferOGL* target = Framebuffer(fbId);
-    if (target == nullptr || frame.params == nullptr || !mGroundMapValid) {
+    if (target == nullptr || frame.params == nullptr || !mGroundMapValid ||
+        mGroundMapFloorsVersion != frame.params->grassFloorsVersion) {
         return;
     }
     mTime = Seconds();
     SavedState saved = SaveState();
-    mDevTools->BeginGrass();
+    mDevTools->BeginPass(PostFxDevTools::kGrassPass);
     EnsureQuad();
     if (Ready(mGrassProgram)) {
         DrawGrass(*target, frame);
     }
-    mDevTools->EndGrass();
+    mDevTools->EndPass(PostFxDevTools::kGrassPass);
     RestoreState(saved);
 }
 
-void PostFxOGL::EnsureGroundBuffers() {
+bool PostFxOGL::EnsureGroundTargets() {
+    EnsureTarget(mGroundMap, kGroundMapSize, kGroundMapSize, { GL_RGBA8, GL_RGBA16F }, true);
+    EnsureTarget(mGrassFloorMap, kGroundMapSize, kGroundMapSize, { GL_R16F }, false);
+    if (!mGroundMap.complete || !mGrassFloorMap.complete) {
+        return false;
+    }
     if (mGroundVao != 0) {
-        return;
+        return true;
     }
     glGenVertexArrays(1, &mGrassFloorVao);
     glGenBuffers(1, &mGrassFloorVbo);
@@ -89,66 +128,22 @@ void PostFxOGL::EnsureGroundBuffers() {
         glVertexAttribPointer(i, sizes[i], GL_FLOAT, GL_FALSE, stride, (void*)(offset * sizeof(float)));
         offset += sizes[i];
     }
+    return true;
 }
 
-// The ground around the camera, drawn from straight above: solid ground first, then the overlays laid over it
+// The ground around the camera, drawn from straight above: the grass floors, then the solid ground lying on them,
+// then the overlays laid over it
 bool PostFxOGL::RenderGroundMap(const PostFxFrame& frame) {
-    EnsureTarget(mGroundMap, kGroundMapSize, kGroundMapSize, { GL_RGBA8, GL_RGBA16F }, true);
-    EnsureTarget(mGrassFloorMap, kGroundMapSize, kGroundMapSize, { GL_R16F }, false);
-    if (!mGroundMap.complete || !mGrassFloorMap.complete) {
+    if (!EnsureGroundTargets()) {
         return false;
     }
-    // Centered on the camera, snapped to whole texels so the map doesn't shimmer as it moves
-    mGroundMapHalfSize = std::max(frame.params->settings.grassDistance, 100.0f) * kGroundMapMargin;
-    float texel = 2.0f * mGroundMapHalfSize / kGroundMapSize;
-    mGroundMapCenter[0] = std::floor(frame.eye[0] / texel) * texel;
-    mGroundMapCenter[1] = frame.eye[1];
-    mGroundMapCenter[2] = std::floor(frame.eye[2] / texel) * texel;
-
-    EnsureGroundBuffers();
+    mGroundMapHalfSize = PostFxGroundMapHalfSize(frame.params->settings);
+    SnapMapCenter(frame.eye, mGroundMapHalfSize, mGroundMapCenter);
+    SetPassState();
     glViewport(0, 0, kGroundMapSize, kGroundMapSize);
-    glDisable(GL_SCISSOR_TEST);
-    glDisable(GL_CULL_FACE);
     DrawGrassFloors(*frame.params);
-
-    glBindBuffer(GL_ARRAY_BUFFER, mGroundVbo);
-    glBufferData(GL_ARRAY_BUFFER, frame.groundVertCount * kPostFxGroundVertexFloats * sizeof(float), frame.groundVerts,
-                 GL_STREAM_DRAW);
-
-    glBindFramebuffer(GL_FRAMEBUFFER, mGroundMap.fbo);
-    glDisable(GL_BLEND);
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LESS);
-    glDepthMask(GL_TRUE);
-    const GLfloat noColor[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-    const GLfloat noGround[4] = { kNoGroundHeight, 0.0f, 0.0f, 0.0f };
-    glClearBufferfv(GL_COLOR, 0, noColor);
-    glClearBufferfv(GL_COLOR, 1, noGround);
-    glClear(GL_DEPTH_BUFFER_BIT);
-
-    glUseProgram(mGroundMapProgram.id);
-    glUniform3fv(mGroundMapProgram.Loc("uMapCenter"), 1, mGroundMapCenter);
-    glUniform1f(mGroundMapProgram.Loc("uMapHalfSize"), mGroundMapHalfSize);
-    glUniform1f(mGroundMapProgram.Loc("uMapDepthRange"), kGroundMapDepthRange);
-    BindTexture(kUnitGrassFloor, mGrassFloorMap.Color().id);
-    glBindVertexArray(mGroundVao);
-    DrawGroundBatches(frame, false);
-
-    // Overlays cover the ground's color and grass but leave its height, and lie on the ground they cover
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
-    glColorMaski(1, GL_FALSE, GL_TRUE, GL_FALSE, GL_FALSE);
-    glDepthMask(GL_FALSE);
-    glDepthFunc(GL_LEQUAL);
-    glEnable(GL_POLYGON_OFFSET_FILL);
-    glPolygonOffset(-1.0f, -8.0f);
-    DrawGroundBatches(frame, true);
-    glDisable(GL_POLYGON_OFFSET_FILL);
-    glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    glColorMaski(1, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    glDisable(GL_BLEND);
-    glDepthFunc(GL_LESS);
+    DrawSolidGround(frame);
+    DrawGroundOverlays(frame);
     return true;
 }
 
@@ -160,17 +155,64 @@ void PostFxOGL::DrawGrassFloors(const PostFxParams& params) {
     glBindBuffer(GL_ARRAY_BUFFER, mGrassFloorVbo);
     glBufferData(GL_ARRAY_BUFFER, (size_t)params.numGrassFloorTris * 9 * sizeof(float), params.grassFloorTris,
                  GL_STREAM_DRAW);
-    glUseProgram(mGrassFloorProgram.id);
-    glUniform3fv(mGrassFloorProgram.Loc("uMapCenter"), 1, mGroundMapCenter);
-    glUniform1f(mGrassFloorProgram.Loc("uMapHalfSize"), mGroundMapHalfSize);
-    SetWaterUniforms(mGrassFloorProgram, params);
+    Program& p = mGrassFloorProgram;
+    glUseProgram(p.id);
+    glUniform3fv(p.Loc("uMapCenter"), 1, mGroundMapCenter);
+    glUniform1f(p.Loc("uMapHalfSize"), mGroundMapHalfSize);
+    SetWaterUniforms(p, params);
     glBindVertexArray(mGrassFloorVao);
-    glDisable(GL_DEPTH_TEST);
     glEnable(GL_BLEND);
     glBlendEquation(GL_MAX);
     glDrawArrays(GL_TRIANGLES, 0, params.numGrassFloorTris * 3);
     glBlendEquation(GL_FUNC_ADD);
     glDisable(GL_BLEND);
+}
+
+// The ground lying on the grass floors, the highest where it overlaps
+void PostFxOGL::DrawSolidGround(const PostFxFrame& frame) {
+    glBindFramebuffer(GL_FRAMEBUFFER, mGroundMap.fbo);
+    const GLfloat noColor[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    const GLfloat noGround[4] = { kNoGroundHeight, 0.0f, 0.0f, 0.0f };
+    glClearBufferfv(GL_COLOR, 0, noColor);
+    glClearBufferfv(GL_COLOR, 1, noGround);
+    glDepthMask(GL_TRUE);
+    glClear(GL_DEPTH_BUFFER_BIT);
+
+    glBindBuffer(GL_ARRAY_BUFFER, mGroundVbo);
+    glBufferData(GL_ARRAY_BUFFER, frame.groundVertCount * kPostFxGroundVertexFloats * sizeof(float), frame.groundVerts,
+                 GL_STREAM_DRAW);
+    Program& p = mGroundMapProgram;
+    glUseProgram(p.id);
+    glUniform3fv(p.Loc("uMapCenter"), 1, mGroundMapCenter);
+    glUniform1f(p.Loc("uMapHalfSize"), mGroundMapHalfSize);
+    glUniform1f(p.Loc("uMapDepthRange"), kGroundMapDepthRange);
+    BindTexture(kUnitGrassFloor, mGrassFloorMap.Color().id);
+    glBindVertexArray(mGroundVao);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    DrawGroundBatches(frame, false);
+}
+
+// Overlays cover the ground's color and grass but leave its height, and lie on the ground they cover. GLES has no
+// per-target write masks, so each target takes them in a pass of its own.
+void PostFxOGL::DrawGroundOverlays(const PostFxFrame& frame) {
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthMask(GL_FALSE);
+    glDepthFunc(GL_LEQUAL);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(-1.0f, -8.0f);
+    const GLenum colorOnly[2] = { GL_COLOR_ATTACHMENT0, GL_NONE };
+    glDrawBuffers(2, colorOnly);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+    DrawGroundBatches(frame, true);
+    const GLenum dataOnly[2] = { GL_NONE, GL_COLOR_ATTACHMENT1 };
+    glDrawBuffers(2, dataOnly);
+    glColorMask(GL_FALSE, GL_TRUE, GL_FALSE, GL_FALSE);
+    DrawGroundBatches(frame, true);
+    const GLenum both[2] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
+    glDrawBuffers(2, both);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 }
 
 void PostFxOGL::DrawGroundBatches(const PostFxFrame& frame, bool overlays) {
@@ -181,8 +223,8 @@ void PostFxOGL::DrawGroundBatches(const PostFxFrame& frame, bool overlays) {
         if (m.overlay != overlays || m.textures[0] == 0) {
             continue;
         }
-        BindTexture(kUnitScene, m.textures[0]);
-        BindTexture(kUnitDepth, m.textures[1]);
+        BindTexture(kUnitGroundTex0, m.textures[0]);
+        BindTexture(kUnitGroundTex1, m.textures[1]);
         glUniform1f(p.Loc("uHasTex1"), m.textures[1] != 0 ? 1.0f : 0.0f);
         glUniform1f(p.Loc("uShare"), m.texture1Share);
         glUniform3fv(p.Loc("uTint"), 1, m.tint);
@@ -206,12 +248,11 @@ void PostFxOGL::MarkGroundTiles(const PostFxFrame& frame) {
         const float* c = b + kPostFxGroundVertexFloats;
         t.minY = std::min({ t.minY, a[1], b[1], c[1] });
         t.maxY = std::max({ t.maxY, a[1], b[1], c[1] });
-        int x0 = (int)std::floor(std::min({ a[0], b[0], c[0] }) / kGrassTileSize) - t.first[0];
-        int x1 = (int)std::floor(std::max({ a[0], b[0], c[0] }) / kGrassTileSize) - t.first[0];
-        int z0 = (int)std::floor(std::min({ a[2], b[2], c[2] }) / kGrassTileSize) - t.first[1];
-        int z1 = (int)std::floor(std::max({ a[2], b[2], c[2] }) / kGrassTileSize) - t.first[1];
-        for (int z = std::max(z0, 0); z <= std::min(z1, t.count - 1); z++) {
-            for (int x = std::max(x0, 0); x <= std::min(x1, t.count - 1); x++) {
+        int x0, x1, z0, z1;
+        TileRange(std::min({ a[0], b[0], c[0] }), std::max({ a[0], b[0], c[0] }), t.first[0], t.count, x0, x1);
+        TileRange(std::min({ a[2], b[2], c[2] }), std::max({ a[2], b[2], c[2] }), t.first[1], t.count, z0, z1);
+        for (int z = z0; z <= z1; z++) {
+            for (int x = x0; x <= x1; x++) {
                 t.hasGround[(size_t)z * t.count + x] = 1;
             }
         }
@@ -230,11 +271,10 @@ void PostFxOGL::FindGrassTiles(const PostFxFrame& frame) {
                 continue;
             }
             float x0 = (t.first[0] + x) * kGrassTileSize, z0 = (t.first[1] + z) * kGrassTileSize;
-            // Nearest point of the tile to the camera, across the ground
-            float dx = std::max({ x0 - frame.eye[0], 0.0f, frame.eye[0] - (x0 + kGrassTileSize) });
-            float dz = std::max({ z0 - frame.eye[2], 0.0f, frame.eye[2] - (z0 + kGrassTileSize) });
-            const PostFxBounds bounds = { { x0, t.minY, z0 }, { x0 + kGrassTileSize, maxY, z0 + kGrassTileSize } };
-            if (dx * dx + dz * dz > reach * reach || !PostFxBoxVisible(&frame.viewProj[0][0], bounds, true)) {
+            float x1 = x0 + kGrassTileSize, z1 = z0 + kGrassTileSize;
+            const PostFxBounds bounds = { { x0, t.minY, z0 }, { x1, maxY, z1 } };
+            if (PostFxDistanceSqXZ(x0, z0, x1, z1, frame.eye) > reach * reach ||
+                !PostFxBoxVisible(&frame.viewProj[0][0], bounds, true)) {
                 continue;
             }
             mGrassTiles.push_back(x0);
@@ -249,31 +289,25 @@ void PostFxOGL::DrawGrass(const FramebufferOGL& target, const PostFxFrame& frame
     if (mGrassTiles.empty()) {
         return;
     }
-    const PostFxParams& params = *frame.params;
-    const PostFxSettings& s = params.settings;
-    Program& p = mGrassProgram;
     glBindFramebuffer(GL_FRAMEBUFFER, target.fbo);
     glViewport(frame.viewport[0], frame.viewport[1], frame.viewport[2], frame.viewport[3]);
-    glDisable(GL_SCISSOR_TEST);
-    glDisable(GL_CULL_FACE);
-    glDisable(GL_BLEND);
+    SetPassState();
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
     glDepthMask(GL_TRUE);
     // The G-buffer's targets may have been left masked by the last surface the game drew
-    for (int i = 0; i <= kGBufferTargets; i++) {
-        glColorMaski(i, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    }
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    SetGrassUniforms(mGrassProgram, frame);
+    BindTexture(kUnitGroundColor, mGroundMap.colors[0].id);
+    BindTexture(kUnitGroundData, mGroundMap.colors[1].id);
+    glBindVertexArray(mVao);
+    DrawGrassTiles(mGrassProgram);
+}
 
-    glUseProgram(p.id);
-    BindTexture(kUnitScene, mGroundMap.colors[0].id);
-    BindTexture(kUnitDepth, mGroundMap.colors[1].id);
-    glUniformMatrix4fv(p.Loc("uViewProj"), 1, GL_FALSE, &frame.viewProj[0][0]);
-    glUniform3fv(p.Loc("uEye"), 1, frame.eye);
-    glUniform1f(p.Loc("uTime"), mTime);
-    glUniform1f(p.Loc("uFogMul"), frame.fogMul);
-    glUniform1f(p.Loc("uFogOffset"), frame.fogOffset);
-    glUniform3fv(p.Loc("uFogColor"), 1, frame.fogColor);
+void PostFxOGL::SetGrassUniforms(Program& p, const PostFxFrame& frame) {
+    const PostFxParams& params = *frame.params;
+    const PostFxSettings& s = params.settings;
+    SetViewUniforms(p, frame);
     glUniform1f(p.Loc("uFogOn"), frame.fogMul != 0.0f ? 1.0f : 0.0f);
     glUniform3fv(p.Loc("uMapCenter"), 1, mGroundMapCenter);
     glUniform1f(p.Loc("uMapHalfSize"), mGroundMapHalfSize);
@@ -287,8 +321,10 @@ void PostFxOGL::DrawGrass(const FramebufferOGL& target, const PostFxFrame& frame
     glUniform1f(p.Loc("uWind"), s.grassWind);
     glUniform1f(p.Loc("uReach"), s.grassDistance);
     glUniform3fv(p.Loc("uPlayerPos"), 1, params.playerPos);
-    glBindVertexArray(mVao);
+}
 
+// Each draw takes as many tiles as the shader holds, every clump of them
+void PostFxOGL::DrawGrassTiles(Program& p) {
     const int tileCount = (int)mGrassTiles.size() / 2;
     const int clumpsPerTile = kGrassTileCells * kGrassTileCells;
     for (int first = 0; first < tileCount; first += kGrassTilesPerDraw) {

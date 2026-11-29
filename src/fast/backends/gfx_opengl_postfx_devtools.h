@@ -22,11 +22,13 @@ class PostFxDevTools {
     void ReloadChangedShaders(PostFxOGL& fx);
     void BeginStage(int stage);
     void EndStage(PostFxOGL& fx, const FramebufferOGL& target, const PostFxFrame& frame);
-    // Grass draws apart from the stages, before the opaque one
-    void BeginGrass();
-    void EndGrass();
+    // Passes run apart from the stages: grass before the opaque one, its ground map after the world one
+    enum Pass { kGrassPass, kGroundMapPass };
+    void BeginPass(Pass pass);
+    void EndPass(Pass pass);
 
   private:
+    enum TimerId { kOpaqueTimer, kWorldTimer, kGrassTimer, kGroundMapTimer, kTimerCount };
     struct StageTimer {
         GLuint query = 0;
         bool running = false;
@@ -44,6 +46,7 @@ class PostFxDevTools {
     void LogFrame(const PostFxFrame& frame);
     void BeginTiming(StageTimer& t);
     void EndTiming(StageTimer& t);
+    double AverageMs(TimerId id) const;
     void LogTimings();
     void DumpCapture(PostFxOGL& fx, const FramebufferOGL& target);
 
@@ -51,7 +54,7 @@ class PostFxDevTools {
     std::string mCaptureDir;
     uint32_t mReloadCheckCounter = 0;
     int mErrorsReported = 0;
-    StageTimer mTimers[3]; // Opaque stage, world stage, grass
+    StageTimer mTimers[kTimerCount];
     std::chrono::steady_clock::time_point mLastReport = std::chrono::steady_clock::now();
     int mFramesSinceReport = 0;
 };

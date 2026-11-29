@@ -29,6 +29,8 @@ constexpr const char* kVersionHeader = "#version 300 es\nprecision highp float;\
 #else
 constexpr const char* kVersionHeader = "#version 330 core\n#define DEPTH_SCALE 1.0\n";
 #endif
+// The surface normal alpha grass marks its normals with in the G-buffer (exact in its 2 alpha bits)
+constexpr const char* kSharedDefines = "#define GRASS_NORMAL_ALPHA (2.0 / 3.0)\n";
 
 struct SamplerUnit {
     const char* name;
@@ -60,10 +62,10 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uShadowRaw", kUnitShadowRaw },
     { "uKept", kUnitKept },
     { "uNoiseTex", kUnitNoise },
-    { "uGroundTex0", kUnitScene },
-    { "uGroundTex1", kUnitDepth },
-    { "uGroundColor", kUnitScene },
-    { "uGroundData", kUnitDepth },
+    { "uGroundTex0", kUnitGroundTex0 },
+    { "uGroundTex1", kUnitGroundTex1 },
+    { "uGroundColor", kUnitGroundColor },
+    { "uGroundData", kUnitGroundData },
     { "uGrassFloor", kUnitGrassFloor },
 };
 
@@ -493,7 +495,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mFinalProgram{ "final", PostFxShaders::kFullscreenVs, PostFxShaders::kFinalFs, kCore },
       mCopyProgram{ "copy", PostFxShaders::kFullscreenVs, PostFxShaders::kCopyFs, 0 },
       mGroundMapProgram{ "ground_map", PostFxShaders::kGroundMapVs, PostFxShaders::kGroundMapFs, 0 },
-      mGrassProgram{ "grass", PostFxShaders::kGrassVs, PostFxShaders::kGrassFs, 0 },
+      mGrassProgram{ "grass", PostFxShaders::kGrassVs, PostFxShaders::kGrassFs, 0, GrassShaderDefines() },
       mGrassFloorProgram{ "grass_floor", PostFxShaders::kGrassFloorVs, PostFxShaders::kGrassFloorFs, 0 },
       mPrograms{ &mShadowProgram,
                  &mShadowCutoutProgram,
@@ -692,8 +694,9 @@ void PostFxOGL::CompileProgram(Program& p) {
         fsBody = p.fsBody;
     }
 
-    std::string vs = std::string(kVersionHeader) + p.vsBody;
-    std::string fs = kVersionHeader;
+    std::string header = std::string(kVersionHeader) + kSharedDefines + p.defines;
+    std::string vs = header + p.vsBody;
+    std::string fs = header;
     const std::pair<Prelude, const char*> preludes[] = { { kCore, PostFxShaders::kPreludeCore },
                                                          { kShadows, PostFxShaders::kPreludeShadows },
                                                          { kLights, PostFxShaders::kPreludeLights },
@@ -719,6 +722,7 @@ void PostFxOGL::CompileProgram(Program& p) {
     glBindAttribLocation(program, 0, "aPos");
     glBindAttribLocation(program, 1, "aUv");
     glBindAttribLocation(program, 2, "aClamp");
+    glBindAttribLocation(program, 2, "aUv1");
     glBindAttribLocation(program, 3, "aShade");
     glLinkProgram(program);
     glDeleteShader(vsId);
