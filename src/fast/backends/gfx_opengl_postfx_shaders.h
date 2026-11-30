@@ -165,6 +165,7 @@ const int DEBUG_POINT_LIGHTS = 8;
 const int DEBUG_WETNESS = 9;
 const int DEBUG_FOG = 10;
 const int DEBUG_MATERIALS = 11;
+const int DEBUG_LIGHT_SOURCES = 12;
 
 vec4 ClipAt(vec2 fragCoord, float depth) {
     vec2 ndc = (fragCoord - uViewport.xy) / uViewport.zw * 2.0 - 1.0;
@@ -829,7 +830,7 @@ uniform bool uAnyPointShadow;             // Some light has a row in uPointShado
 uniform vec3 uLightningLight; // Color of the strike at its current brightness
 uniform vec3 uLightningDir;
 uniform float uFloatTarget; // The target holds light brighter than white
-uniform float uDimming;     // Share of the scene's own lighting taken away; local light and glow keep theirs
+uniform float uDimming;     // Indoors, how far everything is put in shadow from the scene's main light
 
 layout(location = 0) out vec4 fragColor;
 layout(location = 1) out vec4 outKept; // r = share of the light that reflections leave on top: highlights and glow
@@ -1020,6 +1021,137 @@ vec3 DebugView(vec3 result, Lighting l, LocalLight local, vec3 mapped, vec3 pos,
     return result;
 }
 
+// Light Sources debug view: each local light in its own color, numbered by its place in the frame's list. A dot marks
+// the point it shines from, solid when it casts shadows and a ring when it doesn't, seen through walls at half strength.
+// A line on the ground and a faint shell show where its reach ends. Around a light that casts shadows, a box outlines
+// the space too near it to cast them, and the surfaces inside the box are striped.
+uniform vec3 uDebugLightColors[MAX_POINT_LIGHTS];
+uniform float uPointShadowNear; // What lies closer than this along any axis casts no shadow from the light
+
+// x = where a ray enters a sphere, y = where it leaves; y < x when it misses
+vec2 RaySphere(vec3 origin, vec3 dir, vec3 center, float radius) {
+    vec3 oc = origin - center;
+    float b = dot(oc, dir);
+    float h = b * b - dot(oc, oc) + radius * radius;
+    if (h < 0.0) {
+        return vec2(1.0, -1.0);
+    }
+    h = sqrt(h);
+    return vec2(-b - h, -b + h);
+}
+
+// x = where a ray enters a box around center, y = where it leaves; y < x when it misses
+vec2 RayBox(vec3 origin, vec3 dir, vec3 center, float halfSize) {
+    vec3 safe = mix(vec3(1e-6), dir, greaterThan(abs(dir), vec3(1e-6)));
+    vec3 t0 = (center - halfSize - origin) / safe;
+    vec3 t1 = (center + halfSize - origin) / safe;
+    vec3 lo = min(t0, t1);
+    vec3 hi = max(t0, t1);
+    return vec2(max(max(lo.x, lo.y), lo.z), min(min(hi.x, hi.y), hi.z));
+}
+
+// 1 on the edges of a box around center at a point on its surface, within `width` world units of one
+float BoxEdge(vec3 p, vec3 center, float halfSize, float width) {
+    vec3 nearFace = step(halfSize - width, abs(p - center));
+    return step(2.0, nearFace.x + nearFace.y + nearFace.z);
+}
+
+// Coverage of a seven-segment digit in a cell spanning [0, 1] (x across, y up)
+float SegmentDigit(vec2 q, int digit) {
+    const int MASKS[10] = int[](0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F);
+    const float W = 0.18;
+    int mask = MASKS[clamp(digit, 0, 9)];
+    // a (top), b (top right), c (bottom right), d (bottom), e (bottom left), f (top left), g (middle)
+    const vec4 SEGMENTS[7] = vec4[](vec4(W, 1.0 - W, 1.0, 1.0), vec4(1.0 - W, 0.5, 1.0, 1.0),
+                                    vec4(1.0 - W, 0.0, 1.0, 0.5), vec4(W, 0.0, 1.0 - W, W),
+                                    vec4(0.0, 0.0, W, 0.5), vec4(0.0, 0.5, W, 1.0),
+                                    vec4(W, 0.5 - W * 0.5, 1.0 - W, 0.5 + W * 0.5));
+    float cover = 0.0;
+    for (int i = 0; i < 7; i++) {
+        vec4 r = SEGMENTS[i];
+        bool inside = q.x >= r.x && q.y >= r.y && q.x <= r.z && q.y <= r.w;
+        cover = max(cover, ((mask >> i) & 1) == 1 && inside ? 1.0 : 0.0);
+    }
+    return cover;
+}
+
+vec3 LightSourcesView(vec3 lit, float depth, vec4 pos) {
+    vec2 frag = gl_FragCoord.xy;
+    ViewRay ray = RayThrough(frag, depth);
+    bool surface = !IsSky(depth);
+    float pixelWorld = pos.w * 2.0 / uViewport.w; // About a pixel's width at the surface
+    float uiScale = uViewport.w / 720.0;
+    vec3 color = Luma(lit) * vec3(0.55);
+    for (int i = 0; i < uPointCount; i++) {
+        vec3 c = uDebugLightColors[i];
+        vec3 center = uPointPos[i];
+        bool shadows = uPointSlot[i] >= 0;
+
+        if (surface) {
+            vec3 fromLight = pos.xyz - center;
+            // Where its reach ends on the ground
+            float reachLine = abs(length(fromLight) - uPointRadius[i]) / (pixelWorld * 1.5);
+            color = mix(color, c, (1.0 - smoothstep(0.5, 1.0, reachLine)) * 0.9);
+            // Inside the box too near it to cast its shadows
+            vec3 a = abs(fromLight);
+            if (shadows && max(a.x, max(a.y, a.z)) < uPointShadowNear) {
+                float stripe = step(0.5, fract((frag.x + frag.y) / (10.0 * uiScale)));
+                color = mix(color, c, 0.25 + 0.45 * stripe);
+            }
+        }
+
+        // The shell of its reach, faint, brighter toward its outline
+        vec2 shell = RaySphere(uEye, ray.dir, center, uPointRadius[i]);
+        for (int side = 0; side < 2; side++) {
+            float t = side == 0 ? shell.x : shell.y;
+            if (shell.y > shell.x && t > 0.0 && t < ray.dist) {
+                vec3 n = normalize(uEye + ray.dir * t - center);
+                color += c * pow(1.0 - abs(dot(n, ray.dir)), 3.0) * 0.25;
+            }
+        }
+
+        // The outline of the box too near it to cast shadows, through walls at half strength
+        if (shadows) {
+            vec2 box = RayBox(uEye, ray.dir, center, uPointShadowNear);
+            for (int side = 0; side < 2; side++) {
+                float t = side == 0 ? box.x : box.y;
+                if (box.y > box.x && t > 0.0) {
+                    float width = max(t * 2.0 / uViewport.w, 0.3) * 1.5;
+                    float edge = BoxEdge(uEye + ray.dir * t, center, uPointShadowNear, width);
+                    color = mix(color, c, edge * (t < ray.dist ? 1.0 : 0.5));
+                }
+            }
+        }
+
+        // The point it shines from, a steady size on screen
+        float eyeDist = length(center - uEye);
+        float dotRadius = max(eyeDist * 0.012, 1.5);
+        vec2 dotHit = RaySphere(uEye, ray.dir, center, dotRadius);
+        if (dotHit.y > dotHit.x && dotHit.y > 0.0) {
+            vec3 n = normalize(uEye + ray.dir * max(dotHit.x, 0.0) - center);
+            float facing = abs(dot(n, ray.dir));
+            float fill = shadows ? 1.0 : 1.0 - smoothstep(0.35, 0.55, facing);
+            color = mix(color, c, fill * (dotHit.x < ray.dist ? 1.0 : 0.5));
+        }
+
+        // Its number beside the dot
+        vec4 screen = Project(center);
+        if (screen.w > 0.0) {
+            vec2 cell = vec2(11.0, 18.0) * uiScale;
+            vec3 side = normalize(cross(center - uEye, vec3(0.0, 1.0, 0.0)) + vec3(1e-4, 0.0, 0.0));
+            float dotPixels = length(Project(center + side * dotRadius).xy - screen.xy);
+            vec2 corner = screen.xy + vec2(dotPixels + 4.0 * uiScale, -cell.y * 0.5);
+            vec2 q = (frag - corner) / cell;
+            vec2 pad = vec2(0.35, 0.2);
+            if (all(greaterThanEqual(q, -pad)) && all(lessThanEqual(q, 1.0 + pad))) {
+                color = mix(color, vec3(0.0), 0.7);
+                color = mix(color, c, SegmentDigit(q, i));
+            }
+        }
+    }
+    return color;
+}
+
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
     vec3 color = texelFetch(uSceneColor, p, 0).rgb;
@@ -1038,8 +1170,9 @@ void main() {
 
     // In shadow a surface keeps only its ambient share of the light
     vec3 total = uAmbientColor + uLightColor + vec3(1e-3);
-    vec3 shadowTint = mix(vec3(1.0), clamp(uAmbientColor / total, 0.0, 1.0), uShadowStrength);
-    vec3 lit = mix(shadowTint, vec3(1.0), l.visibility);
+    vec3 ambientShare = clamp(uAmbientColor / total, 0.0, 1.0);
+    vec3 shadowTint = mix(vec3(1.0), ambientShare, uShadowStrength);
+    vec3 lit = mix(shadowTint, vec3(1.0), l.visibility) * mix(vec3(1.0), ambientShare, uDimming);
 
     GBufferTexel g = GBufferAt(p);
     Surface s = SurfaceAt(p, pos, g, color, uPointCount > 0 || l.lightning > 0.0 || uWindowCount > 0);
@@ -1060,7 +1193,7 @@ void main() {
     float diffuse = s.mat.metal ? mix(1.0, METAL_DIFFUSE, s.mat.smoothness * fogKeep) : 1.0;
     // The parts that glow keep their own color, whatever light reaches them; highlights still land on top
     float glow = s.mat.emission;
-    vec3 base = mix(color * lit * aoTerm * diffuse * (1.0 - uDimming), color, glow);
+    vec3 base = mix(color * lit * aoTerm * diffuse, color, glow);
     vec3 specular = vec3(0.0);
     if (s.mat.valid) {
         specular = (SunSpecular(s, l) + local.specular) * uSpecularStrength * aoTerm * fogKeep;
@@ -1071,10 +1204,14 @@ void main() {
     // don't flatten into a patch of one color.
     vec3 result = uFloatTarget > 0.5 ? base + added : Highlight(base + added, max(Peak(base), LIGHT_KNEE));
     vec3 indirect = l.bounce * (color + 0.05) * uBounceStrength + Subsurface(color, s.mat, l, s.v) * aoTerm;
-    indirect *= fogKeep * (1.0 - glow) * (1.0 - uDimming);
+    indirect *= fogKeep * (1.0 - glow);
     result += indirect;
     float kept = Luma(color * glow + specular) / max(Luma(base + added + indirect), 1e-4);
     outKept = vec4(clamp(kept, 0.0, 1.0));
+    if (uDebugView == DEBUG_LIGHT_SOURCES) {
+        fragColor = vec4(LightSourcesView(result, depth, pos), 1.0);
+        return;
+    }
     fragColor = vec4(DebugView(result, l, local, s.mapped, pos.xyz, s.mat), 1.0);
 }
 )";

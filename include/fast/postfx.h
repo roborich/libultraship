@@ -15,6 +15,8 @@
 #define POSTFX_MAX_SKY_STARS 16
 #define POSTFX_MAX_BEAMS 2
 #define POSTFX_MAX_WINDOWS 4
+// Geometry closer than this to a local light along any axis (a torch's own bowl or bracket) doesn't shadow it
+#define POSTFX_POINT_SHADOW_NEAR 30.0f
 
 typedef enum PostFxDebugView {
     POSTFX_DEBUG_NONE,
@@ -29,7 +31,14 @@ typedef enum PostFxDebugView {
     POSTFX_DEBUG_WETNESS,
     POSTFX_DEBUG_FOG,
     POSTFX_DEBUG_MATERIALS,
+    POSTFX_DEBUG_LIGHT_SOURCES,
 } PostFxDebugView;
+
+// Colors the Light Sources debug view marks local lights with, by their place in the frame's list
+static const float kPostFxDebugLightColors[POSTFX_MAX_POINT_LIGHTS][3] = {
+    { 1.0f, 0.25f, 0.25f }, { 1.0f, 0.6f, 0.1f },  { 1.0f, 1.0f, 0.2f },  { 0.3f, 1.0f, 0.3f },
+    { 0.2f, 0.9f, 1.0f },   { 0.35f, 0.5f, 1.0f }, { 0.75f, 0.4f, 1.0f }, { 1.0f, 0.45f, 0.8f },
+};
 
 typedef struct PostFxWaterPlane {
     float minX, minZ, maxX, maxZ;
@@ -206,7 +215,7 @@ typedef struct PostFxParams {
     float mistGroundY;     // Height the ground mist settles at
     float haze;            // 0-1, how much the air glows around local lights
     float shaftHaze;       // How hazy the open air is for god rays: 0 clear, 1 a misty morning
-    float dimming;         // Share of the scene's own lighting taken away, leaving local light and glow as they are
+    float dimming;         // Indoors, how far everything is put in shadow from the scene's main light
     float lightningDir[3]; // Unit vector toward this strike
 
     PostFxSky sky;

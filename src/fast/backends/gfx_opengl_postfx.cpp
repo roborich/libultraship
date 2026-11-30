@@ -102,8 +102,7 @@ constexpr int kCubeFaces = 6;
 constexpr int kPointFaceSize = 512;
 // Faces are slightly wider than 90 degrees so filtering near a face's edge stays inside it
 constexpr float kPointFaceTanHalfFov = 1.1f;
-// Geometry this close to a light (a torch's own bowl or bracket) doesn't shadow it
-constexpr float kPointShadowNear = 30.0f;
+constexpr float kPointShadowNear = POSTFX_POINT_SHADOW_NEAR;
 constexpr float kMinPointShadowFar = 100.0f;
 
 // Mist fainter than this, and halos fainter than their own threshold, are not worth their passes
@@ -363,7 +362,8 @@ static PostFxOpaquePlan PlanOpaqueStage(const PostFxFrame& frame, bool mapsValid
     const PostFxParams& params = *frame.params;
     const PostFxSettings& s = params.settings;
     bool debugOpaque = (s.debugView >= POSTFX_DEBUG_SHADOW && s.debugView <= POSTFX_DEBUG_WORLD_POS) ||
-                       s.debugView == POSTFX_DEBUG_POINT_LIGHTS || s.debugView == POSTFX_DEBUG_MATERIALS;
+                       s.debugView == POSTFX_DEBUG_POINT_LIGHTS || s.debugView == POSTFX_DEBUG_MATERIALS ||
+                       s.debugView == POSTFX_DEBUG_LIGHT_SOURCES;
     bool debugSurfaces = s.debugView == POSTFX_DEBUG_WATER || s.debugView == POSTFX_DEBUG_WETNESS;
 
     PostFxOpaquePlan plan{};
@@ -1567,6 +1567,7 @@ void PostFxOGL::RunLightingPass(const PostFxFrame& frame, const PostFxOpaquePlan
 
 // Blurs the lighting terms up to full resolution, lights each pixel with the local lights and applies it all to the
 // opaque world
+
 void PostFxOGL::RunOpaqueComposite(GLuint fbo, int width, int height, const PostFxFrame& frame,
                                    const PostFxOpaquePlan& plan, bool floatTarget) {
     const PostFxParams& params = *frame.params;
@@ -1593,6 +1594,10 @@ void PostFxOGL::RunOpaqueComposite(GLuint fbo, int width, int height, const Post
     glUniform1f(p.Loc("uBounceStrength"), s.bounceLight ? s.bounceStrength : 0.0f);
     glUniform1f(p.Loc("uFloatTarget"), floatTarget ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uDimming"), std::clamp(params.dimming, 0.0f, 1.0f));
+    if (s.debugView == POSTFX_DEBUG_LIGHT_SOURCES) {
+        glUniform3fv(p.Loc("uDebugLightColors"), POSTFX_MAX_POINT_LIGHTS, &kPostFxDebugLightColors[0][0]);
+        glUniform1f(p.Loc("uPointShadowNear"), kPointShadowNear);
+    }
     DrawFullscreen(fbo, width, height);
 }
 
