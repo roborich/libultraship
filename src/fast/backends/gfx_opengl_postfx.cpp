@@ -430,7 +430,7 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
     plan.water = (s.water && params.numWaterPlanes > 0) || s.debugView == POSTFX_DEBUG_WATER;
     plan.wet = PostFxWantsRainMap(params) || s.debugView == POSTFX_DEBUG_WETNESS;
     plan.materials = mapsValid && frame.specularMaps && s.specularStrength > 0.0f;
-    plan.godRays = s.godRays && shadowsValid && params.hasSun && s.godRayStrength > 0.0f;
+    plan.godRays = s.godRays && shadowsValid && params.hasSun && s.godRayStrength > 0.0f && params.shaftHaze > 0.0f;
     plan.mist = mist > kMinMist ? mist : 0.0f;
     plan.haze = haze > kMinHaze ? haze : 0.0f;
     plan.beams = s.beams && s.beamStrength > 0.0f && frame.numBeams > 0;
@@ -1661,6 +1661,7 @@ void PostFxOGL::RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan) {
     glUniform1f(p.Loc("uMistHeight"), std::max(s.mistHeight, 1.0f));
     glUniform1f(p.Loc("uHaze"), plan.haze);
     glUniform1f(p.Loc("uGodRayStrength"), plan.godRays ? s.godRayStrength : 0.0f);
+    glUniform1f(p.Loc("uShaftHaze"), frame.params->shaftHaze);
     glUniform1f(p.Loc("uShadowDistance"), s.shadowDistance);
     SetCloudUniforms(p, frame);
     glUniform1i(p.Loc("uBeamCount"), 0);

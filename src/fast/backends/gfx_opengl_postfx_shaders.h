@@ -1038,6 +1038,7 @@ uniform float uMistGroundY;    // Where the mist settles
 uniform float uMistHeight;     // How quickly it thins above the ground
 uniform float uHaze;           // Glow around local lights
 uniform float uGodRayStrength; // 0 when off
+uniform float uShaftHaze;      // How hazy the air is for god rays: 0 for clear air, 1 for a hazy morning
 uniform float uShadowDistance;
 uniform sampler2D uNoiseTex;
 
@@ -1113,19 +1114,71 @@ vec4 MarchMist(vec3 dir, float sceneDist, float noise, float atlasTexel) {
     return vec4(scatter, trans);
 }
 
-// Sun light scattered toward the eye by the air it passes through, where the shadow map and the clouds let it
-vec3 GodRays(vec3 dir, float sceneDist, float noise, float atlasTexel) {
-    const int STEPS = 20;
-    float maxDist = min(sceneDist, uShadowDistance);
-    float stepLen = maxDist / float(STEPS);
-    float lit = 0.0;
-    for (int i = 0; i < STEPS; i++) {
-        vec3 p = uEye + dir * (stepLen * (float(i) + noise));
-        lit += FarCascadeTap(uShadowMap, p, atlasTexel) * CloudShadow(p);
+// God rays: sun light scattered toward the eye by a haze in the air, where trees, buildings and clouds don't shade it.
+// The haze thins with height above the ground, high enough to fill the air under trees.
+const float SHAFT_RANGE = 4000.0;           // Shafts are marched this far, where the near shadows can show them
+const float SHAFT_FAR_RANGE = 10000.0;      // ...then only cloud shadows, more coarsely, up to here
+const float SHAFT_HAZE_HEIGHT = 700.0;      // Height over which the haze thins by e
+const float SHAFT_EXTINCTION = 1.0 / 3500.0; // At full haze, at the ground
+const float SHAFT_FAR_HAZE = 0.35;          // Share of the haze left past the shafts, where the game's fog takes over
+
+float ShaftHazeDensity(vec3 p) {
+    return uShaftHaze * SHAFT_EXTINCTION * exp(-max(p.y - uMistGroundY, 0.0) / SHAFT_HAZE_HEIGHT);
+}
+
+// Sun reaching a point in the air past trees and buildings: the near cascade where it covers the point, so the shadows
+// of trees and posts resolve into shafts, then the far one. The cascades are orthographic, so a point along the ray
+// has its coordinates in each blended from those of the ray's ends.
+float ShaftShadow(vec3 nearUvz, vec3 farUvz, float atlasTexel) {
+    const float NEAR_BIAS = 0.0005;
+    if (CascadeEdge(nearUvz) > 0.0) {
+        return AtlasTap(uShadowMap, 0, nearUvz.xy, nearUvz.z - NEAR_BIAS, atlasTexel);
     }
-    float phase = Phase(0.55, dot(dir, uLightDir)) / (4.0 * PI);
-    float density = 1.0 - exp(-maxDist / (uShadowDistance * 1.5));
-    return uLightColor * (lit / float(STEPS)) * phase * density * uGodRayStrength * 0.5;
+    return CascadeEdge(farUvz) > 0.0 ? AtlasTap(uShadowMap, 1, farUvz.xy, farUvz.z - FAR_CASCADE_BIAS, atlasTexel)
+                                     : 1.0;
+}
+
+// Mostly onward from the sun, but enough to every side that shafts show when they cross the view
+float ShaftPhase(vec3 dir) {
+    return 0.3 + 0.2 * Phase(0.5, dot(dir, uLightDir));
+}
+
+// rgb = light scattered toward the eye, a = transmittance. Steps crowd toward the eye, where shafts are sharpest.
+// Cloud shadows change over thousands of units, so across the near steps they blend between the two ends.
+vec4 GodRays(vec3 dir, float sceneDist, float noise, float atlasTexel) {
+    const int STEPS = 16;
+    const int FAR_STEPS = 6;
+    vec3 sun = uLightColor * ShaftPhase(dir) * uGodRayStrength;
+    vec3 ambient = uAmbientColor * 0.1;
+    vec3 scatter = vec3(0.0);
+    float trans = 1.0;
+    float nearEnd = min(sceneDist, min(SHAFT_RANGE, uShadowDistance));
+    vec3 end = uEye + dir * nearEnd;
+    vec3 nearUvz[2] = vec3[](ShadowCoord(0, uEye), ShadowCoord(0, end));
+    vec3 farUvz[2] = vec3[](ShadowCoord(1, uEye), ShadowCoord(1, end));
+    vec2 clouds = vec2(CloudShadow(uEye), CloudShadow(end));
+    float prevT = 0.0;
+    for (int i = 0; i < STEPS; i++) {
+        float f = (float(i) + noise) / float(STEPS);
+        float t = nearEnd * f * f;
+        float along = f * f;
+        float absorbed = 1.0 - exp(-ShaftHazeDensity(uEye + dir * t) * (t - prevT));
+        float lit = ShaftShadow(mix(nearUvz[0], nearUvz[1], along), mix(farUvz[0], farUvz[1], along), atlasTexel) *
+                    mix(clouds.x, clouds.y, along);
+        scatter += trans * absorbed * (sun * lit + ambient);
+        trans *= 1.0 - absorbed;
+        prevT = t;
+    }
+    // Past the near shadows, gaps in the clouds still light the haze in broad beams
+    float farEnd = min(sceneDist, SHAFT_FAR_RANGE);
+    float farStep = (farEnd - nearEnd) / float(FAR_STEPS);
+    for (int i = 0; i < FAR_STEPS && farStep > 0.0; i++) {
+        vec3 p = uEye + dir * (nearEnd + farStep * (float(i) + noise));
+        float absorbed = 1.0 - exp(-ShaftHazeDensity(p) * SHAFT_FAR_HAZE * farStep);
+        scatter += trans * absorbed * (sun * CloudShadow(p) + ambient);
+        trans *= 1.0 - absorbed;
+    }
+    return vec4(scatter, trans);
 }
 
 void main() {
@@ -1145,8 +1198,9 @@ void main() {
     if (uHaze > 0.0) {
         fragColor.rgb += Halos(ray.dir, ray.dist) * uHaze;
     }
-    if (uGodRayStrength > 0.0) {
-        fragColor.rgb += GodRays(ray.dir, ray.dist, noise, atlasTexel);
+    if (uGodRayStrength > 0.0 && uShaftHaze > 0.0) {
+        vec4 rays = GodRays(ray.dir, ray.dist, noise, atlasTexel);
+        fragColor = vec4(fragColor.rgb * rays.a + rays.rgb, fragColor.a * rays.a);
     }
     if (uBeamCount > 0) {
         fragColor.rgb += Beams(ray.dir, ray.dist);
