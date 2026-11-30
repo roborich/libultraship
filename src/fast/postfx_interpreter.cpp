@@ -117,7 +117,7 @@ void InterpreterPostFx::ResetFrame() {
     }
     mCapture.ResetFrame();
     // Something else may have drawn with their texture units since
-    mBoundMaps[0] = mBoundMaps[1] = {};
+    ForgetBoundMaps();
     mBackend = mGfx.mRapi->GetPostFx();
     mCaps = mBackend != nullptr ? mBackend->GetPostFxCaps() : PostFxCaps{};
 }
@@ -350,64 +350,90 @@ MaterialDraw InterpreterPostFx::SelectMaterialDraw(const ColorCombiner* comb, bo
     return draw;
 }
 
-// The maps are texture 0's, else texture 1's. Only textures the combiner samples count, since a texture slot keeps
-// whatever an earlier draw loaded into it.
+// Each texture the combiner samples draws its maps. When both have maps, they layer by the combiner's mix of the two;
+// without a mix the shader can read, texture 0's are drawn alone.
 void InterpreterPostFx::SelectMaterialMaps(const ColorCombiner* comb, MaterialDraw& draw, bool drawn) {
-    for (int i = 0; i < 2; i++) {
-        const MaterialMaps* maps = mGfx.mRdp->loaded_texture[i].material_maps;
-        if (maps == nullptr || !comb->usedTextures[i]) {
-            continue;
-        }
-        bool normal = mCapture.NormalMapsOn() && maps->normal != nullptr;
-        bool specular = mCapture.SpecularMapsOn() && maps->specular != nullptr;
-        if (!normal && !specular) {
-            continue;
-        }
-        // Seeing maps is what attaches the G-buffer, from the next frame on
-        if (drawn) {
-            mCapture.NoteMaterialMapDrawn(specular && draw.gbufferWrite);
-        }
-        if (draw.gbufferWrite) {
-            draw.normalMap = normal ? MapTexture(*maps, false, drawn) : 0;
-            draw.specularMap = specular ? MapTexture(*maps, true, drawn) : 0;
-            draw.heights = maps->heights;
-            bool parallax = maps->heights.range > 0.0f && mCapture.ParallaxOn();
-            uint64_t mapOpts = (draw.normalMap != 0 ? SHADER_OPT(MATERIAL_NORMAL) : 0) |
-                               (draw.specularMap != 0 ? SHADER_OPT(MATERIAL_SPECULAR) : 0) |
-                               (draw.normalMap != 0 && parallax ? SHADER_OPT(MATERIAL_PARALLAX) : 0);
-            if (mapOpts != 0) {
-                draw.tex = i;
-                draw.shaderOpts |= mapOpts | (i == 1 ? SHADER_OPT(MATERIAL_TEXEL1) : 0);
-            }
-        }
+    const MaterialMaps* maps[2] = { DrawnMaps(comb, 0), DrawnMaps(comb, 1) };
+    if (maps[0] != nullptr && maps[1] != nullptr && gfx_cc_texture_blend(comb->shader_id0).cycle < 0) {
+        maps[1] = nullptr;
+    }
+    if (maps[0] == nullptr && maps[1] == nullptr) {
         return;
+    }
+    // Seeing maps is what attaches the G-buffer, from the next frame on
+    if (drawn) {
+        bool specular = false;
+        for (const MaterialMaps* m : maps) {
+            specular |= m != nullptr && mCapture.SpecularMapsOn() && m->specular != nullptr;
+        }
+        mCapture.NoteMaterialMapDrawn(specular && draw.gbufferWrite);
+    }
+    if (!draw.gbufferWrite) {
+        return;
+    }
+    for (int i = 0; i < 2; i++) {
+        if (maps[i] != nullptr) {
+            SelectMaterialLayer(*maps[i], i, draw, drawn);
+        }
+    }
+}
+
+// A texture's maps of the kinds turned on, or null without any. Only textures the combiner samples count, since a
+// texture slot keeps whatever an earlier draw loaded into it.
+const MaterialMaps* InterpreterPostFx::DrawnMaps(const ColorCombiner* comb, int tex) const {
+    const MaterialMaps* maps = mGfx.mRdp->loaded_texture[tex].material_maps;
+    if (maps == nullptr || !comb->usedTextures[tex]) {
+        return nullptr;
+    }
+    bool normal = mCapture.NormalMapsOn() && maps->normal != nullptr;
+    bool specular = mCapture.SpecularMapsOn() && maps->specular != nullptr;
+    return normal || specular ? maps : nullptr;
+}
+
+void InterpreterPostFx::SelectMaterialLayer(const MaterialMaps& maps, int tex, MaterialDraw& draw, bool drawn) {
+    MaterialLayer& layer = draw.layers[tex];
+    layer.normalMap = mCapture.NormalMapsOn() && maps.normal != nullptr ? MapTexture(maps, false, drawn) : 0;
+    layer.specularMap = mCapture.SpecularMapsOn() && maps.specular != nullptr ? MapTexture(maps, true, drawn) : 0;
+    layer.heights = maps.heights;
+    if (layer.normalMap != 0) {
+        draw.shaderOpts |= SHADER_OPT(MATERIAL_NORMAL0) << tex;
+        if (maps.heights.range > 0.0f && mCapture.ParallaxOn()) {
+            draw.shaderOpts |= SHADER_OPT(MATERIAL_PARALLAX);
+        }
+    }
+    if (layer.specularMap != 0) {
+        draw.shaderOpts |= SHADER_OPT(MATERIAL_SPECULAR0) << tex;
     }
 }
 
 // The maps of texture `tex`, if the draw has them, wrapping like that texture
 void InterpreterPostFx::BindMaterialMaps(const MaterialDraw& material, int tex, uint8_t cms, uint8_t cmt) {
-    if (tex != material.tex) {
-        return;
-    }
-    if (material.normalMap != 0) {
+    const MaterialLayer& layer = material.layers[tex];
+    if (layer.normalMap != 0) {
         // The map changes only with its texture, whose binding flushes the draws before it
-        BindMaterialMap(SHADER_NORMAL_TEXTURE, material.normalMap, cms, cmt);
-        mBackend->SetNormalMapHeights(material.heights);
+        BindMaterialMap(SHADER_NORMAL_TEXTURE(tex), layer.normalMap, cms, cmt);
+        mBackend->SetNormalMapHeights(tex, layer.heights);
     }
-    if (material.specularMap != 0) {
-        BindMaterialMap(SHADER_SPECULAR_TEXTURE, material.specularMap, cms, cmt);
+    if (layer.specularMap != 0) {
+        BindMaterialMap(SHADER_SPECULAR_TEXTURE(tex), layer.specularMap, cms, cmt);
     }
 }
 
 // Maps are always filtered smoothly: their detail is finer than the color texture's, which three-point filtering
 // would turn into blocks
 void InterpreterPostFx::BindMaterialMap(int slot, uint32_t texture, uint8_t cms, uint8_t cmt) {
-    BoundMap& bound = mBoundMaps[slot - SHADER_NORMAL_TEXTURE];
+    BoundMap& bound = mBoundMaps[slot - SHADER_NORMAL_TEXTURE(0)];
     if (bound.id != texture || bound.cms != cms || bound.cmt != cmt) {
         mGfx.Flush();
         mGfx.mRapi->SelectTexture(slot, texture);
         mBackend->SetMaterialMapWrap(slot, cms, cmt);
         bound = { texture, cms, cmt };
+    }
+}
+
+void InterpreterPostFx::ForgetBoundMaps() {
+    for (BoundMap& bound : mBoundMaps) {
+        bound = {};
     }
 }
 
@@ -425,11 +451,11 @@ uint32_t InterpreterPostFx::MapTexture(const MaterialMaps& maps, bool specular, 
             return 0;
         }
         mGfx.Flush();
-        int slot = specular ? SHADER_SPECULAR_TEXTURE : SHADER_NORMAL_TEXTURE;
+        int slot = specular ? SHADER_SPECULAR_TEXTURE(0) : SHADER_NORMAL_TEXTURE(0);
         uint32_t id = mGfx.mRapi->NewTexture();
         mGfx.mRapi->SelectTexture(slot, id);
         mBackend->UploadMaterialMap(mips->levels.data(), mips->levels.size());
-        mBoundMaps[slot - SHADER_NORMAL_TEXTURE] = {};
+        mBoundMaps[slot - SHADER_NORMAL_TEXTURE(0)] = {};
         mMapUploadsThisWorld++;
         it = mMapTextures.emplace(image, MapTextureEntry{ id, 0 }).first;
     }
@@ -446,7 +472,7 @@ void InterpreterPostFx::ReleaseIdleMapTextures() {
             ++it;
         }
     }
-    mBoundMaps[0] = mBoundMaps[1] = {};
+    ForgetBoundMaps();
 }
 
 void InterpreterPostFx::ReleaseMapTextures() {
@@ -454,7 +480,7 @@ void InterpreterPostFx::ReleaseMapTextures() {
         mGfx.mRapi->DeleteTexture(entry.id);
     }
     mMapTextures.clear();
-    mBoundMaps[0] = mBoundMaps[1] = {};
+    ForgetBoundMaps();
 }
 
 // The variant of a combiner's shader that also draws material maps. Runs of triangles share one.

@@ -80,12 +80,13 @@ enum class ShaderOpts {
     TEXEL0_BLEND,
     TEXEL1_BLEND,
     PRIM_DEPTH,
-    PRISM_SHADER,                        // 16-bit width
-    MATERIAL_NORMAL = PRISM_SHADER + 16, // LabPBR normal map, written to the post-fx G-buffer
-    MATERIAL_SPECULAR,                   // LabPBR material ("specular") map, likewise
-    MATERIAL_TEXEL1,                     // The maps belong to texture 1 rather than texture 0
-    MATERIAL_PARALLAX,                   // Parallax occlusion from the normal map's heights
-    SURFACE_NORMAL,                      // The lit model's own normal, written to the post-fx G-buffer
+    PRISM_SHADER,                         // 16-bit width
+    MATERIAL_NORMAL0 = PRISM_SHADER + 16, // Texture 0's LabPBR normal map, written to the post-fx G-buffer
+    MATERIAL_NORMAL1,                     // Texture 1's
+    MATERIAL_SPECULAR0,                   // Texture 0's LabPBR material ("specular") map, likewise
+    MATERIAL_SPECULAR1,                   // Texture 1's
+    MATERIAL_PARALLAX,                    // Parallax occlusion from the normal maps' heights
+    SURFACE_NORMAL,                       // The lit model's own normal, written to the post-fx G-buffer
     MAX
 };
 
@@ -106,10 +107,18 @@ struct ColorCombinerKey {
 #define SHADER_FIRST_TEXTURE 0
 #define SHADER_FIRST_MASK_TEXTURE 2
 #define SHADER_FIRST_REPLACEMENT_TEXTURE 4
-// Post-fx material maps bind past the combiner's own textures, on backends that draw them
-#define SHADER_NORMAL_TEXTURE SHADER_MAX_TEXTURES
-#define SHADER_SPECULAR_TEXTURE (SHADER_MAX_TEXTURES + 1)
-#define SHADER_TEXTURE_SLOTS (SHADER_MAX_TEXTURES + 2)
+// Post-fx material maps of texture 0 and 1 bind past the combiner's own textures, on backends that draw them
+#define SHADER_NORMAL_TEXTURE(tex) (SHADER_MAX_TEXTURES + (tex))
+#define SHADER_SPECULAR_TEXTURE(tex) (SHADER_MAX_TEXTURES + 2 + (tex))
+#define SHADER_TEXTURE_SLOTS (SHADER_MAX_TEXTURES + 4)
+
+// A combiner cycle that mixes its two textures, (A - B) * factor + B, by a factor its shader can read before sampling
+// them: one of its inputs
+struct TextureBlend {
+    int8_t cycle;     // The cycle, or -1 without one
+    uint8_t factor;   // SHADER_INPUT_* item of the factor
+    uint8_t mixedTex; // Texture the factor weighs (A)
+};
 
 struct CCFeatures {
     int c[2][2][4];
@@ -125,11 +134,13 @@ struct CCFeatures {
     bool usedTextures[2];
     bool used_masks[2];
     bool used_blend[2];
-    bool used_normal_map;     // LabPBR normal map
-    bool used_specular_map;   // LabPBR material map
-    bool used_parallax;       // Parallax occlusion from the normal map
-    int material_tex;         // Texture the maps belong to
-    bool used_surface_normal; // The model's own normal
+    bool used_normal_maps[2];   // Each texture's LabPBR normal map
+    bool used_specular_maps[2]; // Each texture's LabPBR material map
+    bool used_normal_map;       // Either texture's
+    bool used_specular_map;
+    bool used_parallax;              // Parallax occlusion from the normal maps
+    struct TextureBlend layer_blend; // The mix two textures' maps layer by, when both have maps
+    bool used_surface_normal;        // The model's own normal
     bool clamp[2][2];
     int numInputs;
     bool do_single[2][2];
@@ -140,6 +151,7 @@ struct CCFeatures {
 };
 
 void gfx_cc_get_features(uint64_t shader_id0, uint64_t shader_id1, struct CCFeatures* cc_features);
+struct TextureBlend gfx_cc_texture_blend(uint64_t shader_id0);
 
 union Gfx;
 

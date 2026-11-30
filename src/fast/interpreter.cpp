@@ -2123,7 +2123,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
 
     mRapi->ShaderGetInfo(prg, &numInputs, usedTextures);
     // Decided the way the shader's own features are, which can count a texture the combiner doesn't
-    bool normalMapped = material.normalMap != 0 && usedTextures[material.tex];
+    bool normalMapped = material.NormalMapped(usedTextures);
 
     struct GfxClipParameters clip_parameters = mRapi->GetClipParameters();
     size_t triVboStart = mBufVboLen;
@@ -5500,6 +5500,42 @@ void Interpreter::GetCurDimensions(uint32_t* width, uint32_t* height) {
 
 } // namespace Fast
 
+// The first cycle mixing the two textures by one of its inputs. A second cycle's TEXEL0 is texture 1, as the RDP's
+// second cycle reads the next tile. A 1-cycle combiner reads texture 0 alone, as TEXEL0 and TEXEL1 alike.
+struct TextureBlend gfx_cc_texture_blend(uint64_t shader_id0) {
+    for (int c = 0; c < 2; c++) {
+        uint32_t a = shader_id0 >> (c * 32) & 0xf;
+        uint32_t b = shader_id0 >> (c * 32 + 4) & 0xf;
+        uint32_t factor = shader_id0 >> (c * 32 + 8) & 0xf;
+        uint32_t d = shader_id0 >> (c * 32 + 12) & 0xf;
+        bool texels = (a == SHADER_TEXEL0 && b == SHADER_TEXEL1) || (a == SHADER_TEXEL1 && b == SHADER_TEXEL0);
+        if (texels && d == b && factor >= SHADER_INPUT_1 && factor <= SHADER_INPUT_7) {
+            uint8_t mixedTex = (a == SHADER_TEXEL1) != (c == 1) ? 1 : 0;
+            return { (int8_t)c, (uint8_t)factor, mixedTex };
+        }
+    }
+    return { -1, SHADER_0, 0 };
+}
+
+// The material maps of the textures the shader samples. Two textures' maps layer by the combiner's mix of them, so
+// without one they can't both be drawn.
+static void GetMaterialMapFeatures(uint64_t shader_id0, uint64_t shader_id1, struct CCFeatures* cc_features) {
+    for (int t = 0; t < 2; t++) {
+        bool used = cc_features->usedTextures[t];
+        cc_features->used_normal_maps[t] = used && (shader_id1 & SHADER_OPT(MATERIAL_NORMAL0) << t) != 0;
+        cc_features->used_specular_maps[t] = used && (shader_id1 & SHADER_OPT(MATERIAL_SPECULAR0) << t) != 0;
+    }
+    cc_features->layer_blend = gfx_cc_texture_blend(shader_id0);
+    bool layered = (cc_features->used_normal_maps[0] || cc_features->used_specular_maps[0]) &&
+                   (cc_features->used_normal_maps[1] || cc_features->used_specular_maps[1]);
+    if (layered && cc_features->layer_blend.cycle < 0) {
+        cc_features->used_normal_maps[1] = cc_features->used_specular_maps[1] = false;
+    }
+    cc_features->used_normal_map = cc_features->used_normal_maps[0] || cc_features->used_normal_maps[1];
+    cc_features->used_specular_map = cc_features->used_specular_maps[0] || cc_features->used_specular_maps[1];
+    cc_features->used_parallax = cc_features->used_normal_map && (shader_id1 & SHADER_OPT(MATERIAL_PARALLAX)) != 0;
+}
+
 void gfx_cc_get_features(uint64_t shader_id0, uint64_t shader_id1, struct CCFeatures* cc_features) {
     for (int i = 0; i < 2; i++) {
         for (int j = 0; j < 2; j++) {
@@ -5579,11 +5615,7 @@ void gfx_cc_get_features(uint64_t shader_id0, uint64_t shader_id1, struct CCFeat
     if (cc_features->usedTextures[1] && shader_id1 & SHADER_OPT(TEXEL1_BLEND)) {
         cc_features->used_blend[1] = true;
     }
-    cc_features->material_tex = (shader_id1 & SHADER_OPT(MATERIAL_TEXEL1)) != 0 ? 1 : 0;
-    bool materialTexUsed = cc_features->usedTextures[cc_features->material_tex];
-    cc_features->used_normal_map = materialTexUsed && (shader_id1 & SHADER_OPT(MATERIAL_NORMAL)) != 0;
-    cc_features->used_specular_map = materialTexUsed && (shader_id1 & SHADER_OPT(MATERIAL_SPECULAR)) != 0;
-    cc_features->used_parallax = cc_features->used_normal_map && (shader_id1 & SHADER_OPT(MATERIAL_PARALLAX)) != 0;
+    GetMaterialMapFeatures(shader_id0, shader_id1, cc_features);
     cc_features->used_surface_normal = (shader_id1 & SHADER_OPT(SURFACE_NORMAL)) != 0;
 
     cc_features->shader_id = Fast::ShaderIdUnmask(shader_id1);

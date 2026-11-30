@@ -22,15 +22,24 @@ struct PostFxTriangle {
     bool captureGround = false; // Ground grass may grow from, captured with its textures and color
 };
 
-// What a triangle writes to the G-buffer: its model's own normal and its texture's LabPBR maps
+// The LabPBR maps one texture of a triangle draws
+struct MaterialLayer {
+    uint32_t normalMap = 0; // GL textures of the maps drawn, 0 for a kind that is off or not ready
+    uint32_t specularMap = 0;
+    NormalMapHeights heights;
+};
+
+// What a triangle writes to the G-buffer: its model's own normal and its textures' LabPBR maps
 struct MaterialDraw {
     bool gbufferWrite = false;  // The triangle is an opaque world surface, filling the G-buffer
     bool surfaceNormal = false; // It is lit, so its vertices carry normals
-    int tex = -1;               // Texture the maps belong to, or -1 without any
-    uint32_t normalMap = 0;     // GL textures of the maps drawn, 0 for a kind that is off or not ready
-    uint32_t specularMap = 0;
-    NormalMapHeights heights;
-    uint64_t shaderOpts = 0; // SHADER_OPT bits of the program that draws them
+    MaterialLayer layers[2];    // Of texture 0 and 1
+    uint64_t shaderOpts = 0;    // SHADER_OPT bits of the program that draws them
+
+    // Its vertices carry their position for a normal map of a texture the shader samples
+    bool NormalMapped(const bool usedTextures[2]) const {
+        return (usedTextures[0] && layers[0].normalMap != 0) || (usedTextures[1] && layers[1].normalMap != 0);
+    }
 };
 
 // A vertex's normal turned into world space by its model's matrix, as the game's own lighting turns the lights the
@@ -96,7 +105,10 @@ class InterpreterPostFx {
     PostFxTriangle ClassifyTriangle(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3);
     bool IsGround(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3) const;
     void SelectMaterialMaps(const ColorCombiner* comb, MaterialDraw& draw, bool drawn);
+    const MaterialMaps* DrawnMaps(const ColorCombiner* comb, int tex) const;
+    void SelectMaterialLayer(const MaterialMaps& maps, int tex, MaterialDraw& draw, bool drawn);
     void BindMaterialMap(int slot, uint32_t texture, uint8_t cms, uint8_t cmt);
+    void ForgetBoundMaps();
     uint32_t MapTexture(const MaterialMaps& maps, bool specular, bool mayUpload);
     void ReleaseIdleMapTextures();
     void ReleaseMapTextures();
@@ -129,7 +141,7 @@ class InterpreterPostFx {
         uint32_t id = 0;
         uint8_t cms = 0, cmt = 0;
     };
-    BoundMap mBoundMaps[2]; // Normal and material map texture units
+    BoundMap mBoundMaps[4]; // Normal map texture units of texture 0 and 1, then their material maps'
     uint32_t mWorldCount = 0;
     uint32_t mFramesSinceWorld = 0;
     bool mFloatGameFb = false;

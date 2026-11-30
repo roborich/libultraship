@@ -602,26 +602,35 @@ void PostFxOGL::UploadMaterialMap(const TextureMipLevel* levels, size_t count) {
 void PostFxOGL::SetMaterialMapWrap(int slot, uint8_t cms, uint8_t cmt) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, gfx_cm_to_opengl(cms));
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, gfx_cm_to_opengl(cmt));
-    if (slot == SHADER_NORMAL_TEXTURE) {
-        mNormalMapMirror[0] = (cms & G_TX_MIRROR) != 0;
-        mNormalMapMirror[1] = (cmt & G_TX_MIRROR) != 0;
+    for (int tex = 0; tex < 2; tex++) {
+        if (slot == SHADER_NORMAL_TEXTURE(tex)) {
+            mNormalMapMirror[tex][0] = (cms & G_TX_MIRROR) != 0;
+            mNormalMapMirror[tex][1] = (cmt & G_TX_MIRROR) != 0;
+        }
     }
 }
 
-void PostFxOGL::SetNormalMapHeights(const NormalMapHeights& heights) {
-    mNormalMapHeights = heights;
+void PostFxOGL::SetNormalMapHeights(int tex, const NormalMapHeights& heights) {
+    mNormalMapHeights[tex] = heights;
 }
 
 void PostFxOGL::SetDrawUniforms(const ShaderProgram& prg) {
     if (prg.parallaxDepthLocation >= 0) {
-        glUniform1f(prg.parallaxDepthLocation, mParallaxDepth * mNormalMapHeights.range);
+        glUniform1f(prg.parallaxDepthLocation, mParallaxDepth);
     }
-    if (prg.gapLineLocation >= 0) {
-        glUniform1f(prg.gapLineLocation, mNormalMapHeights.gapLine);
-    }
-    if (prg.materialMirrorLocation >= 0) {
-        // A mirrored repeat flips the normal map's image, and the shader flips its tilt back
-        glUniform2f(prg.materialMirrorLocation, mNormalMapMirror[0] ? 1.0f : 0.0f, mNormalMapMirror[1] ? 1.0f : 0.0f);
+    for (int tex = 0; tex < 2; tex++) {
+        const NormalMapHeights& heights = mNormalMapHeights[tex];
+        if (prg.heightRangeLocation[tex] >= 0) {
+            glUniform1f(prg.heightRangeLocation[tex], heights.range);
+        }
+        if (prg.gapLineLocation[tex] >= 0) {
+            glUniform1f(prg.gapLineLocation[tex], heights.gapLine);
+        }
+        if (prg.materialMirrorLocation[tex] >= 0) {
+            // A mirrored repeat flips the normal map's image, and the shader flips its tilt back
+            const bool* mirror = mNormalMapMirror[tex];
+            glUniform2f(prg.materialMirrorLocation[tex], mirror[0] ? 1.0f : 0.0f, mirror[1] ? 1.0f : 0.0f);
+        }
     }
 }
 

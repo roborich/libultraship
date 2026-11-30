@@ -238,7 +238,16 @@ std::optional<std::string> opengl_include_fs(const std::string& path) {
     return *inc;
 }
 
+// Texture 1's share of the combiner's mix of the two textures, which their maps layer by. An input is the same in each
+// channel but for a color.
+static std::string LayerShare(const TextureBlend& blend) {
+    std::string factor = "dot(vInput" + std::to_string(blend.factor) + ".rgb, vec3(1.0 / 3.0))";
+    return blend.mixedTex == 1 ? factor : "1.0 - " + factor;
+}
+
 std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
+    bool layeredNormal = cc_features.used_normal_maps[0] && cc_features.used_normal_maps[1];
+    bool layeredSpecular = cc_features.used_specular_maps[0] && cc_features.used_specular_maps[1];
     prism::Processor processor;
     prism::ContextItems mContext = {
         { "VERTEX_SHADER", false },
@@ -255,11 +264,18 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
         { "o_textures", M_ARRAY(cc_features.usedTextures, bool, 2) },
         { "o_masks", M_ARRAY(cc_features.used_masks, bool, 2) },
         { "o_blend", M_ARRAY(cc_features.used_blend, bool, 2) },
+        { "o_normal_maps", M_ARRAY(cc_features.used_normal_maps, bool, 2) },
+        { "o_specular_maps", M_ARRAY(cc_features.used_specular_maps, bool, 2) },
         { "o_normal_map", cc_features.used_normal_map },
         { "o_specular_map", cc_features.used_specular_map },
+        { "o_normal_tex", cc_features.used_normal_maps[0] ? 0 : 1 },
+        { "o_specular_tex", cc_features.used_specular_maps[0] ? 0 : 1 },
+        { "o_layered_normal", layeredNormal },
+        { "o_layered_specular", layeredSpecular },
+        { "o_layered", layeredNormal || layeredSpecular },
+        { "o_layer_share", layeredNormal || layeredSpecular ? LayerShare(cc_features.layer_blend) : "" },
         { "o_surface_normal", cc_features.used_surface_normal },
         { "o_parallax", cc_features.used_parallax },
-        { "o_material_tex", cc_features.material_tex },
         { "o_clamp", M_ARRAY(cc_features.clamp, bool, 2, 2) },
         { "o_inputs", cc_features.numInputs },
         { "o_do_mix", M_ARRAY(cc_features.do_mix, bool, 2, 2) },
@@ -538,8 +554,12 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
 
     prg->frameCountLocation = glGetUniformLocation(shader_program, "frame_count");
     prg->parallaxDepthLocation = glGetUniformLocation(shader_program, "uParallaxDepth");
-    prg->materialMirrorLocation = glGetUniformLocation(shader_program, "uMaterialMirror");
-    prg->gapLineLocation = glGetUniformLocation(shader_program, "uGapLine");
+    for (int t = 0; t < 2; t++) {
+        std::string tex = std::to_string(t);
+        prg->heightRangeLocation[t] = glGetUniformLocation(shader_program, ("uHeightRange" + tex).c_str());
+        prg->materialMirrorLocation[t] = glGetUniformLocation(shader_program, ("uMaterialMirror" + tex).c_str());
+        prg->gapLineLocation[t] = glGetUniformLocation(shader_program, ("uGapLine" + tex).c_str());
+    }
     prg->noiseScaleLocation = glGetUniformLocation(shader_program, "noise_scale");
     prg->prim_depth_location = glGetUniformLocation(shader_program, "prim_depth");
     prg->texture_width_location = glGetUniformLocation(shader_program, "texture_width");
@@ -572,13 +592,16 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
         GLint sampler_location = glGetUniformLocation(shader_program, "uTexBlend1");
         glUniform1i(sampler_location, 5);
     }
-    if (cc_features.used_normal_map) {
-        GLint sampler_location = glGetUniformLocation(shader_program, "uTexNormal0");
-        glUniform1i(sampler_location, SHADER_NORMAL_TEXTURE);
-    }
-    if (cc_features.used_specular_map) {
-        GLint sampler_location = glGetUniformLocation(shader_program, "uTexSpecular0");
-        glUniform1i(sampler_location, SHADER_SPECULAR_TEXTURE);
+    for (int t = 0; t < 2; t++) {
+        std::string tex = std::to_string(t);
+        if (cc_features.used_normal_maps[t]) {
+            GLint sampler_location = glGetUniformLocation(shader_program, ("uTexNormal" + tex).c_str());
+            glUniform1i(sampler_location, SHADER_NORMAL_TEXTURE(t));
+        }
+        if (cc_features.used_specular_maps[t]) {
+            GLint sampler_location = glGetUniformLocation(shader_program, ("uTexSpecular" + tex).c_str());
+            glUniform1i(sampler_location, SHADER_SPECULAR_TEXTURE(t));
+        }
     }
 
     return prg;

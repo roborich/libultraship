@@ -44,8 +44,9 @@ struct ShaderProgram {
     GLint texture_height_location;
     GLint texture_filtering_location;
     GLint parallaxDepthLocation;
-    GLint materialMirrorLocation;
-    GLint gapLineLocation;
+    GLint heightRangeLocation[2]; // Of texture 0 and 1's normal maps
+    GLint materialMirrorLocation[2];
+    GLint gapLineLocation[2];
 };
 
 struct FramebufferOGL {
