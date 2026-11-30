@@ -14,6 +14,7 @@
 #define POSTFX_MAX_POINT_SHADOWS 4
 #define POSTFX_MAX_SKY_STARS 16
 #define POSTFX_MAX_BEAMS 2
+#define POSTFX_MAX_WINDOWS 4
 
 typedef enum PostFxDebugView {
     POSTFX_DEBUG_NONE,
@@ -71,6 +72,7 @@ typedef struct PostFxSettings {
     uint8_t clouds;       // A drifting cloud layer that shades the ground and the air below it
     uint8_t stars;        // A twinkling star field in place of the game's own stars
     uint8_t beams;        // Searchlight beams light the air they pass through
+    uint8_t windowLight;  // Daylight through windows lights the rooms inside
     uint8_t debugView;    // PostFxDebugView
 
     int32_t shadowMapSize;
@@ -117,6 +119,8 @@ typedef struct PostFxSettings {
     float starBrightness;
     float starTwinkle; // How much the stars flicker, 0 for steady
     float beamStrength;
+    float windowLightStrength;
+    float windowShaftStrength; // How brightly window light shows in the air, 0 for none
 } PostFxSettings;
 
 // A star the sky always shows in the same place, brighter than the field around it
@@ -136,6 +140,15 @@ typedef struct PostFxBeam {
     float prevOrigin[3];
     float prevDir[3];
 } PostFxBeam;
+
+// Daylight through a window: light from one direction that only reaches what it can through the window's opening
+typedef struct PostFxWindow {
+    float corner[3];   // A corner of the opening
+    float edges[2][3]; // Its sides from that corner: across, then up
+    float dir[3];      // Unit vector toward the light, out through the opening
+    float color[3];    // At its current brightness
+    float reach;       // World units into the room the light carries
+} PostFxWindow;
 
 typedef struct PostFxSky {
     float cloudCover;   // 0 for a clear sky, 1 for overcast; 0 also where the scene shows no open sky
@@ -193,9 +206,13 @@ typedef struct PostFxParams {
     float mistGroundY;     // Height the ground mist settles at
     float haze;            // 0-1, how much the air glows around local lights
     float shaftHaze;       // How hazy the open air is for god rays: 0 clear, 1 a misty morning
+    float dimming;         // Share of the scene's own lighting taken away, leaving local light and glow as they are
     float lightningDir[3]; // Unit vector toward this strike
 
     PostFxSky sky;
+
+    int32_t numWindows;
+    PostFxWindow windows[POSTFX_MAX_WINDOWS];
 
     PostFxSettings settings;
 } PostFxParams;

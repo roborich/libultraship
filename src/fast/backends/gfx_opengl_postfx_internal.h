@@ -2,9 +2,45 @@
 
 #include "fast/postfx_frame.h"
 
+#include <cmath>
+
 namespace Fast {
 
 // Helpers the GL post-fx sources share
+
+struct Vec3 {
+    float x, y, z;
+};
+
+inline Vec3 ToVec3(const float v[3]) {
+    return { v[0], v[1], v[2] };
+}
+
+inline Vec3 Add(Vec3 a, Vec3 b) {
+    return { a.x + b.x, a.y + b.y, a.z + b.z };
+}
+
+inline Vec3 Sub(Vec3 a, Vec3 b) {
+    return { a.x - b.x, a.y - b.y, a.z - b.z };
+}
+
+inline Vec3 Scale(Vec3 v, float s) {
+    return { v.x * s, v.y * s, v.z * s };
+}
+
+inline float Dot(Vec3 a, Vec3 b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+inline Vec3 Cross(Vec3 a, Vec3 b) {
+    return { a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x };
+}
+
+// Falls back to straight up for vectors with no direction, including ones that aren't finite
+inline Vec3 Normalize(Vec3 v) {
+    float len = std::sqrt(Dot(v, v));
+    return std::isfinite(len) && len > 1e-6f ? Vec3{ v.x / len, v.y / len, v.z / len } : Vec3{ 0.0f, 1.0f, 0.0f };
+}
 
 // Texture units, each read under one sampler name
 enum PostFxTextureUnit {
@@ -28,6 +64,8 @@ enum PostFxTextureUnit {
     kUnitNoise,
     kUnitGrassFloor,
     kUnitCloud,
+    kUnitWindowLight,
+    kUnitWindowMap,
     kUnitCount,
     // The grass passes' own textures, on units their programs read nothing else from
     kUnitGroundTex0 = kUnitScene,

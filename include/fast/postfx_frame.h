@@ -138,6 +138,11 @@ inline bool PostFxWantsStars(const PostFxParams& p) {
     return p.settings.stars && p.settings.starBrightness > 0.0f && p.sky.starAmount > 0.0f;
 }
 
+inline bool PostFxWantsWindowLight(const PostFxParams& p) {
+    return p.settings.windowLight && p.numWindows > 0 &&
+           (p.settings.windowLightStrength > 0.0f || p.settings.windowShaftStrength > 0.0f);
+}
+
 inline bool PostFxWantsPointShadows(const PostFxSettings& s) {
     return s.pointLights && s.pointShadows;
 }
@@ -145,14 +150,15 @@ inline bool PostFxWantsPointShadows(const PostFxSettings& s) {
 // Lightning can strike at any point of a stormy frame, so its casters are captured throughout
 inline bool PostFxWantsCasters(const PostFxParams& p) {
     return PostFxWantsSunShadowMap(p) || PostFxWantsPointShadows(p.settings) || PostFxWantsRainMap(p) ||
-           (p.settings.lightning && p.stormy);
+           PostFxWantsWindowLight(p) || (p.settings.lightning && p.stormy);
 }
 
 // Lighting that turns with the surface. N64 models have few faces, so lit ones shade with their own normals, which
 // are smooth across them, rather than the flat ones from depth.
 inline bool PostFxWantsSurfaceNormals(const PostFxParams& p) {
     const PostFxSettings& s = p.settings;
-    return (s.shadows && p.hasSun) || s.ssao || s.bounceLight || s.pointLights || (s.lightning && p.stormy);
+    return (s.shadows && p.hasSun) || s.ssao || s.bounceLight || s.pointLights || PostFxWantsWindowLight(p) ||
+           (s.lightning && p.stormy);
 }
 
 inline bool PostFxWantsMaterialMaps(const PostFxSettings& s) {

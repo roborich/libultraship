@@ -56,8 +56,9 @@ class PostFxOGL final : public PostFxBackend {
         kShadows = 1 << 1,
         kLights = 1 << 2,
         kGBuffer = 1 << 3,
-        kClouds = 1 << 4, // Needs kCore
-        kBeams = 1 << 5,  // Needs kCore
+        kClouds = 1 << 4,  // Needs kCore
+        kBeams = 1 << 5,   // Needs kCore
+        kWindows = 1 << 6, // Needs kCore
     };
 
     struct Program {
@@ -81,7 +82,7 @@ class PostFxOGL final : public PostFxBackend {
         GLenum format = 0;
     };
 
-    static constexpr int kMaxColorTargets = 3;
+    static constexpr int kMaxColorTargets = 4;
 
     struct Target {
         GLuint fbo = 0;
@@ -136,6 +137,9 @@ class PostFxOGL final : public PostFxBackend {
     void SetBeamUniforms(Program& p, const PostFxFrame& frame);
     void SetStarUniforms(Program& p, const PostFxFrame& frame);
     void RunSkyPass(const FramebufferOGL& target, const PostFxFrame& frame);
+    // Windows, in gfx_opengl_postfx_windows.cpp
+    void RenderWindowMaps(const PostFxFrame& frame);
+    void SetWindowUniforms(Program& p, const PostFxFrame& frame, float strength);
     void EnsureCasterBuffers();
     void EnsureTarget(Target& t, int width, int height, std::initializer_list<GLenum> colorFormats, bool withDepth);
     void EnsureDepthAtlas(DepthAtlas& atlas, int width, int height, const char* what);
@@ -153,7 +157,8 @@ class PostFxOGL final : public PostFxBackend {
     void BeginDepthView(int x, int y, int size);
     void EndDepthPass();
     void UploadCasters(const PostFxFrame& frame);
-    void DrawCasters(const PostFxFrame& frame, const float viewProj[16], bool pointLight, bool depthClamped);
+    void DrawCasters(const PostFxFrame& frame, const float viewProj[16], bool pointLight, bool depthClamped,
+                     const float* keepPlane = nullptr);
     void RenderShadowMap(const PostFxFrame& frame);
     void RenderPointShadowMaps(const PostFxFrame& frame);
     void RenderSkyMaps(const PostFxFrame& frame, bool rain, bool lightning);
@@ -165,6 +170,7 @@ class PostFxOGL final : public PostFxBackend {
     void SetGBufferUniforms(Program& p, const PostFxFrame& frame);
     void SetPointLightUniforms(Program& p, const PostFxFrame& frame);
     void SetPlannedPointLights(Program& p, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
+    void SetPlannedWindows(Program& p, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
     void SetWaterUniforms(Program& p, const PostFxParams& params);
     void BindTexture(int unit, GLuint texture);
     void DrawFullscreen(GLuint fbo, int width, int height);
@@ -206,6 +212,8 @@ class PostFxOGL final : public PostFxBackend {
     bool mNormalMapMirror[2][2] = {};      // Their samplers mirror every other repeat, in s and t
     Program mShadowProgram;
     Program mShadowCutoutProgram;
+    Program mShadowKeepProgram; // Both shadow programs, dropping casters behind a plane
+    Program mShadowCutoutKeepProgram;
     Program mGBufferResolveProgram;
     Program mLightingProgram;
     Program mOpaqueCompositeProgram;
@@ -221,7 +229,7 @@ class PostFxOGL final : public PostFxBackend {
     Program mGrassProgram;
     Program mGrassFloorProgram;
     Program mSkyProgram;
-    std::array<Program*, 17> mPrograms;
+    std::array<Program*, 19> mPrograms;
 
     GLuint mVao = 0;
     Texture mNoise;
@@ -239,9 +247,10 @@ class PostFxOGL final : public PostFxBackend {
     GLint mMaxTextureSize = 0;
 
     int mWidth = 0, mHeight = 0;
-    Target mOpaqueScene;      // color + depth copy at the opaque stage
-    Target mWorldScene;       // color + depth copy at the world stage
-    Target mLighting;         // Half resolution MRT: local light and depth, bounce and AO, light direction and sun
+    Target mOpaqueScene; // color + depth copy at the opaque stage
+    Target mWorldScene;  // color + depth copy at the world stage
+    // Half resolution MRT: lightning, sun and depth, bounce and AO, point light shadows, and window light while any
+    Target mLighting;
     Target mLit;              // The lit opaque world, and the share of its light that reflections leave on top
     bool mKeptValid = false;  // mLit's share is from this frame
     bool mFloatLight = false; // The game framebuffer holds this frame's lit world, unclipped
@@ -268,6 +277,13 @@ class PostFxOGL final : public PostFxBackend {
     float mSkyViewProj[2][16] = {};
     bool mRainMapValid = false;
     bool mLightningMapValid = false;
+
+    // What stands in each window's light, a column per window, and the views along their light
+    DepthAtlas mWindowAtlas;
+    int mWindowCount = 0; // Windows drawn into the atlas this frame
+    float mWindowViewProj[POSTFX_MAX_WINDOWS][16] = {};
+    float mWindowPlane[POSTFX_MAX_WINDOWS][4] = {};
+    float mWindowHalfSize[POSTFX_MAX_WINDOWS][2] = {};
 
     // The opaque world's G-buffer: [0] normal map tilt and AO, [1] material and [3] relief, from texture packs' LabPBR
     // maps, and [2] lit models' own normals. Multisampled textures stand in while drawing when the game framebuffer

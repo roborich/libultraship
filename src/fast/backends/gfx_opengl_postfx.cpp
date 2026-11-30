@@ -5,6 +5,7 @@
 #include "gfx_opengl_postfx_shaders.h"
 #include "gfx_opengl_postfx_grass_shaders.h"
 #include "gfx_opengl_postfx_sky_shaders.h"
+#include "gfx_opengl_postfx_windows_shaders.h"
 #include "gfx_opengl_postfx_internal.h"
 
 #include <algorithm>
@@ -32,6 +33,8 @@ constexpr const char* kVersionHeader = "#version 330 core\n#define DEPTH_SCALE 1
 #endif
 // The surface normal alpha grass marks its normals with in the G-buffer (exact in its 2 alpha bits)
 constexpr const char* kSharedDefines = "#define GRASS_NORMAL_ALPHA (2.0 / 3.0)\n";
+// Shadow casters behind a plane are dropped
+constexpr const char* kKeepPlaneDefines = "#define KEEP_PLANE 1\n";
 
 struct SamplerUnit {
     const char* name;
@@ -49,6 +52,8 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uBounceTex", kUnitBounce },
     { "uPointShadowTex", kUnitPointShadow },
     { "uPointShadowMap", kUnitPointShadowMap },
+    { "uWindowTex", kUnitWindowLight },
+    { "uWindowMap", kUnitWindowMap },
     { "uFogTex", kUnitFog },
     { "uSkyMap", kUnitSkyMap },
     { "uGBufferNormal", kUnitGBufferNormal },
@@ -123,28 +128,6 @@ constexpr float kFloatFramebufferLingerSeconds = 2.0f;
 constexpr float kHighlightKnee = 0.8f;
 // Without float light the image can't pass white, so the bloom threshold stops short of it
 constexpr float kMaxClippedBloomThreshold = 0.8f;
-
-struct Vec3 {
-    float x, y, z;
-};
-
-Vec3 Sub(Vec3 a, Vec3 b) {
-    return { a.x - b.x, a.y - b.y, a.z - b.z };
-}
-
-float Dot(Vec3 a, Vec3 b) {
-    return a.x * b.x + a.y * b.y + a.z * b.z;
-}
-
-Vec3 Cross(Vec3 a, Vec3 b) {
-    return { a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x };
-}
-
-// Falls back to straight up for vectors with no direction, including ones that aren't finite
-Vec3 Normalize(Vec3 v) {
-    float len = std::sqrt(Dot(v, v));
-    return std::isfinite(len) && len > 1e-6f ? Vec3{ v.x / len, v.y / len, v.z / len } : Vec3{ 0.0f, 1.0f, 0.0f };
-}
 
 float Luma(const float c[3]) {
     return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
@@ -359,6 +342,8 @@ bool AnyPointLightInView(const PostFxFrame& frame) {
 struct PostFxOpaquePlan {
     bool sunShadowMap; // Drawn for shadows, god rays or mist
     bool pointShadowMaps;
+    bool windowMaps;  // Drawn for window light on surfaces or in the air
+    bool windowLight; // Window light reaches surfaces
     bool rainMap;
     bool lightningMap;
     bool sunShadows; // Sun shadows darken the scene, if their map could be drawn
@@ -370,7 +355,7 @@ struct PostFxOpaquePlan {
     bool captureDepth; // Also read by the world stage's reflections
 
     bool Any() const {
-        return sunShadowMap || pointShadowMaps || rainMap || lightningMap || captureDepth;
+        return sunShadowMap || pointShadowMaps || windowMaps || rainMap || lightningMap || captureDepth;
     }
 };
 
@@ -387,11 +372,13 @@ static PostFxOpaquePlan PlanOpaqueStage(const PostFxFrame& frame, bool mapsValid
     plan.pointShadowMaps = plan.pointLights && s.pointShadows && AnyShadowCastingLight(frame);
     plan.rainMap = PostFxWantsRainMap(params);
     plan.lightningMap = PostFxWantsLightningMap(params);
+    plan.windowMaps = PostFxWantsWindowLight(params);
+    plan.windowLight = plan.windowMaps && s.windowLightStrength > 0.0f;
     plan.sunShadows = s.shadows && params.hasSun;
     bool clouds = PostFxWantsClouds(params);
     plan.cloudShadows = clouds && params.hasSun && s.cloudShadowStrength > 0.0f;
     plan.lighting = plan.sunShadows || plan.cloudShadows || s.ssao || s.bounceLight || plan.pointLights ||
-                    plan.lightningMap || mapsValid || debugOpaque;
+                    plan.windowLight || plan.lightningMap || params.dimming > 0.0f || mapsValid || debugOpaque;
     plan.sky = clouds || PostFxWantsStars(params);
     plan.captureColor = plan.lighting;
     plan.captureDepth =
@@ -406,6 +393,7 @@ struct PostFxWorldPlan {
     bool materials; // Reflections from material maps
     bool godRays;
     bool beams;
+    bool windowShafts;
     float mist;   // 0 when too faint to draw
     float haze;   // Glow around local lights, likewise
     bool fogPass; // Mist, god rays and beams, with the halos, at half resolution
@@ -419,7 +407,8 @@ struct PostFxWorldPlan {
 };
 
 // floatLight: the game framebuffer holds the lit world, brighter than white where the light is
-static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsValid, bool mapsValid, bool floatLight) {
+static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsValid, bool windowMapsValid, bool mapsValid,
+                                      bool floatLight) {
     const PostFxParams& params = *frame.params;
     const PostFxSettings& s = params.settings;
     bool localLights = s.pointLights && frame.numPointLights > 0;
@@ -434,7 +423,9 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
     plan.mist = mist > kMinMist ? mist : 0.0f;
     plan.haze = haze > kMinHaze ? haze : 0.0f;
     plan.beams = s.beams && s.beamStrength > 0.0f && frame.numBeams > 0;
-    plan.fogPass = plan.mist > 0.0f || plan.godRays || plan.beams || s.debugView == POSTFX_DEBUG_FOG;
+    plan.windowShafts = windowMapsValid && PostFxWantsWindowLight(params) && s.windowShaftStrength > 0.0f;
+    plan.fogPass =
+        plan.mist > 0.0f || plan.godRays || plan.beams || plan.windowShafts || s.debugView == POSTFX_DEBUG_FOG;
     plan.worldPass = plan.water || plan.wet || plan.materials || plan.fogPass || plan.haze > 0.0f;
     plan.depthOfField = s.depthOfField;
     plan.bloom = s.bloom && s.bloomStrength > 0.0f;
@@ -490,13 +481,16 @@ void PostFxSetAnisotropy(float wanted) {
 PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
     : mFrameBuffers(framebuffers), mShadowProgram{ "shadow", PostFxShaders::kShadowVs, PostFxShaders::kShadowFs, 0 },
       mShadowCutoutProgram{ "shadow_cutout", PostFxShaders::kShadowCutoutVs, PostFxShaders::kShadowCutoutFs, 0 },
+      mShadowKeepProgram{ "shadow_keep", PostFxShaders::kShadowVs, PostFxShaders::kShadowFs, 0, kKeepPlaneDefines },
+      mShadowCutoutKeepProgram{ "shadow_cutout_keep", PostFxShaders::kShadowCutoutVs, PostFxShaders::kShadowCutoutFs, 0,
+                                kKeepPlaneDefines },
       mGBufferResolveProgram{ "gbuffer_resolve", PostFxShaders::kFullscreenVs, PostFxShaders::kGBufferResolveFs, 0 },
       mLightingProgram{ "lighting", PostFxShaders::kFullscreenVs, PostFxShaders::kLightingFs,
-                        kCore | kShadows | kLights | kGBuffer | kClouds },
+                        kCore | kShadows | kLights | kGBuffer | kClouds | kWindows },
       mOpaqueCompositeProgram{ "opaque_composite", PostFxShaders::kFullscreenVs, PostFxShaders::kOpaqueCompositeFs,
-                               kCore | kLights | kGBuffer },
+                               kCore | kLights | kGBuffer | kWindows },
       mFogProgram{ "fog", PostFxShaders::kFullscreenVs, PostFxShaders::kFogFs,
-                   kCore | kShadows | kLights | kClouds | kBeams },
+                   kCore | kShadows | kLights | kClouds | kBeams | kWindows },
       mWorldProgram{ "world", PostFxShaders::kFullscreenVs, PostFxShaders::kWorldFs,
                      kCore | kShadows | kLights | kGBuffer },
       mDofProgram{ "dof", PostFxShaders::kFullscreenVs, PostFxShaders::kDofFs, kCore },
@@ -511,6 +505,8 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mSkyProgram{ "sky", PostFxShaders::kFullscreenVs, PostFxShaders::kSkyFs, kCore | kClouds },
       mPrograms{ &mShadowProgram,
                  &mShadowCutoutProgram,
+                 &mShadowKeepProgram,
+                 &mShadowCutoutKeepProgram,
                  &mGBufferResolveProgram,
                  &mLightingProgram,
                  &mOpaqueCompositeProgram,
@@ -720,9 +716,10 @@ void PostFxOGL::CompileProgram(Program& p) {
     std::string vs = header + p.vsBody;
     std::string fs = header;
     const std::pair<Prelude, const char*> preludes[] = {
-        { kCore, PostFxShaders::kPreludeCore },     { kShadows, PostFxShaders::kPreludeShadows },
-        { kLights, PostFxShaders::kPreludeLights }, { kGBuffer, PostFxShaders::kPreludeGBuffer },
-        { kClouds, PostFxShaders::kPreludeClouds }, { kBeams, PostFxShaders::kPreludeBeams }
+        { kCore, PostFxShaders::kPreludeCore },      { kShadows, PostFxShaders::kPreludeShadows },
+        { kLights, PostFxShaders::kPreludeLights },  { kGBuffer, PostFxShaders::kPreludeGBuffer },
+        { kClouds, PostFxShaders::kPreludeClouds },  { kBeams, PostFxShaders::kPreludeBeams },
+        { kWindows, PostFxShaders::kPreludeWindows }
     };
     for (const auto& [flag, source] : preludes) {
         if (p.preludes & flag) {
@@ -850,9 +847,11 @@ void PostFxOGL::EnsureCasterBuffers() {
 void PostFxOGL::EnsureTarget(Target& t, int width, int height, std::initializer_list<GLenum> colorFormats,
                              bool withDepth) {
     t.lastUsed = Seconds();
-    if (t.fbo != 0 && t.Color().width == width && t.Color().height == height &&
-        std::equal(colorFormats.begin(), colorFormats.end(), t.colors.begin(),
-                   [](GLenum format, const Texture& tex) { return tex.format == format; })) {
+    size_t used = colorFormats.size();
+    bool sameFormats = std::equal(colorFormats.begin(), colorFormats.end(), t.colors.begin(),
+                                  [](GLenum format, const Texture& tex) { return tex.format == format; }) &&
+                       (used == t.colors.size() || t.colors[used].id == 0);
+    if (t.fbo != 0 && t.Color().width == width && t.Color().height == height && sameFormats) {
         return;
     }
     if (t.fbo == 0) {
@@ -871,6 +870,13 @@ void PostFxOGL::EnsureTarget(Target& t, int width, int height, std::initializer_
         buffers[count] = GL_COLOR_ATTACHMENT0 + count;
         glFramebufferTexture2D(GL_FRAMEBUFFER, buffers[count], GL_TEXTURE_2D, tex.id, 0);
         count++;
+    }
+    // Targets an earlier format list had past these
+    for (size_t i = count; i < t.colors.size(); i++) {
+        if (t.colors[i].id != 0) {
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + (GLenum)i, GL_TEXTURE_2D, 0, 0);
+            DestroyTexture(t.colors[i]);
+        }
     }
     glDrawBuffers(count, buffers);
 
@@ -978,7 +984,7 @@ void PostFxOGL::ReleaseIdleTargets() {
             DestroyTarget(t);
         }
     }
-    for (DepthAtlas* atlas : { &mShadowAtlas, &mPointShadowAtlas, &mSkyAtlas }) {
+    for (DepthAtlas* atlas : { &mShadowAtlas, &mPointShadowAtlas, &mSkyAtlas, &mWindowAtlas }) {
         if (atlas->fbo != 0 && idle(atlas->lastUsed)) {
             DestroyDepthAtlas(*atlas);
         }
@@ -1068,10 +1074,19 @@ class RunDrawer {
 
 // Solid casters, then alpha-tested ones texture by texture, into the current depth view, skipping what lies outside
 // it. A point light skips camera-facing billboards and only sees solid front faces, so a light set inside a model (a
-// lamp post, a brazier) isn't blocked by it.
-void PostFxOGL::DrawCasters(const PostFxFrame& frame, const float viewProj[16], bool pointLight, bool depthClamped) {
-    glUseProgram(mShadowProgram.id);
-    glUniformMatrix4fv(mShadowProgram.Loc("uLightViewProj"), 1, GL_FALSE, viewProj);
+// lamp post, a brazier) isn't blocked by it. With a keep plane (xyz, w), only what lies on its positive side casts.
+void PostFxOGL::DrawCasters(const PostFxFrame& frame, const float viewProj[16], bool pointLight, bool depthClamped,
+                            const float* keepPlane) {
+    Program& solidProgram = keepPlane != nullptr ? mShadowKeepProgram : mShadowProgram;
+    Program& cutoutProgram = keepPlane != nullptr ? mShadowCutoutKeepProgram : mShadowCutoutProgram;
+    if (!Ready(solidProgram)) {
+        return;
+    }
+    glUseProgram(solidProgram.id);
+    glUniformMatrix4fv(solidProgram.Loc("uLightViewProj"), 1, GL_FALSE, viewProj);
+    if (keepPlane != nullptr) {
+        glUniform4fv(solidProgram.Loc("uKeepPlane"), 1, keepPlane);
+    }
     glBindVertexArray(mCasterVao);
     SetEnabled(GL_CULL_FACE, pointLight);
     RunDrawer solid;
@@ -1085,11 +1100,14 @@ void PostFxOGL::DrawCasters(const PostFxFrame& frame, const float viewProj[16], 
     solid.Flush();
     glDisable(GL_CULL_FACE);
 
-    if (frame.cutoutBatchCount == 0 || !Ready(mShadowCutoutProgram)) {
+    if (frame.cutoutBatchCount == 0 || !Ready(cutoutProgram)) {
         return;
     }
-    glUseProgram(mShadowCutoutProgram.id);
-    glUniformMatrix4fv(mShadowCutoutProgram.Loc("uLightViewProj"), 1, GL_FALSE, viewProj);
+    glUseProgram(cutoutProgram.id);
+    glUniformMatrix4fv(cutoutProgram.Loc("uLightViewProj"), 1, GL_FALSE, viewProj);
+    if (keepPlane != nullptr) {
+        glUniform4fv(cutoutProgram.Loc("uKeepPlane"), 1, keepPlane);
+    }
     glBindVertexArray(mCutoutVao);
     RunDrawer cutouts;
     uint32_t boundTexture = 0;
@@ -1197,12 +1215,14 @@ void PostFxOGL::ResetShadowInputs() {
     mShadowsValid = false;
     mLightningMapValid = false;
     mRainMapValid = false;
+    mWindowCount = 0;
     std::fill(std::begin(mPointShadowSlot), std::end(mPointShadowSlot), -1);
 }
 
 // Every depth map this frame's lighting reads, drawn from the captured casters
 void PostFxOGL::RenderShadowInputs(const PostFxFrame& frame, const PostFxOpaquePlan& plan) {
-    if (!(plan.sunShadowMap || plan.pointShadowMaps || plan.rainMap || plan.lightningMap) || !Ready(mShadowProgram)) {
+    if (!(plan.sunShadowMap || plan.pointShadowMaps || plan.windowMaps || plan.rainMap || plan.lightningMap) ||
+        !Ready(mShadowProgram)) {
         return;
     }
     UploadCasters(frame);
@@ -1214,6 +1234,9 @@ void PostFxOGL::RenderShadowInputs(const PostFxFrame& frame, const PostFxOpaqueP
     }
     if (plan.pointShadowMaps) {
         RenderPointShadowMaps(frame);
+    }
+    if (plan.windowMaps) {
+        RenderWindowMaps(frame);
     }
 }
 
@@ -1513,6 +1536,11 @@ void PostFxOGL::SetPlannedPointLights(Program& p, const PostFxFrame& frame, cons
     glUniform1iv(p.Loc("uPointSlot"), frame.numPointLights, mPointShadowSlot);
 }
 
+// The windows the opaque stage lights surfaces with; none when the plan leaves them out
+void PostFxOGL::SetPlannedWindows(Program& p, const PostFxFrame& frame, const PostFxOpaquePlan& plan) {
+    SetWindowUniforms(p, frame, plan.windowLight ? frame.params->settings.windowLightStrength : 0.0f);
+}
+
 // Shadows, ambient occlusion and bounce light at half resolution
 void PostFxOGL::RunLightingPass(const PostFxFrame& frame, const PostFxOpaquePlan& plan) {
     const PostFxSettings& s = frame.params->settings;
@@ -1524,6 +1552,7 @@ void PostFxOGL::RunLightingPass(const PostFxFrame& frame, const PostFxOpaquePlan
     SetShadowUniforms(p, frame);
     SetGBufferUniforms(p, frame);
     SetPlannedPointLights(p, frame, plan);
+    SetPlannedWindows(p, frame, plan);
     SetCloudUniforms(p, frame);
     if (plan.pointLights) {
         glUniformMatrix4fv(p.Loc("uPointFaceViewProj"), POSTFX_MAX_POINT_SHADOWS * kCubeFaces, GL_FALSE,
@@ -1546,9 +1575,11 @@ void PostFxOGL::RunOpaqueComposite(GLuint fbo, int width, int height, const Post
     BindTexture(kUnitLight, mLighting.colors[0].id);
     BindTexture(kUnitBounce, mLighting.colors[1].id);
     BindTexture(kUnitPointShadow, mLighting.colors[2].id);
+    BindTexture(kUnitWindowLight, mLighting.colors[3].id);
     SetViewUniforms(p, frame);
     SetGBufferUniforms(p, frame);
     SetPlannedPointLights(p, frame, plan);
+    SetPlannedWindows(p, frame, plan);
     float pointGain = std::clamp(kPointGainAmbient / std::max(Luma(params.ambientColor), 1e-3f), 1.0f, kMaxPointGain);
     float flash = mLightningMapValid ? params.lightningFlash * s.lightningStrength : 0.0f;
     glUniform1f(p.Loc("uPointStrength"), s.pointLightStrength);
@@ -1561,6 +1592,7 @@ void PostFxOGL::RunOpaqueComposite(GLuint fbo, int width, int height, const Post
     glUniform1f(p.Loc("uAoStrength"), s.ssao ? s.aoStrength : 0.0f);
     glUniform1f(p.Loc("uBounceStrength"), s.bounceLight ? s.bounceStrength : 0.0f);
     glUniform1f(p.Loc("uFloatTarget"), floatTarget ? 1.0f : 0.0f);
+    glUniform1f(p.Loc("uDimming"), std::clamp(params.dimming, 0.0f, 1.0f));
     DrawFullscreen(fbo, width, height);
 }
 
@@ -1630,9 +1662,14 @@ void PostFxOGL::LightOpaqueWorld(const FramebufferOGL& target, const PostFxFrame
     if (!Ready(mLightingProgram) || !Ready(mOpaqueCompositeProgram)) {
         return;
     }
-    // View depth needs a half float; the terms blurred with it don't
-    EnsureTarget(mLighting, std::max(mWidth / 2, 1), std::max(mHeight / 2, 1), { GL_RGBA16F, GL_RGBA8, GL_RGBA8 },
-                 false);
+    // View depth needs a half float; the terms blurred with it don't. Window light gets a target of its own while
+    // there is any.
+    int halfWidth = std::max(mWidth / 2, 1), halfHeight = std::max(mHeight / 2, 1);
+    if (plan.windowLight && mWindowCount > 0) {
+        EnsureTarget(mLighting, halfWidth, halfHeight, { GL_RGBA16F, GL_RGBA8, GL_RGBA8, GL_RGBA8 }, false);
+    } else {
+        EnsureTarget(mLighting, halfWidth, halfHeight, { GL_RGBA16F, GL_RGBA8, GL_RGBA8 }, false);
+    }
     if (!mLighting.complete) {
         return;
     }
@@ -1677,6 +1714,7 @@ void PostFxOGL::RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan) {
     if (plan.beams) {
         SetBeamUniforms(p, frame);
     }
+    SetWindowUniforms(p, frame, plan.windowShafts ? s.windowShaftStrength : 0.0f);
     DrawFullscreen(mFog.fbo, mFog.Color().width, mFog.Color().height);
 }
 
@@ -1879,7 +1917,7 @@ void PostFxOGL::Apply(const FramebufferOGL& target, const PostFxFrame& frame) {
         }
     } else if (frame.stage == POSTFX_STAGE_WORLD_END) {
         // Light brighter than white is only shown by the final pass, so a frame with float light always runs it
-        PostFxWorldPlan plan = PlanWorldStage(frame, mShadowsValid, mMapsValid, mFloatLight);
+        PostFxWorldPlan plan = PlanWorldStage(frame, mShadowsValid, mWindowCount > 0, mMapsValid, mFloatLight);
         if (plan.run) {
             SavedState saved = BeginStage(frame);
             RunWorldStage(target, frame, plan);

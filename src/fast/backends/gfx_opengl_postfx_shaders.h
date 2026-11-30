@@ -14,17 +14,34 @@ void main() {
 }
 )";
 
+// With KEEP_PLANE, only what lies on the positive side of a plane casts: a window's light starts at its opening, so
+// the wall around it and anything outside never shadow it
 static const char* kShadowVs = R"(
 in vec3 aPos;
 uniform mat4 uLightViewProj;
+#ifdef KEEP_PLANE
+uniform vec4 uKeepPlane;
+out float vKeep;
+#endif
 void main() {
+#ifdef KEEP_PLANE
+    vKeep = dot(uKeepPlane.xyz, aPos) + uKeepPlane.w;
+#endif
     gl_Position = uLightViewProj * vec4(aPos, 1.0);
 }
 )";
 
 static const char* kShadowFs = R"(
+#ifdef KEEP_PLANE
+in float vKeep;
+#endif
 out vec4 fragColor;
 void main() {
+#ifdef KEEP_PLANE
+    if (vKeep < 0.0) {
+        discard;
+    }
+#endif
     fragColor = vec4(1.0);
 }
 )";
@@ -37,9 +54,16 @@ in vec2 aClamp;
 uniform mat4 uLightViewProj;
 out vec2 vUv;
 out vec2 vClamp;
+#ifdef KEEP_PLANE
+uniform vec4 uKeepPlane;
+out float vKeep;
+#endif
 void main() {
     vUv = aUv;
     vClamp = aClamp;
+#ifdef KEEP_PLANE
+    vKeep = dot(uKeepPlane.xyz, aPos) + uKeepPlane.w;
+#endif
     gl_Position = uLightViewProj * vec4(aPos, 1.0);
 }
 )";
@@ -48,8 +72,16 @@ static const char* kShadowCutoutFs = R"(
 in vec2 vUv;
 in vec2 vClamp;
 uniform sampler2D uTex;
+#ifdef KEEP_PLANE
+in float vKeep;
+#endif
 out vec4 fragColor;
 void main() {
+#ifdef KEEP_PLANE
+    if (vKeep < 0.0) {
+        discard;
+    }
+#endif
     // Same emulated clamp as the game's shader, so coordinates past the edge don't wrap into other texels
     vec2 uv = vUv;
     vec2 minUv = 0.5 / vec2(textureSize(uTex, 0));
@@ -600,6 +632,7 @@ float NormalMapShade(vec3 mapped, vec3 n, vec3 dir) {
 // outLight: r = how much of a lightning strike reaches the surface, g = sun visibility (1 = lit), a = view depth.
 // outBounce: rgb = bounce light, a = AO (1 = open).
 // outPointShadow: visibility of each shadowed local light, by its shadow atlas row (1 = lit).
+// outWindow: how much of each window's light reaches the surface, by window (0 = none).
 static const char* kLightingFs = R"(
 uniform sampler2D uSceneColor;
 uniform sampler2D uSceneDepth;
@@ -617,6 +650,7 @@ uniform sampler2DShadow uPointShadowMap;
 layout(location = 0) out vec4 outLight;
 layout(location = 1) out vec4 outBounce;
 layout(location = 2) out vec4 outPointShadow;
+layout(location = 3) out vec4 outWindow;
 
 const float SKY_VIEW_DEPTH = 60000.0; // Fits a half float
 const float SELF_SHADOW_START = -0.02; // n.l where a face turned from the sun starts to catch its light
@@ -744,6 +778,7 @@ void main() {
     outLight = vec4(0.0, 1.0, 0.0, SKY_VIEW_DEPTH);
     outBounce = vec4(0.0, 0.0, 0.0, 1.0);
     outPointShadow = vec4(1.0);
+    outWindow = vec4(0.0);
     if (IsSky(depth) || OutsideViewport(vec2(p) + 0.5)) {
         return;
     }
@@ -770,7 +805,9 @@ void main() {
     }
 
     outLight.rg = vec2(Lightning(pos.xyz, n, noise), visibility);
-    outPointShadow = PointShadows(pos.xyz, n, Rotation(noise * 2.0 * PI));
+    mat2 rot = Rotation(noise * 2.0 * PI);
+    outPointShadow = PointShadows(pos.xyz, n, rot);
+    outWindow = WindowLights(pos.xyz, n, rot);
 }
 )";
 
@@ -781,6 +818,7 @@ uniform sampler2D uSceneDepth;
 uniform sampler2D uLightTex;
 uniform sampler2D uBounceTex;
 uniform sampler2D uPointShadowTex;
+uniform sampler2D uWindowTex;
 uniform float uShadowStrength;
 uniform float uAoStrength;
 uniform float uBounceStrength;
@@ -791,6 +829,7 @@ uniform bool uAnyPointShadow;             // Some light has a row in uPointShado
 uniform vec3 uLightningLight; // Color of the strike at its current brightness
 uniform vec3 uLightningDir;
 uniform float uFloatTarget; // The target holds light brighter than white
+uniform float uDimming;     // Share of the scene's own lighting taken away; local light and glow keep theirs
 
 layout(location = 0) out vec4 fragColor;
 layout(location = 1) out vec4 outKept; // r = share of the light that reflections leave on top: highlights and glow
@@ -802,6 +841,7 @@ const float METAL_DIFFUSE = 0.75;// Share of its diffuse light a polished metal 
 struct Lighting {
     float lightning;  // How much of a strike reaches the surface
     vec4 pointShadow; // Visibility of each shadowed local light
+    vec4 window;      // How much of each window's light reaches the surface
     vec3 bounce;
     float ao;
     float visibility; // Of the sun
@@ -834,6 +874,7 @@ Lighting UpsampleLighting(ivec2 p, float viewZ) {
     vec4 lightSum = vec4(0.0);
     vec4 bounceSum = vec4(0.0);
     vec4 shadowSum = vec4(0.0);
+    vec4 windowSum = vec4(0.0);
     float wSum = 0.0;
     for (int y = 0; y < 3; y++) {
         for (int x = 0; x < 3; x++) {
@@ -848,6 +889,9 @@ Lighting UpsampleLighting(ivec2 p, float viewZ) {
             if (uAnyPointShadow) {
                 shadowSum += texelFetch(uPointShadowTex, q, 0) * w;
             }
+            if (uWindowCount > 0) {
+                windowSum += texelFetch(uWindowTex, q, 0) * w;
+            }
             if (useBounce) {
                 bounceSum += texelFetch(uBounceTex, q, 0) * w;
             }
@@ -859,12 +903,14 @@ Lighting UpsampleLighting(ivec2 p, float viewZ) {
         ivec2 q = clamp(p / 2, ivec2(0), halfSize - 1);
         lightSum = texelFetch(uLightTex, q, 0);
         shadowSum = texelFetch(uPointShadowTex, q, 0);
+        windowSum = uWindowCount > 0 ? texelFetch(uWindowTex, q, 0) : vec4(0.0);
         bounceSum = texelFetch(uBounceTex, q, 0);
         wSum = 1.0;
     }
     Lighting l;
     l.lightning = lightSum.r / wSum;
     l.pointShadow = shadowSum / wSum;
+    l.window = windowSum / wSum;
     l.bounce = useBounce ? bounceSum.rgb / wSum : vec3(0.0);
     l.ao = useBounce ? bounceSum.a / wSum : 1.0;
     l.visibility = lightSum.g / wSum;
@@ -924,6 +970,12 @@ LocalLight GatherLocalLight(Surface s, Lighting l) {
     }
     if (l.lightning > 0.0) {
         AddLocalLight(local, s, uLightningLight * l.lightning, uLightningDir);
+    }
+    for (int i = 0; i < uWindowCount; i++) {
+        float nDotL = dot(s.n, uWindowDir[i]);
+        if (l.window[i] > 0.0 && nDotL > 0.0) {
+            AddLocalLight(local, s, uWindowColor[i] * (l.window[i] * min(nDotL, 1.0)), uWindowDir[i]);
+        }
     }
     return local;
 }
@@ -990,7 +1042,7 @@ void main() {
     vec3 lit = mix(shadowTint, vec3(1.0), l.visibility);
 
     GBufferTexel g = GBufferAt(p);
-    Surface s = SurfaceAt(p, pos, g, color, uPointCount > 0 || l.lightning > 0.0);
+    Surface s = SurfaceAt(p, pos, g, color, uPointCount > 0 || l.lightning > 0.0 || uWindowCount > 0);
     if (s.bumpy) {
         // Ambient light comes mostly from the sky above, so bumps facing up catch more of it; direct sun follows its
         // direction instead
@@ -1008,7 +1060,7 @@ void main() {
     float diffuse = s.mat.metal ? mix(1.0, METAL_DIFFUSE, s.mat.smoothness * fogKeep) : 1.0;
     // The parts that glow keep their own color, whatever light reaches them; highlights still land on top
     float glow = s.mat.emission;
-    vec3 base = mix(color * lit * aoTerm * diffuse, color, glow);
+    vec3 base = mix(color * lit * aoTerm * diffuse * (1.0 - uDimming), color, glow);
     vec3 specular = vec3(0.0);
     if (s.mat.valid) {
         specular = (SunSpecular(s, l) + local.specular) * uSpecularStrength * aoTerm * fogKeep;
@@ -1019,7 +1071,7 @@ void main() {
     // don't flatten into a patch of one color.
     vec3 result = uFloatTarget > 0.5 ? base + added : Highlight(base + added, max(Peak(base), LIGHT_KNEE));
     vec3 indirect = l.bounce * (color + 0.05) * uBounceStrength + Subsurface(color, s.mat, l, s.v) * aoTerm;
-    indirect *= fogKeep * (1.0 - glow);
+    indirect *= fogKeep * (1.0 - glow) * (1.0 - uDimming);
     result += indirect;
     float kept = Luma(color * glow + specular) / max(Luma(base + added + indirect), 1e-4);
     outKept = vec4(clamp(kept, 0.0, 1.0));
@@ -1027,8 +1079,8 @@ void main() {
 }
 )";
 
-// World stage, pass 0: ground mist, the glow of local lights and searchlight beams in the air and volumetric sun light,
-// at half resolution.
+// World stage, pass 0: ground mist, the glow of local lights, searchlight beams and window light in the air and
+// volumetric sun light, at half resolution.
 // rgb = light scattered toward the eye, a = transmittance (how much of the scene still shows through).
 static const char* kFogFs = R"(
 uniform sampler2D uSceneDepth;
@@ -1204,6 +1256,9 @@ void main() {
     }
     if (uBeamCount > 0) {
         fragColor.rgb += Beams(ray.dir, ray.dist);
+    }
+    if (uWindowCount > 0) {
+        fragColor.rgb += WindowShafts(ray.dir, ray.dist, noise);
     }
 }
 )";
