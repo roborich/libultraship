@@ -53,159 +53,15 @@ float CloudShapeDensity(vec2 xz, float lod) {
     return CloudDensityFrom(textureLod(uCloudTex, CloudUvAt(xz).shape, lod).r, 0.5);
 }
 
-// The Sky Dome's clouds stand in rings around the eye, each a band of heaps sitting on one base line, as a field of
-// clouds at one distance would. Nearer rings sit higher, with bigger clouds, and are drawn over the farther ones, so
-// clouds overlap instead of merging. Each ring stands at a faux distance, which moves its clouds across the sky as the
-// wind carries them and the eye moves, and places their shadows. Per ring, far to near: repeats of the shapes around
-// the sky (whole, so they meet behind the eye), radians a heap can rise above its base, and how far the haze takes it.
-const int DOME_RINGS = 3;
-const vec3 DOME_RING[DOME_RINGS] = vec3[](vec3(6.0, 0.175, 1.0), vec3(4.0, 0.314, 0.5), vec3(2.0, 0.524, 0.0));
-const vec2 DOME_RING_SEED[DOME_RINGS] = vec2[](vec2(0.37, 0.11), vec2(0.71, 0.53), vec2(0.13, 0.89));
-const float DOME_HEAP_WIDTH = 0.6; // Heaps are this many times as tall as wide at the default tallness
-const float DOME_WANDER = 0.044;   // Radians a ring's base line drifts up and down around the sky
-const float DOME_TAPER = 0.6;      // How quickly heaps narrow as they rise
-const float DOME_COVER_BIAS = 0.1; // Tapering leaves less sky clouded than the layer at the same cover
-const float DOME_SOFT_EDGE = 0.12;
-const float DOME_BILLOWS = 0.35; // How far the billows push a heap's outline in and out
-const float DOME_HAZE = 0.35;    // Share of a ring's opacity the haze takes at its farthest
-
-uniform bool uCloudDome;             // Rings of upright clouds around the horizon instead of a flat layer
-uniform float uCloudTallness;        // How tall the rings' clouds heap, relative to the default
-uniform vec2 uCloudRing[DOME_RINGS]; // Elevation of each ring's base line, and its faux distance
-// Each ring's clouds drift in two copies taking turns, so none is carried far enough to pile its clouds up on one
-// side of the eye and stretch them out on the other: world xz the copy's clouds have moved against the eye, where
-// along the shapes it started, and its share
-uniform vec4 uCloudRingCopy[DOME_RINGS * 2];
-
-// The dome's heaps show only against the sky, rising out of the haze over the horizon and thinning out before
-// straight up
-float DomeFade(float up) {
-    return smoothstep(-0.01, 0.06, up) * (1.0 - smoothstep(0.8, 0.97, up));
-}
-
-// Where a direction falls on one ring: how far along its shapes in each copy, how far up them, each copy's share,
-// how far up its heaps (0 at their base, 1 at the most they rise), and the scales from radians of azimuth and
-// elevation to texture units
-struct RingPoint {
-    vec2 u;
-    float v;
-    vec2 share;
-    float rise;
-    vec2 scale;
-    float riseRange;
-};
-
-// How far up its heaps a ring can show any cloud at this cover: where even the thickest shapes, tapered, fall short
-float RingTop() {
-    float thickest = 1.0 + DOME_COVER_BIAS + 0.5 * DOME_BILLOWS;
-    return (thickest - (1.0 - uCloudCover) + 0.02) / DOME_TAPER;
-}
-
-// Where along the shapes a copy shows at an azimuth: a cloud carried across the line of sight moves round the ring by
-// the distance carried over the ring's distance
-float CopyAlong(int i, int copy, float azimuth, float across) {
-    vec4 c = uCloudRingCopy[i * 2 + copy];
-    vec2 east = vec2(cos(azimuth), -sin(azimuth));
-    return (azimuth - dot(c.xy, east) / uCloudRing[i].y) * across + c.z + DOME_RING_SEED[i].x;
-}
-
-// The two copies' samples mixed by their shares, spread back out as far as one copy's so the heaps don't thin
-// mid-fade
-float MixCopies(float a, float b, vec2 share) {
-    return 0.5 + dot(vec2(a, b) - 0.5, share) / max(length(share), 1e-4);
-}
-
-RingPoint OnRing(int i, vec2 angles) {
-    vec3 ring = DOME_RING[i];
-    float riseRange = ring.y * uCloudTallness;
-    float across = ring.x / (2.0 * 3.14159265);
-    float up = across / cos(uCloudRing[i].x + riseRange * 0.3) / (DOME_HEAP_WIDTH * uCloudTallness);
-    vec2 u = vec2(CopyAlong(i, 0, angles.x, across), CopyAlong(i, 1, angles.x, across));
-    vec2 share = vec2(uCloudRingCopy[i * 2].w, uCloudRingCopy[i * 2 + 1].w);
-    float seed = DOME_RING_SEED[i].y;
-    vec2 wander = vec2(textureLod(uCloudTex, vec2(u.x * 0.5, seed + 0.5), 4.0).r,
-                       textureLod(uCloudTex, vec2(u.y * 0.5, seed + 0.5), 4.0).r);
-    float base = uCloudRing[i].x + (dot(wander, share) - 0.5) * DOME_WANDER;
-    return RingPoint(u, seed + (angles.y - base) * up, share, (angles.y - base) / riseRange, vec2(across, up),
-                     riseRange);
-}
-
-bool RingShows(RingPoint p) {
-    return p.rise >= -0.15 && p.rise <= RingTop();
-}
-
-// The ring's texture at a point of it, scaled and offset, read at a blur level, both copies mixed
-vec2 RingLod(RingPoint p, float scale, vec2 offset, float lod) {
-    vec2 a = p.share.x > 0.0 ? textureLod(uCloudTex, vec2(p.u.x, p.v) * scale + offset, lod).rg : vec2(0.5);
-    vec2 b = p.share.y > 0.0 ? textureLod(uCloudTex, vec2(p.u.y, p.v) * scale + offset, lod).rg : vec2(0.5);
-    return vec2(MixCopies(a.r, b.r, p.share), MixCopies(a.g, b.g, p.share));
-}
-
-// 0 for clear sky to 1 for the thickest of a ring's heaps, from their shapes and billows, tapering as they rise
-float RingDensity(RingPoint p, float shape, float billows) {
-    float n = shape + DOME_COVER_BIAS + (billows - 0.5) * DOME_BILLOWS - max(p.rise, 0.0) * DOME_TAPER;
-    // Flat bottoms, roughened only slightly by the billows
-    n -= 2.0 * (1.0 - smoothstep(-0.06, 0.0, p.rise + (billows - 0.5) * 0.05));
-    // The heaps keep their shapes at any cover, swelling and merging; the overcast behind them closes the sky
-    return CloudEdgeDensity(n, DOME_SOFT_EDGE);
-}
-
-float RingOpacity(int i, float d) {
-    return (1.0 - exp(-d * 4.0)) * (1.0 - DOME_RING[i].z * DOME_HAZE);
-}
-
-// Where the sun's ray from a point meets a ring, as seen from the eye: the sun's own direction, moved by how far the
-// point is from the eye over the ring's distance
-vec2 RingSunAngles(vec3 pos, float dist) {
-    vec3 q = pos - uEye;
-    float level = max(length(uLightDir.xz), 1e-4);
-    vec2 toward = uLightDir.xz / level;
-    vec2 east = vec2(toward.y, -toward.x);
-    float elevation = asin(clamp(uLightDir.y, -1.0, 1.0));
-    return vec2(atan(uLightDir.x, uLightDir.z) + dot(q.xz, east) / dist,
-                elevation + level * (level * q.y - uLightDir.y * dot(q.xz, toward)) / dist);
-}
-
-// Share of the sun a ring's heaps keep from a point, as blurred as the layer's shadows
-float RingSunCover(int i, vec3 pos) {
-    vec2 angles = RingSunAngles(pos, uCloudRing[i].y);
-    // Far from the ring, which is most of the day, it isn't read at all
-    float roughRise = (angles.y - uCloudRing[i].x) / (DOME_RING[i].y * uCloudTallness);
-    if (roughRise < -0.5 || roughRise > RingTop() + 0.5) {
-        return 0.0;
-    }
-    RingPoint p = OnRing(i, angles);
-    if (!RingShows(p)) {
-        return 0.0;
-    }
-    float d = RingDensity(p, RingLod(p, 1.0, vec2(0.0), CLOUD_SHADOW_LOD).r, 0.5);
-    return RingOpacity(i, d) * DomeFade(sin(angles.y));
-}
-
-// The rings in front of the sun, so their shadows and shafts come only while it's low behind the heaps
-float DomeSunCover(vec3 pos) {
-    float clear = 1.0;
-    for (int i = 0; i < DOME_RINGS; i++) {
-        clear *= 1.0 - RingSunCover(i, pos);
-    }
-    return 1.0 - clear;
-}
-
 // Share of the sun or moon that the clouds let through to a point below them
 float CloudShadow(vec3 pos) {
-    if (uCloudCover <= 0.0 || uCloudShadowStrength <= 0.0) {
-        return 1.0;
-    }
-    // A sky closing over spreads its light evenly instead, which the overcast grade stands in for
-    float strength = uCloudShadowStrength * (1.0 - smoothstep(0.75, 1.0, uCloudCover));
-    if (uCloudDome) {
-        return 1.0 - strength * DomeSunCover(pos);
-    }
     float above = uCloudBaseY - pos.y;
-    if (above <= 0.0) {
+    if (uCloudCover <= 0.0 || uCloudShadowStrength <= 0.0 || above <= 0.0) {
         return 1.0;
     }
     vec2 xz = pos.xz + uLightDir.xz / max(uLightDir.y, 0.1) * above;
+    // A sky closing over spreads its light evenly instead, which the overcast grade stands in for
+    float strength = uCloudShadowStrength * (1.0 - smoothstep(0.75, 1.0, uCloudCover));
     return 1.0 - strength * CloudShapeDensity(xz, CLOUD_SHADOW_LOD);
 }
 )";
@@ -266,6 +122,8 @@ uniform float uStarDensity;
 uniform float uStarTwinkle;
 uniform mat3 uStarRotation; // World directions to the turning star sphere's
 uniform float uSkyUp;       // 1, or -1 for a sky drawn upside down
+uniform bool uCloudDome;      // Rings of upright clouds around the horizon instead of a flat layer
+uniform float uCloudTallness; // How tall the rings' clouds heap, relative to the default
 const int MAX_SKY_STARS = 16;
 uniform int uNumStars;
 uniform vec3 uStarDir[MAX_SKY_STARS];
@@ -278,13 +136,30 @@ const float CLOUD_MAX_TILES = 12.0;  // ...and past which the layer is left out
 const float CLOUD_OPACITY = 3.5;
 const float CLOUD_THICKNESS = 0.035; // Of a tile, for the light that reaches into the clouds from the side
 
-const float DOME_SHAPE_LOD = 1.5;      // Least mip the rings' shapes are read at, which rounds their outlines
-const float DOME_DETAIL_SCALE = 3.0;   // Repeats of the billows per repeat of the shapes
-const float DOME_FINE_SCALE = 3.0;     // ...and of the small puffs on them per repeat of the billows
-const float DOME_FINE = 0.4;           // Share of the small puffs in the billows
-const float DOME_BODY_LOD = 3.5;       // Mip of the blurred bodies that shade the heaps
-const float DOME_SUN_REACH = 0.12;     // Repeats of the shapes toward the sun that shade a point of a heap
-const float DOME_SHADE = 0.9;          // How deep the painted shade goes
+// The dome's clouds stand in rings around the eye, each a band of heaps sitting on one base line, as a field of clouds
+// at one distance would. Nearer rings sit higher, with bigger clouds, and are drawn over the farther ones, so clouds
+// overlap instead of merging. Per ring, far to near: repeats of the shapes around the sky (whole, so they meet behind
+// the eye), radians a heap can rise above its base, and how far the haze takes it.
+const int DOME_RINGS = 3;
+const vec3 DOME_RING[DOME_RINGS] = vec3[](vec3(6.0, 0.175, 1.0), vec3(4.0, 0.314, 0.5), vec3(2.0, 0.524, 0.0));
+const vec2 DOME_RING_SEED[DOME_RINGS] = vec2[](vec2(0.37, 0.11), vec2(0.71, 0.53), vec2(0.13, 0.89));
+// Per ring, from its pretend distance: the elevation of its base line, and how far its shapes and its billows have
+// turned around the sky
+uniform vec3 uCloudRing[DOME_RINGS];
+const float DOME_HEAP_WIDTH = 0.6;   // Heaps are this many times as tall as wide at the default tallness
+const float DOME_WANDER = 0.044;     // Radians a ring's base line drifts up and down around the sky
+const float DOME_TAPER = 0.6;        // How quickly heaps narrow as they rise
+const float DOME_COVER_BIAS = 0.1;   // Tapering leaves less sky clouded than the layer at the same cover
+const float DOME_SOFT_EDGE = 0.12;
+const float DOME_SHAPE_LOD = 1.5;    // Least mip the shapes are read at, which rounds their outlines
+const float DOME_DETAIL_SCALE = 3.0; // Repeats of the billows per repeat of the shapes
+const float DOME_FINE_SCALE = 3.0;   // ...and of the small puffs on them per repeat of the billows
+const float DOME_FINE = 0.4;         // Share of the small puffs in the billows
+const float DOME_BILLOWS = 0.35;     // How far the billows push a heap's outline in and out
+const float DOME_BODY_LOD = 3.5;     // Mip of the blurred bodies that shade the heaps
+const float DOME_SUN_REACH = 0.12;   // Repeats of the shapes toward the sun that shade a point of a heap
+const float DOME_SHADE = 0.9;        // How deep the painted shade goes
+const float DOME_HAZE = 0.35;        // Share of a ring's opacity the haze takes at its farthest
 const float DOME_OVERCAST_FROM = 0.7;  // Cover past which an overcast sheet spreads behind the heaps
 const float DOME_OVERCAST_HIDES = 0.7; // Share of the heaps a fully closed sky hides
 
@@ -307,6 +182,12 @@ CloudHit HitLayer(vec3 dir, float sceneDist) {
     bool hit = uCloudCover > 0.0 && t > 0.0 && t < min(sceneDist, maxT);
     t = clamp(t, 0.0, maxT);
     return CloudHit(uEye.xz + dir.xz * t, t, hit);
+}
+
+// The dome's heaps show only against the sky, rising out of the haze over the horizon and thinning out before
+// straight up
+float DomeFade(float up) {
+    return smoothstep(-0.01, 0.06, up) * (1.0 - smoothstep(0.8, 0.97, up));
 }
 
 // For the dome, xz holds the view direction's azimuth and elevation, and t the share of the heaps the fade leaves
@@ -358,11 +239,39 @@ vec3 CloudColor(vec3 dir, float d, float sunlight) {
     return color + uCloudFlash * (0.4 + 0.6 * d);
 }
 
-// A ring's blurred bodies, tapering as they rise, for what shades the heaps; toward the sun by `offset`
-float RingBody(RingPoint p, vec2 offset) {
+// Where a view direction falls on one ring: texture coordinates, how far up its heaps (0 at their base, 1 at the most
+// they rise), and the scales from radians of azimuth and elevation to texture units
+struct RingPoint {
+    vec2 uv;
+    float rise;
+    vec2 scale;
+    float riseRange;
+};
+
+// How far up its heaps a ring can show any cloud at this cover: where even the thickest shapes, tapered, fall short
+float RingTop() {
+    float thickest = 1.0 + DOME_COVER_BIAS + 0.5 * DOME_BILLOWS;
+    return (thickest - (1.0 - uCloudCover) + 0.02) / DOME_TAPER;
+}
+
+RingPoint OnRing(int i, vec2 angles) {
+    vec3 ring = DOME_RING[i];
+    float elevation = uCloudRing[i].x;
+    float riseRange = ring.y * uCloudTallness;
+    float across = ring.x / (2.0 * 3.14159265);
+    float up = across / cos(elevation + riseRange * 0.3) / (DOME_HEAP_WIDTH * uCloudTallness);
+    vec2 seed = DOME_RING_SEED[i];
+    float u = (angles.x + uCloudRing[i].y) * across + seed.x;
+    float wander = textureLod(uCloudTex, vec2(u * 0.5, seed.y + 0.5), 4.0).r - 0.5;
+    float base = elevation + wander * DOME_WANDER;
+    return RingPoint(vec2(u, seed.y + (angles.y - base) * up), (angles.y - base) / riseRange, vec2(across, up),
+                     riseRange);
+}
+
+// A ring's blurred bodies, tapering as they rise, for what shades the heaps
+float RingBody(vec2 uv, float rise) {
     float edge = 1.0 - uCloudCover;
-    float rise = p.rise + offset.y / p.scale.y / p.riseRange;
-    float n = RingLod(p, 1.0, offset, DOME_BODY_LOD).r - max(rise, 0.0) * DOME_TAPER;
+    float n = textureLod(uCloudTex, uv, DOME_BODY_LOD).r - max(rise, 0.0) * DOME_TAPER;
     return smoothstep(edge - 0.15, edge + 0.25, n);
 }
 
@@ -371,26 +280,12 @@ float RingBody(RingPoint p, vec2 offset) {
 float RingShade(RingPoint p, vec2 toSunAngles, float billows) {
     vec2 toSun = toSunAngles * p.scale;
     toSun *= DOME_SUN_REACH / max(length(toSun), 1e-4);
-    float between = 0.5 * (RingBody(p, toSun * 0.5) + RingBody(p, toSun));
-    float paint = 0.4 * RingBody(p, vec2(0.0)) + 0.5 * between + 0.35 * (1.0 - clamp(p.rise, 0.0, 1.0)) +
+    float riseToSun = toSun.y / p.scale.y / p.riseRange;
+    float between = 0.5 * (RingBody(p.uv + toSun * 0.5, p.rise + riseToSun * 0.5) +
+                           RingBody(p.uv + toSun, p.rise + riseToSun));
+    float paint = 0.4 * RingBody(p.uv, p.rise) + 0.5 * between + 0.35 * (1.0 - clamp(p.rise, 0.0, 1.0)) +
                   (billows - 0.5) * 0.25;
     return smoothstep(0.35, 0.85, paint);
-}
-
-// The ring's texture with screen gradients, so far heaps read blurrier mips instead of shimmering
-vec2 RingGrad(RingPoint p, float scale, vec2 offset, vec2 gx, vec2 gy) {
-    gx *= scale;
-    gy *= scale;
-    vec2 a = p.share.x > 0.0 ? textureGrad(uCloudTex, vec2(p.u.x, p.v) * scale + offset, gx, gy).rg : vec2(0.5);
-    vec2 b = p.share.y > 0.0 ? textureGrad(uCloudTex, vec2(p.u.y, p.v) * scale + offset, gx, gy).rg : vec2(0.5);
-    return vec2(MixCopies(a.r, b.r, p.share), MixCopies(a.g, b.g, p.share));
-}
-
-// The billows, with small puffs on the big ones for the cauliflower outline
-float RingBillows(RingPoint p, vec2 gx, vec2 gy) {
-    float billows = RingGrad(p, DOME_DETAIL_SCALE, vec2(0.0), gx, gy).g;
-    float puffs = RingGrad(p, DOME_DETAIL_SCALE * DOME_FINE_SCALE, vec2(0.5), gx, gy).g;
-    return mix(billows, puffs, DOME_FINE);
 }
 
 // Which way the sun lies across the sky from a direction, in azimuth and elevation. Taken along the sky itself, so it
@@ -410,13 +305,26 @@ vec3 DomeShadeColor() {
 // One ring's heaps where a view direction falls, premultiplied, a = coverage
 vec4 RingClouds(int i, vec3 dir, vec2 angles, vec2 toSun, vec2 dx, vec2 dy) {
     RingPoint p = OnRing(i, angles);
-    if (!RingShows(p)) {
+    if (p.rise < -0.15 || p.rise > RingTop()) {
         return vec4(0.0);
     }
     vec2 gx = dx * p.scale, gy = dy * p.scale;
     float lod = log2(max(length(gx), length(gy)) * float(textureSize(uCloudTex, 0).x));
-    float billows = RingBillows(p, gx, gy);
-    float d = RingDensity(p, RingLod(p, 1.0, vec2(0.0), max(lod, DOME_SHAPE_LOD)).r, billows);
+    float shape = textureLod(uCloudTex, p.uv, max(lod, DOME_SHAPE_LOD)).r;
+    // The billows turn a little faster than the shapes, so the heaps change as they go
+    float billowsAhead = (uCloudRing[i].z - uCloudRing[i].y) * p.scale.x;
+    vec2 billowUv = vec2(p.uv.x + billowsAhead, p.uv.y) * DOME_DETAIL_SCALE;
+    vec2 billowGx = gx * DOME_DETAIL_SCALE, billowGy = gy * DOME_DETAIL_SCALE;
+    float billows = textureGrad(uCloudTex, billowUv, billowGx, billowGy).g;
+    // Small puffs on the big ones, for the cauliflower outline
+    float puffs = textureGrad(uCloudTex, billowUv * DOME_FINE_SCALE + 0.5, billowGx * DOME_FINE_SCALE,
+                              billowGy * DOME_FINE_SCALE).g;
+    billows = mix(billows, puffs, DOME_FINE);
+    float n = shape + DOME_COVER_BIAS + (billows - 0.5) * DOME_BILLOWS - max(p.rise, 0.0) * DOME_TAPER;
+    // Flat bottoms, roughened only slightly by the billows
+    n -= 2.0 * (1.0 - smoothstep(-0.06, 0.0, p.rise + (billows - 0.5) * 0.05));
+    // The heaps keep their shapes at any cover, swelling and merging; the overcast behind them closes the sky
+    float d = CloudEdgeDensity(n, DOME_SOFT_EDGE);
     if (d <= 0.0) {
         return vec4(0.0);
     }
@@ -425,7 +333,7 @@ vec4 RingClouds(int i, vec3 dir, vec2 angles, vec2 toSun, vec2 dx, vec2 dy) {
     // Light glows through toward the sun, least through the shaded parts
     float glow = uHasSun > 0.5 ? pow(max(dot(dir, uLightDir), 0.0), 4.0) * 0.6 * (1.0 - 0.6 * shade) : 0.0;
     vec3 color = mix(uCloudLitColor, shadeColor, shade) + uCloudLitColor * glow + uCloudFlash * (0.4 + 0.6 * d);
-    float alpha = RingOpacity(i, d);
+    float alpha = (1.0 - exp(-d * 4.0)) * (1.0 - DOME_RING[i].z * DOME_HAZE);
     return vec4(color * alpha, alpha);
 }
 
