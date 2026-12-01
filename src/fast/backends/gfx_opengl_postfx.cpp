@@ -102,8 +102,9 @@ constexpr int kCubeFaces = 6;
 constexpr int kPointFaceSize = 512;
 // Faces are slightly wider than 90 degrees so filtering near a face's edge stays inside it
 constexpr float kPointFaceTanHalfFov = 1.1f;
-constexpr float kPointShadowNear = POSTFX_POINT_SHADOW_NEAR;
 constexpr float kMinPointShadowFar = 100.0f;
+// Depth bias of a point shadow lookup at the default near plane
+constexpr float kPointShadowBias = 0.0002f;
 
 // Mist fainter than this, and halos fainter than their own threshold, are not worth their passes
 constexpr float kMinMist = 0.05f;
@@ -200,6 +201,21 @@ void CubeFaceViewProj(Vec3 eye, int face, float tanHalfFov, float zNear, float z
         m[col * 4 + 2] = a * view[2][col] + b * w;
         m[col * 4 + 3] = -view[2][col];
     }
+}
+
+float PointRange(const PostFxPointLight& light) {
+    return std::clamp(light.range, 1.0f, POSTFX_MAX_POINT_RANGE);
+}
+
+float PointShadowNear(const PostFxSettings& s) {
+    return std::clamp(s.pointShadowNear, POSTFX_MIN_POINT_SHADOW_NEAR, POSTFX_POINT_SHADOW_NEAR);
+}
+
+// The depth bias that spans the same world distance kPointShadowBias does at the default near plane. Perspective depth
+// changes by near * far / ((far - near) * z^2) per world unit at distance z, so a nearer near plane needs less of it.
+float PointShadowBias(float zNear, float zFar) {
+    constexpr float kNear = POSTFX_POINT_SHADOW_NEAR;
+    return kPointShadowBias * (zNear * (zFar - kNear)) / (kNear * (zFar - zNear));
 }
 
 } // namespace
@@ -1161,6 +1177,7 @@ void PostFxOGL::RenderPointShadowMaps(const PostFxFrame& frame) {
 
     // Unlike the sun's cascades, these clip at the near plane: a torch's own bracket must not shadow it
     BeginDepthPass(mPointShadowAtlas, false);
+    float zNear = PointShadowNear(frame.params->settings);
     int slot = 0;
     for (int i = 0; i < frame.numPointLights && slot < POSTFX_MAX_POINT_SHADOWS; i++) {
         const PostFxPointLight& light = frame.pointLights[i];
@@ -1168,13 +1185,14 @@ void PostFxOGL::RenderPointShadowMaps(const PostFxFrame& frame) {
             continue;
         }
         Vec3 pos = { light.pos[0], light.pos[1], light.pos[2] };
+        float zFar = std::max(light.radius, kMinPointShadowFar);
         for (int face = 0; face < kCubeFaces; face++) {
             float* m = mPointFaceViewProj[slot * kCubeFaces + face];
-            CubeFaceViewProj(pos, face, kPointFaceTanHalfFov, kPointShadowNear,
-                             std::max(light.radius, kMinPointShadowFar), m);
+            CubeFaceViewProj(pos, face, kPointFaceTanHalfFov, zNear, zFar, m);
             BeginDepthView(face * kPointFaceSize, slot * kPointFaceSize, kPointFaceSize);
             DrawCasters(frame, m, true, false);
         }
+        mPointShadowBias[slot] = PointShadowBias(zNear, zFar);
         mPointShadowSlot[i] = slot++;
     }
     EndDepthPass();
@@ -1476,14 +1494,17 @@ void PostFxOGL::SetGBufferUniforms(Program& p, const PostFxFrame& frame) {
     BindTexture(kUnitGBufferRelief, mGBuffer[3].id);
 }
 
-void PostFxOGL::SetPointLightUniforms(Program& p, const PostFxFrame& frame) {
+// With gameRadius, each light's radius is the game's own instead of its reach, as for halos
+void PostFxOGL::SetPointLightUniforms(Program& p, const PostFxFrame& frame, bool gameRadius) {
     float pos[POSTFX_MAX_POINT_LIGHTS * 3], color[POSTFX_MAX_POINT_LIGHTS * 3], radius[POSTFX_MAX_POINT_LIGHTS];
+    float range[POSTFX_MAX_POINT_LIGHTS];
     int count = frame.params->settings.pointLights ? frame.numPointLights : 0;
     for (int i = 0; i < count; i++) {
         const PostFxPointLight& light = frame.pointLights[i];
         std::copy(light.pos, light.pos + 3, pos + i * 3);
         std::copy(light.color, light.color + 3, color + i * 3);
-        radius[i] = light.radius;
+        range[i] = PointRange(light);
+        radius[i] = gameRadius ? light.radius / range[i] : light.radius;
     }
     glUniform1i(p.Loc("uPointCount"), count);
     if (count == 0) {
@@ -1492,6 +1513,7 @@ void PostFxOGL::SetPointLightUniforms(Program& p, const PostFxFrame& frame) {
     glUniform3fv(p.Loc("uPointPos"), count, pos);
     glUniform3fv(p.Loc("uPointColor"), count, color);
     glUniform1fv(p.Loc("uPointRadius"), count, radius);
+    glUniform1fv(p.Loc("uPointRange"), count, range);
 }
 
 void PostFxOGL::SetWaterUniforms(Program& p, const PostFxParams& params) {
@@ -1557,6 +1579,7 @@ void PostFxOGL::RunLightingPass(const PostFxFrame& frame, const PostFxOpaquePlan
     if (plan.pointLights) {
         glUniformMatrix4fv(p.Loc("uPointFaceViewProj"), POSTFX_MAX_POINT_SHADOWS * kCubeFaces, GL_FALSE,
                            &mPointFaceViewProj[0][0]);
+        glUniform1fv(p.Loc("uPointShadowBias"), POSTFX_MAX_POINT_SHADOWS, mPointShadowBias);
     }
     glUniform1f(p.Loc("uShadowsOn"), plan.sunShadows && mShadowsValid ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uAoOn"), s.ssao ? 1.0f : 0.0f);
@@ -1585,6 +1608,7 @@ void PostFxOGL::RunOpaqueComposite(GLuint fbo, int width, int height, const Post
     float flash = mLightningMapValid ? params.lightningFlash * s.lightningStrength : 0.0f;
     glUniform1f(p.Loc("uPointStrength"), s.pointLightStrength);
     glUniform1f(p.Loc("uPointGain"), pointGain);
+    glUniform1i(p.Loc("uPointFalloff"), s.pointFalloff);
     glUniform3f(p.Loc("uLightningLight"), kLightningColor[0] * flash, kLightningColor[1] * flash,
                 kLightningColor[2] * flash);
     glUniform3fv(p.Loc("uLightningDir"), 1, params.lightningDir);
@@ -1596,7 +1620,7 @@ void PostFxOGL::RunOpaqueComposite(GLuint fbo, int width, int height, const Post
     glUniform1f(p.Loc("uDimming"), std::clamp(params.dimming, 0.0f, 1.0f));
     if (s.debugView == POSTFX_DEBUG_LIGHT_SOURCES) {
         glUniform3fv(p.Loc("uDebugLightColors"), POSTFX_MAX_POINT_LIGHTS, &kPostFxDebugLightColors[0][0]);
-        glUniform1f(p.Loc("uPointShadowNear"), kPointShadowNear);
+        glUniform1f(p.Loc("uPointShadowNear"), PointShadowNear(s));
     }
     DrawFullscreen(fbo, width, height);
 }
@@ -1706,7 +1730,7 @@ void PostFxOGL::RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan) {
     BindTexture(kUnitNoise, mNoise.id);
     SetViewUniforms(p, frame);
     SetShadowUniforms(p, frame);
-    SetPointLightUniforms(p, frame);
+    SetPointLightUniforms(p, frame, true);
     glUniform1f(p.Loc("uMist"), plan.mist);
     glUniform1f(p.Loc("uMistGroundY"), frame.params->mistGroundY);
     glUniform1f(p.Loc("uMistHeight"), std::max(s.mistHeight, 1.0f));
@@ -1745,7 +1769,7 @@ GLuint PostFxOGL::RunWorldPass(const PostFxFrame& frame, const PostFxWorldPlan& 
     glUniform1f(p.Loc("uKeptValid"), mKeptValid ? 1.0f : 0.0f);
     bool inlineHaze = plan.haze > 0.0f && !plan.fogPass;
     if (inlineHaze) {
-        SetPointLightUniforms(p, frame);
+        SetPointLightUniforms(p, frame, true);
     }
     glUniform1f(p.Loc("uInlineHaze"), inlineHaze ? plan.haze : 0.0f);
     glUniform1f(p.Loc("uFogOn"), plan.fogPass ? 1.0f : 0.0f);

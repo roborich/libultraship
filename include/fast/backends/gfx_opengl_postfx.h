@@ -168,7 +168,7 @@ class PostFxOGL final : public PostFxBackend {
     void SetViewUniforms(Program& p, const PostFxFrame& frame);
     void SetShadowUniforms(Program& p, const PostFxFrame& frame);
     void SetGBufferUniforms(Program& p, const PostFxFrame& frame);
-    void SetPointLightUniforms(Program& p, const PostFxFrame& frame);
+    void SetPointLightUniforms(Program& p, const PostFxFrame& frame, bool gameRadius = false);
     void SetPlannedPointLights(Program& p, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
     void SetPlannedWindows(Program& p, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
     void SetWaterUniforms(Program& p, const PostFxParams& params);
@@ -269,7 +269,8 @@ class PostFxOGL final : public PostFxBackend {
     // Cube faces of up to POSTFX_MAX_POINT_SHADOWS lights in one atlas: a column per face, a row per light
     DepthAtlas mPointShadowAtlas;
     float mPointFaceViewProj[POSTFX_MAX_POINT_SHADOWS * 6][16] = {};
-    int mPointShadowSlot[POSTFX_MAX_POINT_LIGHTS] = {}; // Atlas row per light, -1 without a shadow
+    int mPointShadowSlot[POSTFX_MAX_POINT_LIGHTS] = {};    // Atlas row per light, -1 without a shadow
+    float mPointShadowBias[POSTFX_MAX_POINT_SHADOWS] = {}; // Depth bias per atlas row, for its near and far planes
 
     // Two orthographic depth views side by side: [0] straight down, for where rain reaches, and [1] from the
     // current lightning strike

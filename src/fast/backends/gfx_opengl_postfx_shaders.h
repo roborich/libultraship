@@ -420,13 +420,14 @@ float SkyVisibility(int view, vec3 world, float radiusTexels, float noise) {
 }
 )";
 
-// Local lights (torches, flames, fairies) with the game's falloff, color * (1 - (d / r)^2)
+// Local lights (torches, flames, fairies): uPointRadius is each one's reach
 static const char* kPreludeLights = R"(
 const int MAX_POINT_LIGHTS = 8;
 uniform int uPointCount;
 uniform vec3 uPointPos[MAX_POINT_LIGHTS];
 uniform vec3 uPointColor[MAX_POINT_LIGHTS];
 uniform float uPointRadius[MAX_POINT_LIGHTS];
+uniform float uPointRange[MAX_POINT_LIGHTS]; // Each one's reach over the game's radius
 
 // Glow in the air around each local light: the light scattered along the view ray up to the first surface, with a
 // soft core so it stays bright near the light and fades over its range. Integrated exactly, so it never flickers.
@@ -647,6 +648,7 @@ const int MAX_POINT_SHADOWS = 4;
 uniform int uPointSlot[MAX_POINT_LIGHTS]; // Shadow atlas row, -1 without a shadow
 uniform mat4 uPointFaceViewProj[MAX_POINT_SHADOWS * 6];
 uniform sampler2DShadow uPointShadowMap;
+uniform float uPointShadowBias[MAX_POINT_SHADOWS]; // Depth bias per atlas row
 
 layout(location = 0) out vec4 outLight;
 layout(location = 1) out vec4 outBounce;
@@ -685,9 +687,9 @@ int CubeFace(vec3 d) {
 
 // PCF in one light's row of the cube face atlas. Returns 1 when fully lit.
 float SamplePointShadow(int light, vec3 pos, vec3 n, mat2 rot) {
-    const float BIAS = 0.0002;
     const float RADIUS_TEXELS = 1.5;
     int slot = uPointSlot[light];
+    float bias = uPointShadowBias[slot];
     vec3 lightPos = uPointPos[light];
     float faceTexels = float(textureSize(uPointShadowMap, 0).y) / float(MAX_POINT_SHADOWS);
     // A face texel covers about 2.2 * distance / faceTexels world units; offset along the normal by a couple of them
@@ -703,7 +705,7 @@ float SamplePointShadow(int light, vec3 pos, vec3 n, mat2 rot) {
     for (int i = 0; i < 8; i++) {
         vec2 uv = clamp(uvz.xy + rot * kDisk8[i] * RADIUS_TEXELS * faceTexel, faceTexel, 1.0 - faceTexel);
         vec2 atlasUv = (vec2(float(face), float(slot)) + uv) * tile;
-        lit += textureLod(uPointShadowMap, vec3(atlasUv, uvz.z - BIAS), 0.0);
+        lit += textureLod(uPointShadowMap, vec3(atlasUv, uvz.z - bias), 0.0);
     }
     return lit / 8.0;
 }
@@ -825,6 +827,7 @@ uniform float uAoStrength;
 uniform float uBounceStrength;
 uniform float uPointStrength;
 uniform float uPointGain;     // How much more local lights stand out in this scene's light, at the edge of their reach
+uniform int uPointFalloff;    // PostFxPointFalloff
 uniform int uPointSlot[MAX_POINT_LIGHTS]; // Row in uPointShadowTex's channels, -1 without a shadow
 uniform bool uAnyPointShadow;             // Some light has a row in uPointShadowTex
 uniform vec3 uLightningLight; // Color of the strike at its current brightness
@@ -953,12 +956,25 @@ float PointBoost(float light) {
     return light * uPointGain / (1.0 + light * (uPointGain - nearGain) / nearGain);
 }
 
+// How much of a local light reaches distSq from it, 1 at the light
+float PointFalloff(int i, float distSq) {
+    float reach = uPointRadius[i];
+    float reachSq = reach * reach;
+    if (uPointFalloff == 0) { // POSTFX_FALLOFF_GAME
+        return 1.0 - distSq / reachSq;
+    }
+    // Halves at the game's radius, the window easing it to 0 at the reach
+    float radius = reach / uPointRange[i];
+    float window = clamp(1.0 - distSq * distSq / (reachSq * reachSq), 0.0, 1.0);
+    return radius * radius / (distSq + radius * radius) * window * window;
+}
+
 LocalLight GatherLocalLight(Surface s, Lighting l) {
     LocalLight local = LocalLight(vec3(0.0), vec3(0.0));
     for (int i = 0; i < uPointCount; i++) {
         vec3 toLight = uPointPos[i] - s.pos;
         float distSq = dot(toLight, toLight);
-        float falloff = 1.0 - distSq / (uPointRadius[i] * uPointRadius[i]);
+        float falloff = PointFalloff(i, distSq);
         vec3 dir = toLight * inversesqrt(max(distSq, 1e-6));
         float nDotL = dot(s.n, dir);
         if (falloff <= 0.0 || nDotL <= 0.0) {

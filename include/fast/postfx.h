@@ -15,8 +15,10 @@
 #define POSTFX_MAX_SKY_STARS 16
 #define POSTFX_MAX_BEAMS 2
 #define POSTFX_MAX_WINDOWS 4
-// Geometry closer than this to a local light along any axis (a torch's own bowl or bracket) doesn't shadow it
+// Geometry closer than this to a local light along any axis (a torch's own bowl or bracket) doesn't shadow it, by
+// default and at most; the Shadow Clearance setting can bring it down to POSTFX_MIN_POINT_SHADOW_NEAR
 #define POSTFX_POINT_SHADOW_NEAR 30.0f
+#define POSTFX_MIN_POINT_SHADOW_NEAR 1.0f
 
 typedef enum PostFxDebugView {
     POSTFX_DEBUG_NONE,
@@ -34,6 +36,15 @@ typedef enum PostFxDebugView {
     POSTFX_DEBUG_LIGHT_SOURCES,
 } PostFxDebugView;
 
+// How a local light dims over its reach
+typedef enum PostFxPointFalloff {
+    POSTFX_FALLOFF_GAME, // The game's own: 1 - (d / reach)^2, flat near the light and gone at its reach
+    POSTFX_FALLOFF_SOFT, // Inverse square past the game's radius, faded out smoothly by the reach
+} PostFxPointFalloff;
+
+// The Light Range settings multiply local lights' reach by at most this
+#define POSTFX_MAX_POINT_RANGE 4.0f
+
 // Colors the Light Sources debug view marks local lights with, by their place in the frame's list
 static const float kPostFxDebugLightColors[POSTFX_MAX_POINT_LIGHTS][3] = {
     { 1.0f, 0.25f, 0.25f }, { 1.0f, 0.6f, 0.1f },  { 1.0f, 1.0f, 0.2f },  { 0.3f, 1.0f, 0.3f },
@@ -49,7 +60,8 @@ typedef struct PostFxWaterPlane {
 typedef struct PostFxPointLight {
     float pos[3];
     float color[3];
-    float radius;
+    float radius; // Its reach: the game's radius times range
+    float range;  // How many times the game's radius it reaches, from its Light Range setting
     // Last game tick's values, blended toward pos, color and radius on interpolated frames
     float prevPos[3];
     float prevColor[3];
@@ -82,6 +94,7 @@ typedef struct PostFxSettings {
     uint8_t stars;        // A twinkling star field in place of the game's own stars
     uint8_t beams;        // Searchlight beams light the air they pass through
     uint8_t windowLight;  // Daylight through windows lights the rooms inside
+    uint8_t pointFalloff; // PostFxPointFalloff
     uint8_t debugView;    // PostFxDebugView
 
     int32_t shadowMapSize;
@@ -104,6 +117,7 @@ typedef struct PostFxSettings {
     float warmth;
     float vignetteStrength;
     float pointLightStrength;
+    float pointShadowNear; // World units around a local light that cast none of its shadow
     float puddleAmount;
     float lightningStrength;
     float mistDensity;
