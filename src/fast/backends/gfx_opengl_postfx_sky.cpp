@@ -180,16 +180,11 @@ void PostFxOGL::SetCloudUniforms(Program& p, const PostFxFrame& frame) {
     glUniform2fv(p.Loc("uCloudOffset"), 1, mCloudOffset);
     glUniform2fv(p.Loc("uCloudDetailOffset"), 1, mCloudDetailOffset);
     glUniform1f(p.Loc("uCloudShadowStrength"), params.hasSun ? s.cloudShadowStrength : 0.0f);
+    glUniform1i(p.Loc("uCloudDome"), s.cloudStyle == POSTFX_CLOUDS_DOME);
+    glUniform1f(p.Loc("uCloudTallness"), std::max(s.cloudTallness, 0.1f));
     glUniform3fv(p.Loc("uCloudLitColor"), 1, params.sky.cloudLitColor);
     glUniform3fv(p.Loc("uCloudShadeColor"), 1, params.sky.cloudShadeColor);
     BindTexture(kUnitCloud, mCloudTex.id);
-}
-
-// Only the sky pass sees the clouds themselves; everything else sees the shade of the layer
-void PostFxOGL::SetCloudStyleUniforms(Program& p, const PostFxFrame& frame) {
-    const PostFxSettings& s = frame.params->settings;
-    glUniform1i(p.Loc("uCloudDome"), s.cloudStyle == POSTFX_CLOUDS_DOME);
-    glUniform1f(p.Loc("uCloudTallness"), std::max(s.cloudTallness, 0.1f));
 }
 
 void PostFxOGL::SetBeamUniforms(Program& p, const PostFxFrame& frame) {
@@ -260,7 +255,6 @@ void PostFxOGL::RunSkyPass(const FramebufferOGL& target, const PostFxFrame& fram
     BindTexture(kUnitDepth, mOpaqueScene.depth.id);
     SetViewUniforms(p, frame);
     SetCloudUniforms(p, frame);
-    SetCloudStyleUniforms(p, frame);
     SetStarUniforms(p, frame);
     float flash =
         params.settings.lightning ? params.lightningFlash * params.settings.lightningStrength * kCloudFlash : 0.0f;

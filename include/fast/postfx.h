@@ -45,7 +45,7 @@ typedef enum PostFxPointFalloff {
 
 typedef enum PostFxCloudStyle {
     POSTFX_CLOUDS_LAYER, // A flat sheet at the cloud height, seen from below
-    POSTFX_CLOUDS_DOME,  // Rings of upright heaps around the horizon, thinning out before straight up
+    POSTFX_CLOUDS_DOME,  // Flat-bottomed heaps over the land, seen side on toward the horizon, left out overhead
 } PostFxCloudStyle;
 
 // Local lights reach at most this many times their radius

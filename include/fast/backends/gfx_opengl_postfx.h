@@ -154,7 +154,6 @@ class PostFxOGL final : public PostFxBackend {
     void CreateCloudTexture();
     void AdvanceClouds(const PostFxFrame& frame);
     void SetCloudUniforms(Program& p, const PostFxFrame& frame);
-    void SetCloudStyleUniforms(Program& p, const PostFxFrame& frame);
     void SetBeamUniforms(Program& p, const PostFxFrame& frame);
     void SetStarUniforms(Program& p, const PostFxFrame& frame);
     void RunSkyPass(const FramebufferOGL& target, const PostFxFrame& frame);
