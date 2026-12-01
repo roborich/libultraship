@@ -835,14 +835,23 @@ void GfxRenderingAPIOGL::EndFrame() {
 void GfxRenderingAPIOGL::FinishRender() {
 }
 
+// Setting up a framebuffer's color texture binds it to the active unit. SelectTexture skips binding a texture it
+// already bound there, so what was bound is put back after.
+static GLuint BoundTexture2D() {
+    GLint bound;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+    return (GLuint)bound;
+}
+
 int GfxRenderingAPIOGL::CreateFramebuffer() {
     GLuint clrbuf;
     glGenTextures(1, &clrbuf);
+    GLuint prevTexture = BoundTexture2D();
     glBindTexture(GL_TEXTURE_2D, clrbuf);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, 1, 1, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glBindTexture(GL_TEXTURE_2D, 0);
+    glBindTexture(GL_TEXTURE_2D, prevTexture);
 
     GLuint clrbufMsaa;
     glGenRenderbuffers(1, &clrbufMsaa);
@@ -883,10 +892,11 @@ void GfxRenderingAPIOGL::UpdateFramebufferParameters(int fb_id, uint32_t width, 
         GLenum colorFormat = fb.float_color ? GL_R11F_G11F_B10F : GL_RGB8;
         if (fb.width != width || fb.height != height || fb.msaa_level != msaa_level || fb.color_format != colorFormat) {
             if (msaa_level <= 1) {
+                GLuint prevTexture = BoundTexture2D();
                 glBindTexture(GL_TEXTURE_2D, fb.clrbuf);
                 glTexImage2D(GL_TEXTURE_2D, 0, colorFormat, width, height, 0, GL_RGB,
                              fb.float_color ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE, NULL);
-                glBindTexture(GL_TEXTURE_2D, 0);
+                glBindTexture(GL_TEXTURE_2D, prevTexture);
                 glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fb.clrbuf, 0);
             } else {
                 glBindRenderbuffer(GL_RENDERBUFFER, fb.clrbufMsaa);
