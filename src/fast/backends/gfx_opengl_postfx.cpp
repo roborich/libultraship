@@ -528,7 +528,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mGroundMapProgram{ "ground_map", PostFxShaders::kGroundMapVs, PostFxShaders::kGroundMapFs, 0 },
       mGrassProgram{ "grass", PostFxShaders::kGrassVs, PostFxShaders::kGrassFs, 0, GrassShaderDefines() },
       mGrassFloorProgram{ "grass_floor", PostFxShaders::kGrassFloorVs, PostFxShaders::kGrassFloorFs, 0 },
-      mSkyProgram{ "sky", PostFxShaders::kFullscreenVs, PostFxShaders::kSkyFs, kCore | kClouds },
+      mSkyProgram{ "sky", PostFxShaders::kFullscreenVs, PostFxShaders::kSkyFs, kCore | kClouds, SkyShaderDefines() },
       mPrograms{ &mShadowProgram,
                  &mShadowCutoutProgram,
                  &mShadowKeepProgram,

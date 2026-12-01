@@ -3,6 +3,7 @@
 
 #include <array>
 #include <chrono>
+#include <iterator>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -152,9 +153,12 @@ class PostFxOGL final : public PostFxBackend {
     void CreateNoiseTexture();
     // Sky, in gfx_opengl_postfx_sky.cpp
     void CreateCloudTexture();
+    static const char* SkyShaderDefines();
     void AdvanceClouds(const PostFxFrame& frame);
+    void AdvanceCloudLayer(const PostFxFrame& frame, float step);
+    void AdvanceCloudRings(const PostFxFrame& frame, float step);
     void SetCloudUniforms(Program& p, const PostFxFrame& frame);
-    void SetCloudStyleUniforms(Program& p, const PostFxFrame& frame);
+    void SetCloudDomeUniforms(Program& p, const PostFxFrame& frame);
     void SetBeamUniforms(Program& p, const PostFxFrame& frame);
     void SetStarUniforms(Program& p, const PostFxFrame& frame);
     void RunSkyPass(const FramebufferOGL& target, const PostFxFrame& frame);
@@ -261,8 +265,11 @@ class PostFxOGL final : public PostFxBackend {
     float mCloudOffset[2] = {};
     float mCloudDetailOffset[2] = {};
     float mCloudMovedAt = -1.0f;
-    // How far each of the Sky Dome's rings, and its billows, has turned around the sky
-    static constexpr int kCloudRings = 3;
+    // How far off each of the Sky Dome's rings pretends to be, far to near, in world units: a ring's elevation and how
+    // fast the wind turns it around the sky both follow from it
+    static constexpr float kCloudRingDistance[] = { 12900.0f, 3820.0f, 1850.0f };
+    static constexpr int kCloudRings = (int)std::size(kCloudRingDistance);
+    // How far each ring's shapes, then its billows, have turned around the sky, as the shader reads them
     float mCloudRingTurn[kCloudRings][2] = {};
     GLuint mMipSampler = 0;      // Reads the scene copy's blurred mip levels for glossy reflections
     GLuint mRawDepthSampler = 0; // Reads a shadow map's depths, without the compare, for its debug view

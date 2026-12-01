@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <numeric>
+#include <string>
 #include <vector>
 
 namespace Fast {
@@ -21,9 +22,7 @@ constexpr float kCloudTileSize = 12000.0f;
 constexpr float kBillowDrift = 1.6f;
 // Longest step the clouds take at once, so a hitch or a pause doesn't throw them across the sky
 constexpr float kMaxCloudStep = 0.1f;
-// How far off each of the Sky Dome's rings pretends to be, far to near, in world units, and the height its clouds
-// pretend to float at: a ring's elevation and how fast the wind turns it around the sky both follow from these
-constexpr float kCloudRingDistance[] = { 12900.0f, 3820.0f, 1850.0f };
+// The height the Sky Dome's clouds pretend to float at, which with each ring's pretend distance sets its elevation
 constexpr float kCloudRingHeight = 675.0f;
 // Lightning lights the clouds brighter than it lights the ground below them
 constexpr float kCloudFlash = 1.4f;
@@ -158,10 +157,21 @@ void PostFxOGL::CreateCloudTexture() {
     mCloudTex.width = mCloudTex.height = kCloudTexSize;
 }
 
+// The sky shader's arrays of the dome's rings are sized to the renderer's
+const char* PostFxOGL::SkyShaderDefines() {
+    static const std::string defines = "#define DOME_RINGS " + std::to_string(kCloudRings) + "\n";
+    return defines.c_str();
+}
+
 // The clouds drift on the renderer's clock, so they move smoothly between game ticks
 void PostFxOGL::AdvanceClouds(const PostFxFrame& frame) {
     float step = mCloudMovedAt < 0.0f ? 0.0f : std::clamp(mTime - mCloudMovedAt, 0.0f, kMaxCloudStep);
     mCloudMovedAt = mTime;
+    AdvanceCloudLayer(frame, step);
+    AdvanceCloudRings(frame, step);
+}
+
+void PostFxOGL::AdvanceCloudLayer(const PostFxFrame& frame, float step) {
     const PostFxSky& sky = frame.params->sky;
     float tile = CloudTileSize(frame.params->settings);
     for (int i = 0; i < 2; i++) {
@@ -169,7 +179,11 @@ void PostFxOGL::AdvanceClouds(const PostFxFrame& frame) {
         mCloudOffset[i] = std::fmod(mCloudOffset[i] - sky.cloudWind[i] * step, tile * 4.0f);
         mCloudDetailOffset[i] = std::fmod(mCloudDetailOffset[i] - sky.cloudWind[i] * step * kBillowDrift, tile * 4.0f);
     }
-    // A ring turns as fast as wind this strong would carry clouds that far off across the sky
+}
+
+// A ring turns as fast as wind this strong would carry clouds that far off across the sky
+void PostFxOGL::AdvanceCloudRings(const PostFxFrame& frame, float step) {
+    const PostFxSky& sky = frame.params->sky;
     float wind = std::hypot(sky.cloudWind[0], sky.cloudWind[1]);
     for (int i = 0; i < kCloudRings; i++) {
         float turn = wind * step / kCloudRingDistance[i];
@@ -197,17 +211,16 @@ void PostFxOGL::SetCloudUniforms(Program& p, const PostFxFrame& frame) {
 }
 
 // Only the sky pass sees the clouds themselves; everything else sees the shade of the layer
-void PostFxOGL::SetCloudStyleUniforms(Program& p, const PostFxFrame& frame) {
+void PostFxOGL::SetCloudDomeUniforms(Program& p, const PostFxFrame& frame) {
     const PostFxSettings& s = frame.params->settings;
     glUniform1i(p.Loc("uCloudDome"), s.cloudStyle == POSTFX_CLOUDS_DOME);
     glUniform1f(p.Loc("uCloudTallness"), std::max(s.cloudTallness, 0.1f));
-    float rings[kCloudRings * 3];
+    float elevations[kCloudRings];
     for (int i = 0; i < kCloudRings; i++) {
-        rings[i * 3] = std::atan(kCloudRingHeight / kCloudRingDistance[i]);
-        rings[i * 3 + 1] = mCloudRingTurn[i][0];
-        rings[i * 3 + 2] = mCloudRingTurn[i][1];
+        elevations[i] = std::atan(kCloudRingHeight / kCloudRingDistance[i]);
     }
-    glUniform3fv(p.Loc("uCloudRing"), kCloudRings, rings);
+    glUniform1fv(p.Loc("uCloudRingElevation"), kCloudRings, elevations);
+    glUniform2fv(p.Loc("uCloudRingTurn"), kCloudRings, &mCloudRingTurn[0][0]);
 }
 
 void PostFxOGL::SetBeamUniforms(Program& p, const PostFxFrame& frame) {
@@ -278,7 +291,7 @@ void PostFxOGL::RunSkyPass(const FramebufferOGL& target, const PostFxFrame& fram
     BindTexture(kUnitDepth, mOpaqueScene.depth.id);
     SetViewUniforms(p, frame);
     SetCloudUniforms(p, frame);
-    SetCloudStyleUniforms(p, frame);
+    SetCloudDomeUniforms(p, frame);
     SetStarUniforms(p, frame);
     float flash =
         params.settings.lightning ? params.lightningFlash * params.settings.lightningStrength * kCloudFlash : 0.0f;
