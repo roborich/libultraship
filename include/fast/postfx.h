@@ -45,7 +45,7 @@ typedef enum PostFxPointFalloff {
 
 typedef enum PostFxCloudStyle {
     POSTFX_CLOUDS_LAYER, // A flat sheet at the cloud height, seen from below
-    POSTFX_CLOUDS_DOME,  // Clouds standing upright around the horizon, thinning out before straight up
+    POSTFX_CLOUDS_DOME,  // Rings of upright heaps around the horizon, thinning out before straight up
 } PostFxCloudStyle;
 
 // Local lights reach at most this many times their radius
@@ -146,7 +146,7 @@ typedef struct PostFxSettings {
     float grassDistance;       // World units from the camera that grass reaches
     float cloudShadowStrength; // How much of the sun a cloud overhead keeps from the ground, 0 to 1
     float cloudSize;           // Size of the clouds, relative to the default
-    float cloudTallness;       // How many times taller than wide dome clouds stand
+    float cloudTallness;       // How tall the dome's heaps rise, relative to the default
     float starBrightness;
     float starTwinkle; // How much the stars flicker, 0 for steady
     float beamStrength;

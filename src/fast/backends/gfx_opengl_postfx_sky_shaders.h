@@ -119,9 +119,8 @@ uniform float uStarDensity;
 uniform float uStarTwinkle;
 uniform mat3 uStarRotation; // World directions to the turning star sphere's
 uniform float uSkyUp;       // 1, or -1 for a sky drawn upside down
-uniform bool uCloudDome;      // Clouds stand around the horizon instead of lying in a flat layer
-uniform float uCloudTallness; // How many times taller than wide the dome's clouds stand
-uniform float uCloudDomeSpan; // Cloud units from straight up to the horizon on the dome
+uniform bool uCloudDome;      // Rings of upright clouds around the horizon instead of a flat layer
+uniform float uCloudTallness; // How tall the rings' clouds heap, relative to the default
 const int MAX_SKY_STARS = 16;
 uniform int uNumStars;
 uniform vec3 uStarDir[MAX_SKY_STARS];
@@ -134,26 +133,37 @@ const float CLOUD_MAX_TILES = 12.0;  // ...and past which the layer is left out
 const float CLOUD_OPACITY = 3.5;
 const float CLOUD_THICKNESS = 0.035; // Of a tile, for the light that reaches into the clouds from the side
 
-// The dome's clouds are seen side on and close up: smooth shapes whose outlines the billows bulge in and out of, lit
-// as heaps of rounded lobes. Lengths are in repeats of the shapes.
-const float DOME_SHAPE_BLUR = 6.0;   // Times the mip the shapes would read, which smooths their ragged edges
+// The dome's clouds stand in rings around the eye, each a band of heaps sitting on one base line, as a field of clouds
+// at one distance would. Nearer rings sit higher, with bigger clouds, and are drawn over the farther ones, so clouds
+// overlap instead of merging. Per ring, far to near: base elevation in radians, repeats of the shapes around the sky
+// (whole, so they meet behind the eye), radians a heap can rise above its base, and how far the haze takes it.
+const int DOME_RINGS = 3;
+const vec4 DOME_RING[DOME_RINGS] = vec4[](vec4(0.052, 6.0, 0.175, 1.0), vec4(0.175, 4.0, 0.314, 0.5),
+                                          vec4(0.349, 2.0, 0.524, 0.0));
+const vec2 DOME_RING_SEED[DOME_RINGS] = vec2[](vec2(0.37, 0.11), vec2(0.71, 0.53), vec2(0.13, 0.89));
+const float DOME_HEAP_WIDTH = 0.6;   // Heaps are this many times as tall as wide at the default tallness
+const float DOME_WANDER = 0.044;     // Radians a ring's base line drifts up and down around the sky
+const float DOME_TAPER = 0.6;        // How quickly heaps narrow as they rise
+const float DOME_COVER_BIAS = 0.1;   // Tapering leaves less sky clouded than the layer at the same cover
+const float DOME_SOFT_EDGE = 0.12;
+const float DOME_SHAPE_LOD = 1.5;    // Least mip the shapes are read at, which rounds their outlines
 const float DOME_DETAIL_SCALE = 3.0; // Repeats of the billows per repeat of the shapes
-const float DOME_BILLOWS = 0.25;     // How far the billows push the outline in and out
-const float DOME_SOFT_EDGE = 0.1;
-const float DOME_LOBES = 0.06;       // How steeply the lobes bulge toward the eye
-const float DOME_LOBE_STEP = 0.004;
-const float DOME_SUN_REACH = 0.03;   // How far toward the sun light is shaded by cloud in its way
-const float DOME_ABOVE = 0.05;       // How far above a point cloud keeps the sky's light off it
+const float DOME_FINE_SCALE = 3.0;   // ...and of the small puffs on them per repeat of the billows
+const float DOME_FINE = 0.4;         // Share of the small puffs in the billows
+const float DOME_BILLOWS = 0.35;     // How far the billows push a heap's outline in and out
+const float DOME_BODY_LOD = 3.5;     // Mip of the blurred bodies that shade the heaps
+const float DOME_SUN_REACH = 0.12;   // Repeats of the shapes toward the sun that shade a point of a heap
+const float DOME_SHADE = 0.9;        // How deep the painted shade goes
+const float DOME_HAZE = 0.35;        // Share of a ring's opacity the haze takes at its farthest
 
 const float STAR_CELLS = 220.0; // Across each face of the cube the star field is laid out on
 const float STAR_CHANCE = 0.045;
 const vec3 MILKY_WAY_POLE = vec3(0.32, 0.25, 0.91);
 
-// Where a view ray finds the clouds, in the units their texture is laid out in, and how much of them the haze
-// toward the horizon leaves
+// Where a view ray meets the cloud layer, and how far along it
 struct CloudHit {
     vec2 xz;
-    float fade;
+    float t;
     bool hit;
 };
 
@@ -164,41 +174,32 @@ CloudHit HitLayer(vec3 dir, float sceneDist) {
     float t = above / dy;
     bool hit = uCloudCover > 0.0 && t > 0.0 && t < min(sceneDist, maxT);
     t = clamp(t, 0.0, maxT);
-    return CloudHit(uEye.xz + dir.xz * t, exp(-t / (uCloudTileSize * CLOUD_FADE_TILES)), hit);
+    return CloudHit(uEye.xz + dir.xz * t, t, hit);
 }
 
-// The sky laid flat on a disk, straight up at its center and the horizon at radius 1, keeping shapes' proportions
-// except that they stand uCloudTallness times taller than wide. Without the stretch this is the stereographic
-// projection; the stretch pinches shapes toward straight up, where the dome's clouds have thinned out.
-vec2 DomePoint(vec3 dir) {
-    float across = max(length(dir.xz), 1e-4);
-    float r = pow(across / max(1.0 + dir.y, 1e-4), 1.0 / uCloudTallness);
-    return dir.xz / across * r * uCloudDomeSpan;
-}
-
-// The dome's clouds rise out of the haze over the horizon and thin out before straight up, unless the sky is closing
-// over
+// The dome's clouds show only against the sky, rising out of the haze over the horizon and thinning out before straight
+// up, unless the sky is closing over
 float DomeFade(float up) {
-    float overhead = 1.0 - smoothstep(0.75, 0.95, up) * (1.0 - smoothstep(0.7, 0.95, uCloudCover));
-    return smoothstep(0.0, 0.2, up) * overhead;
+    float overhead = 1.0 - smoothstep(0.8, 0.97, up) * (1.0 - smoothstep(0.7, 0.95, uCloudCover));
+    return smoothstep(-0.01, 0.06, up) * overhead;
 }
 
+// For the dome, xz holds the view direction's azimuth and elevation, and t the share of the clouds the fade leaves
 CloudHit HitDome(vec3 dir, bool sky) {
-    bool hit = uCloudCover > 0.0 && sky && dir.y > 0.0;
-    return CloudHit(DomePoint(dir), DomeFade(dir.y), hit);
+    vec2 angles = vec2(atan(dir.x, dir.z), asin(clamp(dir.y, -1.0, 1.0)));
+    float fade = DomeFade(dir.y);
+    return CloudHit(angles, fade, uCloudCover > 0.0 && sky && fade > 0.0);
 }
 
 CloudHit HitClouds(vec3 dir, float sceneDist, bool sky) {
     return uCloudDome ? HitDome(dir, sky) : HitLayer(dir, sceneDist);
 }
 
-// The dome's shapes with the billows bulging their outlines, before cover cuts them out
-float DomeNoise(vec2 xz, vec2 dx, vec2 dy) {
-    vec2 shapeUv = (xz + uCloudOffset) / uCloudTileSize;
-    vec2 billowUv = (xz + uCloudDetailOffset) / uCloudTileSize * DOME_DETAIL_SCALE;
-    float shape = textureGrad(uCloudTex, shapeUv, dx * DOME_SHAPE_BLUR, dy * DOME_SHAPE_BLUR).r;
-    float billows = textureGrad(uCloudTex, billowUv, dx * DOME_DETAIL_SCALE, dy * DOME_DETAIL_SCALE).g;
-    return shape + (billows - 0.5) * DOME_BILLOWS;
+// Screen gradients of a direction's azimuth and elevation, worked out from the direction's own so the azimuth's wrap
+// behind the eye leaves no seam
+vec2 AngleGrad(vec3 dir, vec3 g) {
+    float across2 = max(dot(dir.xz, dir.xz), 1e-6);
+    return vec2((dir.z * g.x - dir.x * g.z) / across2, g.y / sqrt(across2));
 }
 
 // Sampled with the gradients of the ray's own hit, so far clouds read blurrier mips instead of shimmering
@@ -233,62 +234,107 @@ vec3 CloudColor(vec3 dir, float d, float sunlight) {
     return color + uCloudFlash * (0.4 + 0.6 * d);
 }
 
-// A dome cloud's shapes alone, blurred, for what shades it
-float DomeShapeDensity(vec2 xz) {
-    return CloudDensityOf(textureLod(uCloudTex, (xz + uCloudOffset) / uCloudTileSize, 2.0).r, CLOUD_SOFT_EDGE);
-}
-
-// Share of the sun reaching a point of a dome cloud through the cloud between it and where the sun sits on the dome
-float DomeSunReach(vec2 xz, vec2 toSun, float d) {
-    float occlusion = d;
-    for (int i = 1; i <= 3; i++) {
-        occlusion += DomeShapeDensity(xz + toSun * (float(i) / 3.0));
-    }
-    return exp(-occlusion * 0.3);
-}
-
-// How a lobe faces the sun: the noise as heights bulging toward the eye, lit from the sun's side of the dome and
-// from in front of or behind the cloud
-float DomeLobeLight(vec3 dir, vec2 xz, float n, vec2 toSunDir, vec2 dx, vec2 dy) {
-    float step = uCloudTileSize * DOME_LOBE_STEP;
-    vec2 slope = vec2(DomeNoise(xz + vec2(step, 0.0), dx, dy) - n, DomeNoise(xz + vec2(0.0, step), dx, dy) - n);
-    vec3 normal = normalize(vec3(-slope / DOME_LOBE_STEP * DOME_LOBES, 1.0));
-    float towardEye = -dot(dir, uLightDir);
-    vec3 light = vec3(toSunDir * sqrt(max(1.0 - towardEye * towardEye, 0.0)), towardEye);
-    return clamp(dot(normal, light) * 0.4 + 0.6, 0.0, 1.0);
-}
-
-// Painted in the same colors as the layer: the sky's light from above, less under cloud, and the sun's on the lobes
-// facing it. Light glows through toward the sun, most where the cloud is thin.
-vec3 DomeCloudColor(vec3 dir, vec2 xz, float n, float d, vec2 dx, vec2 dy) {
-    vec2 toSun = DomePoint(uLightDir) - xz;
-    float dist = max(length(toSun), 1e-3);
-    vec2 toSunDir = toSun / dist;
-    toSun = toSunDir * min(dist, uCloudTileSize * DOME_SUN_REACH);
-    float sunlight = DomeSunReach(xz, toSun, d) * DomeLobeLight(dir, xz, n, toSunDir, dx, dy);
-    vec2 up = -xz / max(length(xz), 1e-3);
-    float above = DomeShapeDensity(xz + up * uCloudTileSize * DOME_ABOVE);
-    float sky = 0.62 + 0.2 * (1.0 - above);
-    float glow = uHasSun > 0.5 ? pow(max(dot(dir, uLightDir), 0.0), 3.0) * (1.4 - d) : 0.0;
-    vec3 shade = mix(uCloudLitColor, uCloudShadeColor, 0.4);
-    return shade * sky + uCloudLitColor * (sunlight * 0.45 + glow) + uCloudFlash * (0.4 + 0.6 * d);
-}
-
-// How thick the clouds are where a view ray finds them, and their color there
-struct CloudLook {
-    float d;
-    vec3 color;
+// Where a view direction falls on one ring: texture coordinates, how far up its heaps (0 at their base, 1 at the most
+// they rise), and the scales from radians of azimuth and elevation to texture units
+struct RingPoint {
+    vec2 uv;
+    float rise;
+    vec2 scale;
+    float riseRange;
 };
 
-CloudLook LayerLook(vec3 dir, vec2 xz, vec2 dx, vec2 dy) {
-    float d = CloudDensityGrad(xz, dx, dy);
-    return CloudLook(d, d > 0.0 ? CloudColor(dir, d, CloudSunlight(xz, d)) : vec3(0.0));
+RingPoint OnRing(int i, vec2 angles) {
+    vec4 ring = DOME_RING[i];
+    float riseRange = ring.z * uCloudTallness;
+    float across = ring.y / (2.0 * 3.14159265);
+    float up = across / cos(ring.x + riseRange * 0.3) / (DOME_HEAP_WIDTH * uCloudTallness);
+    vec2 seed = DOME_RING_SEED[i];
+    // Nearer rings drift faster; the offset wraps at whole repeats, so they never jump
+    float u = angles.x * across + seed.x + uCloudOffset.x / uCloudTileSize * float(i + 1);
+    float wander = textureLod(uCloudTex, vec2(u * 0.5, seed.y + 0.5), 4.0).r - 0.5;
+    float base = ring.x + wander * DOME_WANDER;
+    return RingPoint(vec2(u, seed.y + (angles.y - base) * up), (angles.y - base) / riseRange, vec2(across, up),
+                     riseRange);
 }
 
-CloudLook DomeLook(vec3 dir, vec2 xz, vec2 dx, vec2 dy) {
-    float n = DomeNoise(xz, dx, dy);
+// A ring's blurred bodies, tapering as they rise, for what shades the heaps
+float RingBody(vec2 uv, float rise) {
+    float edge = 1.0 - uCloudCover;
+    float n = textureLod(uCloudTex, uv, DOME_BODY_LOD).r - max(rise, 0.0) * DOME_TAPER;
+    return smoothstep(edge - 0.15, edge + 0.25, n);
+}
+
+// How much of a heap is painted in shade: its middle, its lower part, and most of all the side away from the sun,
+// in patches the billows edge
+float RingShade(RingPoint p, vec2 toSunAngles, float billows) {
+    vec2 toSun = toSunAngles * p.scale;
+    toSun *= DOME_SUN_REACH / max(length(toSun), 1e-4);
+    float riseToSun = toSun.y / p.scale.y / p.riseRange;
+    float between = 0.5 * (RingBody(p.uv + toSun * 0.5, p.rise + riseToSun * 0.5) +
+                           RingBody(p.uv + toSun, p.rise + riseToSun));
+    float paint = 0.4 * RingBody(p.uv, p.rise) + 0.5 * between + 0.35 * (1.0 - clamp(p.rise, 0.0, 1.0)) +
+                  (billows - 0.5) * 0.25;
+    return smoothstep(0.35, 0.85, paint);
+}
+
+// Which way the sun lies across the sky from a direction, in azimuth and elevation. Taken along the sky itself, so it
+// turns smoothly through the point opposite the sun.
+vec2 ToSunAngles(vec3 dir, vec2 angles) {
+    vec3 east = vec3(cos(angles.x), 0.0, -sin(angles.x));
+    vec2 level = dir.xz / max(length(dir.xz), 1e-4);
+    vec3 up = vec3(-sin(angles.y) * level.x, cos(angles.y), -sin(angles.y) * level.y);
+    return vec2(dot(uLightDir, east) / max(cos(angles.y), 1e-3), dot(uLightDir, up));
+}
+
+// The game's shade color, mostly kept to the lit color's hue, as the sky lights a cloud's shaded side
+vec3 DomeShadeColor() {
+    return mix(uCloudLitColor, uCloudShadeColor, 0.3) * 0.85;
+}
+
+// One ring's heaps where a view direction falls, premultiplied, a = coverage
+vec4 RingClouds(int i, vec3 dir, vec2 angles, vec2 toSun, vec2 dx, vec2 dy) {
+    RingPoint p = OnRing(i, angles);
+    if (p.rise < -0.15 || p.rise > 1.3) {
+        return vec4(0.0);
+    }
+    vec2 gx = dx * p.scale, gy = dy * p.scale;
+    float lod = log2(max(length(gx), length(gy)) * float(textureSize(uCloudTex, 0).x));
+    float shape = textureLod(uCloudTex, p.uv, max(lod, DOME_SHAPE_LOD)).r;
+    vec2 billowUv = vec2(p.uv.x + uCloudDetailOffset.x / uCloudTileSize * float(i + 1), p.uv.y) * DOME_DETAIL_SCALE;
+    vec2 billowGx = gx * DOME_DETAIL_SCALE, billowGy = gy * DOME_DETAIL_SCALE;
+    float billows = textureGrad(uCloudTex, billowUv, billowGx, billowGy).g;
+    // Small puffs on the big ones, for the cauliflower outline
+    float puffs = textureGrad(uCloudTex, billowUv * DOME_FINE_SCALE + 0.5, billowGx * DOME_FINE_SCALE,
+                              billowGy * DOME_FINE_SCALE).g;
+    billows = mix(billows, puffs, DOME_FINE);
+    float n = shape + DOME_COVER_BIAS + (billows - 0.5) * DOME_BILLOWS - max(p.rise, 0.0) * DOME_TAPER;
+    // Flat bottoms, roughened only slightly by the billows
+    n -= 2.0 * (1.0 - smoothstep(-0.06, 0.0, p.rise + (billows - 0.5) * 0.05));
     float d = CloudDensityOf(n, DOME_SOFT_EDGE);
-    return CloudLook(d, d > 0.0 ? DomeCloudColor(dir, xz, n, d, dx, dy) : vec3(0.0));
+    if (d <= 0.0) {
+        return vec4(0.0);
+    }
+    float shade = RingShade(p, toSun, billows) * (0.5 + 0.5 * d) * DOME_SHADE;
+    vec3 shadeColor = DomeShadeColor();
+    // Light glows through toward the sun, least through the shaded parts
+    float glow = uHasSun > 0.5 ? pow(max(dot(dir, uLightDir), 0.0), 4.0) * 0.6 * (1.0 - 0.6 * shade) : 0.0;
+    vec3 color = mix(uCloudLitColor, shadeColor, shade) + uCloudLitColor * glow + uCloudFlash * (0.4 + 0.6 * d);
+    float alpha = (1.0 - exp(-d * 4.0)) * (1.0 - DOME_RING[i].w * DOME_HAZE);
+    return vec4(color * alpha, alpha);
+}
+
+// The rings drawn far to near, each over the ones behind it
+vec4 DomeClouds(vec3 dir, CloudHit hit, vec2 dx, vec2 dy) {
+    if (!hit.hit) {
+        return vec4(0.0);
+    }
+    vec2 toSun = ToSunAngles(dir, hit.xz);
+    vec4 clouds = vec4(0.0);
+    for (int i = 0; i < DOME_RINGS; i++) {
+        vec4 ring = RingClouds(i, dir, hit.xz, toSun, dx, dy);
+        clouds = ring + clouds * (1.0 - ring.a);
+    }
+    return clouds * hit.t;
 }
 
 // Premultiplied cloud color, a = coverage
@@ -296,10 +342,14 @@ vec4 CloudLayer(vec3 dir, CloudHit hit, vec2 dx, vec2 dy) {
     if (!hit.hit) {
         return vec4(0.0);
     }
-    CloudLook look = uCloudDome ? DomeLook(dir, hit.xz, dx, dy) : LayerLook(dir, hit.xz, dx, dy);
+    float d = CloudDensityGrad(hit.xz, dx, dy);
+    if (d <= 0.0) {
+        return vec4(0.0);
+    }
+    vec3 color = CloudColor(dir, d, CloudSunlight(hit.xz, d));
     // Far clouds fade into the game's own sky at the horizon
-    float alpha = (1.0 - exp(-look.d * CLOUD_OPACITY)) * hit.fade;
-    return vec4(look.color * alpha, alpha);
+    float alpha = (1.0 - exp(-d * CLOUD_OPACITY)) * exp(-hit.t / (uCloudTileSize * CLOUD_FADE_TILES));
+    return vec4(color * alpha, alpha);
 }
 
 // The cell of the cube-mapped star field a direction falls in, and the face's axis
@@ -402,14 +452,21 @@ void main() {
     ViewRay ray = RayThrough(gl_FragCoord.xy, depth);
     // Gradients are taken for every pixel, before anything branches, so they stay defined
     CloudHit hit = HitClouds(ray.dir, ray.dist, IsSky(depth));
-    vec2 uv = CloudUvAt(hit.xz).shape;
-    vec2 dx = dFdx(uv), dy = dFdy(uv);
+    vec2 dx, dy;
+    if (uCloudDome) {
+        dx = AngleGrad(ray.dir, dFdx(ray.dir));
+        dy = AngleGrad(ray.dir, dFdy(ray.dir));
+    } else {
+        vec2 uv = CloudUvAt(hit.xz).shape;
+        dx = dFdx(uv);
+        dy = dFdy(uv);
+    }
     float pixelAngle = max(length(dFdx(ray.dir)), length(dFdy(ray.dir)));
     if (OutsideViewport(gl_FragCoord.xy)) {
         fragColor = vec4(0.0);
         return;
     }
-    vec4 clouds = CloudLayer(ray.dir, hit, dx, dy);
+    vec4 clouds = uCloudDome ? DomeClouds(ray.dir, hit, dx, dy) : CloudLayer(ray.dir, hit, dx, dy);
     vec3 stars = IsSky(depth) ? Stars(ray.dir, pixelAngle) * (1.0 - clouds.a) : vec3(0.0);
     fragColor = vec4(clouds.rgb + stars, clouds.a);
 }
