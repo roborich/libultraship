@@ -14,11 +14,12 @@
 #define POSTFX_MAX_POINT_SHADOWS 4
 #define POSTFX_MAX_SKY_STARS 16
 #define POSTFX_MAX_BEAMS 2
-#define POSTFX_MAX_WINDOWS 4
-// Geometry closer than this to a local light along any axis (a torch's own bowl or bracket) doesn't shadow it, by
-// default and at most; the Shadow Clearance setting can bring it down to POSTFX_MIN_POINT_SHADOW_NEAR
-#define POSTFX_POINT_SHADOW_NEAR 30.0f
+// Nearest first; the renderer lights the few of them whose light may show
+#define POSTFX_MAX_WINDOWS 8
+// Geometry closer than pointShadowNear to a local light along any axis (a torch's own bowl or bracket) doesn't shadow
+// it, within these limits
 #define POSTFX_MIN_POINT_SHADOW_NEAR 1.0f
+#define POSTFX_MAX_POINT_SHADOW_NEAR 30.0f
 
 typedef enum PostFxDebugView {
     POSTFX_DEBUG_NONE,
@@ -42,7 +43,7 @@ typedef enum PostFxPointFalloff {
     POSTFX_FALLOFF_SOFT, // Inverse square past the game's radius, faded out smoothly by the reach
 } PostFxPointFalloff;
 
-// The Light Range settings multiply local lights' reach by at most this
+// Local lights reach at most this many times their radius
 #define POSTFX_MAX_POINT_RANGE 4.0f
 
 // Colors the Light Sources debug view marks local lights with, by their place in the frame's list
@@ -56,12 +57,12 @@ typedef struct PostFxWaterPlane {
     float y;
 } PostFxWaterPlane;
 
-// A local light (torch, flame) using the game's falloff: color * (1 - (distance / radius)^2)
+// A local light (torch, flame). Its reach is radius * range (PostFxPointReach); the halo around it keeps the radius.
 typedef struct PostFxPointLight {
     float pos[3];
     float color[3];
-    float radius; // Its reach: the game's radius times range
-    float range;  // How many times the game's radius it reaches, from its Light Range setting
+    float radius; // The game's own radius
+    float range;  // How many times its radius it reaches, 1 to POSTFX_MAX_POINT_RANGE
     // Last game tick's values, blended toward pos, color and radius on interpolated frames
     float prevPos[3];
     float prevColor[3];

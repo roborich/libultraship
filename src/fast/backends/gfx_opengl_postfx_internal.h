@@ -79,9 +79,13 @@ void PostFxSetAnisotropy(float wanted);
 
 // The clump layout and constants the grass shader is compiled with, from the backend's
 const char* GrassShaderDefines();
+// The layout and constants the window shaders are compiled with
+const char* WindowShaderDefines();
 
 // Whether any of a box may show in a view (column-major clip matrix). A depth-clamped view flattens what lies outside
 // its depth range onto it instead of dropping it, so only its sides cull.
 bool PostFxBoxVisible(const float m[16], const PostFxBounds& b, bool depthClamped);
+// The same for any shape with these corners whose sides are flat
+bool PostFxCornersVisible(const float m[16], const Vec3 corners[8], bool depthClamped);
 
 } // namespace Fast

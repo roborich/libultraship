@@ -16,6 +16,26 @@ struct PostFxOpaquePlan;
 struct PostFxWorldPlan;
 class PostFxDevTools;
 
+// The windows whose light is drawn this frame, laid out as the shaders read them
+struct PostFxLitWindows {
+    static constexpr int kMax = 4;
+    int count = 0;
+    float viewProj[kMax][16] = {}; // Along each one's light, from its opening into the room
+    float plane[kMax][4] = {};     // Of its opening, the normal turned into the room
+    float size[kMax][4] = {};      // Half the opening's width and height as the light sees it, then the view's
+    float dir[kMax][3] = {};       // Toward the light
+    float color[kMax][3] = {};
+    float reach[kMax] = {};
+};
+
+// A depth view to draw shadow casters into
+struct PostFxCasterView {
+    const float* viewProj;
+    bool pointLight = false;          // Only solid front faces, and no camera-facing billboards
+    bool depthClamped = false;        // What lies past its depth range is flattened onto it, so it isn't culled
+    const float* keepPlane = nullptr; // Only what lies on the positive side of this plane (xyz, w) casts
+};
+
 // Experimental deferred-style effects applied to the game framebuffer at G_POSTFX markers.
 // Owns all of its GL objects and restores any GL state it touches, so the backend's state caches stay valid.
 class PostFxOGL final : public PostFxBackend {
@@ -138,8 +158,9 @@ class PostFxOGL final : public PostFxBackend {
     void SetStarUniforms(Program& p, const PostFxFrame& frame);
     void RunSkyPass(const FramebufferOGL& target, const PostFxFrame& frame);
     // Windows, in gfx_opengl_postfx_windows.cpp
+    void SelectWindows(const PostFxFrame& frame);
     void RenderWindowMaps(const PostFxFrame& frame);
-    void SetWindowUniforms(Program& p, const PostFxFrame& frame, float strength);
+    void SetWindowUniforms(Program& p, float strength);
     void EnsureCasterBuffers();
     void EnsureTarget(Target& t, int width, int height, std::initializer_list<GLenum> colorFormats, bool withDepth);
     void EnsureDepthAtlas(DepthAtlas& atlas, int width, int height, const char* what);
@@ -157,8 +178,7 @@ class PostFxOGL final : public PostFxBackend {
     void BeginDepthView(int x, int y, int size);
     void EndDepthPass();
     void UploadCasters(const PostFxFrame& frame);
-    void DrawCasters(const PostFxFrame& frame, const float viewProj[16], bool pointLight, bool depthClamped,
-                     const float* keepPlane = nullptr);
+    void DrawCasters(const PostFxFrame& frame, const PostFxCasterView& view);
     void RenderShadowMap(const PostFxFrame& frame);
     void RenderPointShadowMaps(const PostFxFrame& frame);
     void RenderSkyMaps(const PostFxFrame& frame, bool rain, bool lightning);
@@ -168,9 +188,10 @@ class PostFxOGL final : public PostFxBackend {
     void SetViewUniforms(Program& p, const PostFxFrame& frame);
     void SetShadowUniforms(Program& p, const PostFxFrame& frame);
     void SetGBufferUniforms(Program& p, const PostFxFrame& frame);
-    void SetPointLightUniforms(Program& p, const PostFxFrame& frame, bool gameRadius = false);
+    void SetPointLightUniforms(Program& p, const PostFxFrame& frame);
     void SetPlannedPointLights(Program& p, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
     void SetPlannedWindows(Program& p, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
+    Program& OpaqueCompositeProgram(const PostFxSettings& s);
     void SetWaterUniforms(Program& p, const PostFxParams& params);
     void BindTexture(int unit, GLuint texture);
     void DrawFullscreen(GLuint fbo, int width, int height);
@@ -217,6 +238,7 @@ class PostFxOGL final : public PostFxBackend {
     Program mGBufferResolveProgram;
     Program mLightingProgram;
     Program mOpaqueCompositeProgram;
+    Program mLightSourcesProgram; // The opaque composite with the Light Sources debug view
     Program mFogProgram;
     Program mWorldProgram;
     Program mDofProgram;
@@ -229,7 +251,7 @@ class PostFxOGL final : public PostFxBackend {
     Program mGrassProgram;
     Program mGrassFloorProgram;
     Program mSkyProgram;
-    std::array<Program*, 19> mPrograms;
+    std::array<Program*, 20> mPrograms;
 
     GLuint mVao = 0;
     Texture mNoise;
@@ -279,12 +301,10 @@ class PostFxOGL final : public PostFxBackend {
     bool mRainMapValid = false;
     bool mLightningMapValid = false;
 
-    // What stands in each window's light, a column per window, and the views along their light
+    // The windows lit this frame, and what stands in each one's light, a column per window
+    PostFxLitWindows mWindows;
     DepthAtlas mWindowAtlas;
-    int mWindowCount = 0; // Windows drawn into the atlas this frame
-    float mWindowViewProj[POSTFX_MAX_WINDOWS][16] = {};
-    float mWindowPlane[POSTFX_MAX_WINDOWS][4] = {};
-    float mWindowHalfSize[POSTFX_MAX_WINDOWS][2] = {};
+    bool mWindowMapsValid = false;
 
     // The opaque world's G-buffer: [0] normal map tilt and AO, [1] material and [3] relief, from texture packs' LabPBR
     // maps, and [2] lit models' own normals. Multisampled textures stand in while drawing when the game framebuffer

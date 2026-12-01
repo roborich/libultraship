@@ -143,6 +143,16 @@ inline bool PostFxWantsWindowLight(const PostFxParams& p) {
            (p.settings.windowLightStrength > 0.0f || p.settings.windowShaftStrength > 0.0f);
 }
 
+// How many times its radius a local light reaches
+inline float PostFxPointRange(const PostFxPointLight& light) {
+    return std::clamp(light.range, 1.0f, POSTFX_MAX_POINT_RANGE);
+}
+
+// World units a local light reaches
+inline float PostFxPointReach(const PostFxPointLight& light) {
+    return light.radius * PostFxPointRange(light);
+}
+
 inline bool PostFxWantsPointShadows(const PostFxSettings& s) {
     return s.pointLights && s.pointShadows;
 }

@@ -33,8 +33,10 @@ constexpr const char* kVersionHeader = "#version 330 core\n#define DEPTH_SCALE 1
 #endif
 // The surface normal alpha grass marks its normals with in the G-buffer (exact in its 2 alpha bits)
 constexpr const char* kSharedDefines = "#define GRASS_NORMAL_ALPHA (2.0 / 3.0)\n";
-// Shadow casters behind a plane are dropped
-constexpr const char* kKeepPlaneDefines = "#define KEEP_PLANE 1\n";
+// Shadow casters behind a plane, or less than a world unit past it, are dropped
+constexpr const char* kKeepPlaneDefines = "#define KEEP_PLANE 1\n#define KEEP_MARGIN 1.0\n";
+// The opaque composite marks the local lights instead of shading the scene with them
+constexpr const char* kLightSourcesDefines = "#define LIGHT_SOURCES_VIEW 1\n";
 
 struct SamplerUnit {
     const char* name;
@@ -103,8 +105,9 @@ constexpr int kPointFaceSize = 512;
 // Faces are slightly wider than 90 degrees so filtering near a face's edge stays inside it
 constexpr float kPointFaceTanHalfFov = 1.1f;
 constexpr float kMinPointShadowFar = 100.0f;
-// Depth bias of a point shadow lookup at the default near plane
+// Depth bias of a point shadow lookup with its near plane this far from the light
 constexpr float kPointShadowBias = 0.0002f;
+constexpr float kPointShadowBiasNear = 30.0f;
 
 // Mist fainter than this, and halos fainter than their own threshold, are not worth their passes
 constexpr float kMinMist = 0.05f;
@@ -203,19 +206,14 @@ void CubeFaceViewProj(Vec3 eye, int face, float tanHalfFov, float zNear, float z
     }
 }
 
-float PointRange(const PostFxPointLight& light) {
-    return std::clamp(light.range, 1.0f, POSTFX_MAX_POINT_RANGE);
-}
-
 float PointShadowNear(const PostFxSettings& s) {
-    return std::clamp(s.pointShadowNear, POSTFX_MIN_POINT_SHADOW_NEAR, POSTFX_POINT_SHADOW_NEAR);
+    return std::clamp(s.pointShadowNear, POSTFX_MIN_POINT_SHADOW_NEAR, POSTFX_MAX_POINT_SHADOW_NEAR);
 }
 
-// The depth bias that spans the same world distance kPointShadowBias does at the default near plane. Perspective depth
+// The depth bias that spans the same world distance kPointShadowBias does at kPointShadowBiasNear. Perspective depth
 // changes by near * far / ((far - near) * z^2) per world unit at distance z, so a nearer near plane needs less of it.
 float PointShadowBias(float zNear, float zFar) {
-    constexpr float kNear = POSTFX_POINT_SHADOW_NEAR;
-    return kPointShadowBias * (zNear * (zFar - kNear)) / (kNear * (zFar - zNear));
+    return kPointShadowBias * (zNear * (zFar - kPointShadowBiasNear)) / (kPointShadowBiasNear * (zFar - zNear));
 }
 
 } // namespace
@@ -223,14 +221,21 @@ float PointShadowBias(float zNear, float zFar) {
 // Whether any of a box may show in a view (column-major clip matrix). A depth-clamped view flattens what lies outside
 // its depth range onto it instead of dropping it, so only its sides cull.
 bool PostFxBoxVisible(const float m[16], const PostFxBounds& b, bool depthClamped) {
+    Vec3 corners[8];
+    for (int corner = 0; corner < 8; corner++) {
+        corners[corner] = { corner & 1 ? b.max[0] : b.min[0], corner & 2 ? b.max[1] : b.min[1],
+                            corner & 4 ? b.max[2] : b.min[2] };
+    }
+    return PostFxCornersVisible(m, corners, depthClamped);
+}
+
+bool PostFxCornersVisible(const float m[16], const Vec3 corners[8], bool depthClamped) {
     int outside[6] = {};
     for (int corner = 0; corner < 8; corner++) {
-        float x = corner & 1 ? b.max[0] : b.min[0];
-        float y = corner & 2 ? b.max[1] : b.min[1];
-        float z = corner & 4 ? b.max[2] : b.min[2];
+        const Vec3& p = corners[corner];
         float clip[4];
         for (int row = 0; row < 4; row++) {
-            clip[row] = m[row] * x + m[4 + row] * y + m[8 + row] * z + m[12 + row];
+            clip[row] = m[row] * p.x + m[4 + row] * p.y + m[8 + row] * p.z + m[12 + row];
         }
         for (int axis = 0; axis < 3; axis++) {
             outside[axis * 2] += clip[axis] < -clip[3];
@@ -347,8 +352,9 @@ bool AnyShadowCastingLight(const PostFxFrame& frame) {
 }
 
 bool AnyPointLightInView(const PostFxFrame& frame) {
-    return std::any_of(frame.pointLights, frame.pointLights + frame.numPointLights,
-                       [&](const PostFxPointLight& l) { return SphereInView(frame.viewProj, l.pos, l.radius); });
+    return std::any_of(frame.pointLights, frame.pointLights + frame.numPointLights, [&](const PostFxPointLight& l) {
+        return SphereInView(frame.viewProj, l.pos, PostFxPointReach(l));
+    });
 }
 
 } // namespace
@@ -357,8 +363,9 @@ bool AnyPointLightInView(const PostFxFrame& frame) {
 struct PostFxOpaquePlan {
     bool sunShadowMap; // Drawn for shadows, god rays or mist
     bool pointShadowMaps;
-    bool windowMaps;  // Drawn for window light on surfaces or in the air
-    bool windowLight; // Window light reaches surfaces
+    bool windowMaps;   // Drawn for window light on surfaces or in the air
+    bool windowLight;  // Window light reaches surfaces
+    bool windowTarget; // The lighting pass has a target for window light, kept while the scene has windows
     bool rainMap;
     bool lightningMap;
     bool sunShadows; // Sun shadows darken the scene, if their map could be drawn
@@ -374,7 +381,7 @@ struct PostFxOpaquePlan {
     }
 };
 
-static PostFxOpaquePlan PlanOpaqueStage(const PostFxFrame& frame, bool mapsValid) {
+static PostFxOpaquePlan PlanOpaqueStage(const PostFxFrame& frame, bool mapsValid, bool windowsInView) {
     const PostFxParams& params = *frame.params;
     const PostFxSettings& s = params.settings;
     bool debugOpaque = (s.debugView >= POSTFX_DEBUG_SHADOW && s.debugView <= POSTFX_DEBUG_WORLD_POS) ||
@@ -388,8 +395,9 @@ static PostFxOpaquePlan PlanOpaqueStage(const PostFxFrame& frame, bool mapsValid
     plan.pointShadowMaps = plan.pointLights && s.pointShadows && AnyShadowCastingLight(frame);
     plan.rainMap = PostFxWantsRainMap(params);
     plan.lightningMap = PostFxWantsLightningMap(params);
-    plan.windowMaps = PostFxWantsWindowLight(params);
+    plan.windowMaps = PostFxWantsWindowLight(params) && windowsInView;
     plan.windowLight = plan.windowMaps && s.windowLightStrength > 0.0f;
+    plan.windowTarget = PostFxWantsWindowLight(params) && s.windowLightStrength > 0.0f;
     plan.sunShadows = s.shadows && params.hasSun;
     bool clouds = PostFxWantsClouds(params);
     plan.cloudShadows = clouds && params.hasSun && s.cloudShadowStrength > 0.0f;
@@ -439,7 +447,7 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
     plan.mist = mist > kMinMist ? mist : 0.0f;
     plan.haze = haze > kMinHaze ? haze : 0.0f;
     plan.beams = s.beams && s.beamStrength > 0.0f && frame.numBeams > 0;
-    plan.windowShafts = windowMapsValid && PostFxWantsWindowLight(params) && s.windowShaftStrength > 0.0f;
+    plan.windowShafts = windowMapsValid && s.windowShaftStrength > 0.0f;
     plan.fogPass =
         plan.mist > 0.0f || plan.godRays || plan.beams || plan.windowShafts || s.debugView == POSTFX_DEBUG_FOG;
     plan.worldPass = plan.water || plan.wet || plan.materials || plan.fogPass || plan.haze > 0.0f;
@@ -505,6 +513,8 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                         kCore | kShadows | kLights | kGBuffer | kClouds | kWindows },
       mOpaqueCompositeProgram{ "opaque_composite", PostFxShaders::kFullscreenVs, PostFxShaders::kOpaqueCompositeFs,
                                kCore | kLights | kGBuffer | kWindows },
+      mLightSourcesProgram{ "light_sources", PostFxShaders::kFullscreenVs, PostFxShaders::kOpaqueCompositeFs,
+                            kCore | kLights | kGBuffer | kWindows, kLightSourcesDefines },
       mFogProgram{ "fog", PostFxShaders::kFullscreenVs, PostFxShaders::kFogFs,
                    kCore | kShadows | kLights | kClouds | kBeams | kWindows },
       mWorldProgram{ "world", PostFxShaders::kFullscreenVs, PostFxShaders::kWorldFs,
@@ -526,6 +536,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                  &mGBufferResolveProgram,
                  &mLightingProgram,
                  &mOpaqueCompositeProgram,
+                 &mLightSourcesProgram,
                  &mFogProgram,
                  &mWorldProgram,
                  &mDofProgram,
@@ -737,6 +748,9 @@ void PostFxOGL::CompileProgram(Program& p) {
         { kClouds, PostFxShaders::kPreludeClouds },  { kBeams, PostFxShaders::kPreludeBeams },
         { kWindows, PostFxShaders::kPreludeWindows }
     };
+    if (p.preludes & kWindows) {
+        fs += WindowShaderDefines();
+    }
     for (const auto& [flag, source] : preludes) {
         if (p.preludes & flag) {
             fs += source;
@@ -1091,8 +1105,10 @@ class RunDrawer {
 // Solid casters, then alpha-tested ones texture by texture, into the current depth view, skipping what lies outside
 // it. A point light skips camera-facing billboards and only sees solid front faces, so a light set inside a model (a
 // lamp post, a brazier) isn't blocked by it. With a keep plane (xyz, w), only what lies on its positive side casts.
-void PostFxOGL::DrawCasters(const PostFxFrame& frame, const float viewProj[16], bool pointLight, bool depthClamped,
-                            const float* keepPlane) {
+void PostFxOGL::DrawCasters(const PostFxFrame& frame, const PostFxCasterView& view) {
+    const float* viewProj = view.viewProj;
+    const float* keepPlane = view.keepPlane;
+    bool pointLight = view.pointLight, depthClamped = view.depthClamped;
     Program& solidProgram = keepPlane != nullptr ? mShadowKeepProgram : mShadowProgram;
     Program& cutoutProgram = keepPlane != nullptr ? mShadowCutoutKeepProgram : mShadowCutoutProgram;
     if (!Ready(solidProgram)) {
@@ -1161,7 +1177,7 @@ void PostFxOGL::RenderShadowMap(const PostFxFrame& frame) {
         mShadowTexelWorld[c] = LightViewProj(eye, forward, frame.params->lightDir, radii[c],
                                              radii[c] + kShadowDepthMargin, size, mLightViewProj[c]);
         BeginDepthView(c * size, 0, size);
-        DrawCasters(frame, mLightViewProj[c], false, true);
+        DrawCasters(frame, { .viewProj = mLightViewProj[c], .depthClamped = true });
     }
     EndDepthPass();
     mShadowsValid = true;
@@ -1181,16 +1197,17 @@ void PostFxOGL::RenderPointShadowMaps(const PostFxFrame& frame) {
     int slot = 0;
     for (int i = 0; i < frame.numPointLights && slot < POSTFX_MAX_POINT_SHADOWS; i++) {
         const PostFxPointLight& light = frame.pointLights[i];
-        if (!light.castsShadow || !SphereInView(frame.viewProj, light.pos, light.radius)) {
+        float reach = PostFxPointReach(light);
+        if (!light.castsShadow || !SphereInView(frame.viewProj, light.pos, reach)) {
             continue;
         }
         Vec3 pos = { light.pos[0], light.pos[1], light.pos[2] };
-        float zFar = std::max(light.radius, kMinPointShadowFar);
+        float zFar = std::max(reach, kMinPointShadowFar);
         for (int face = 0; face < kCubeFaces; face++) {
             float* m = mPointFaceViewProj[slot * kCubeFaces + face];
             CubeFaceViewProj(pos, face, kPointFaceTanHalfFov, zNear, zFar, m);
             BeginDepthView(face * kPointFaceSize, slot * kPointFaceSize, kPointFaceSize);
-            DrawCasters(frame, m, true, false);
+            DrawCasters(frame, { .viewProj = m, .pointLight = true });
         }
         mPointShadowBias[slot] = PointShadowBias(zNear, zFar);
         mPointShadowSlot[i] = slot++;
@@ -1215,14 +1232,14 @@ void PostFxOGL::RenderSkyMaps(const PostFxFrame& frame, bool rain, bool lightnin
         const float up[3] = { 0.0f, 1.0f, 0.0f };
         LightViewProj(eye, forward, up, kRainMapRadius, kSkyMapDepthRange, kSkyMapSize, mSkyViewProj[kSkyRain]);
         BeginDepthView(kSkyRain * kSkyMapSize, 0, kSkyMapSize);
-        DrawCasters(frame, mSkyViewProj[kSkyRain], false, false);
+        DrawCasters(frame, { .viewProj = mSkyViewProj[kSkyRain] });
         mRainMapValid = true;
     }
     if (lightning) {
         LightViewProj(eye, forward, frame.params->lightningDir, kLightningMapRadius, kSkyMapDepthRange, kSkyMapSize,
                       mSkyViewProj[kSkyLightning]);
         BeginDepthView(kSkyLightning * kSkyMapSize, 0, kSkyMapSize);
-        DrawCasters(frame, mSkyViewProj[kSkyLightning], false, false);
+        DrawCasters(frame, { .viewProj = mSkyViewProj[kSkyLightning] });
         mLightningMapValid = true;
     }
     EndDepthPass();
@@ -1233,7 +1250,7 @@ void PostFxOGL::ResetShadowInputs() {
     mShadowsValid = false;
     mLightningMapValid = false;
     mRainMapValid = false;
-    mWindowCount = 0;
+    mWindowMapsValid = false;
     std::fill(std::begin(mPointShadowSlot), std::end(mPointShadowSlot), -1);
 }
 
@@ -1494,8 +1511,7 @@ void PostFxOGL::SetGBufferUniforms(Program& p, const PostFxFrame& frame) {
     BindTexture(kUnitGBufferRelief, mGBuffer[3].id);
 }
 
-// With gameRadius, each light's radius is the game's own instead of its reach, as for halos
-void PostFxOGL::SetPointLightUniforms(Program& p, const PostFxFrame& frame, bool gameRadius) {
+void PostFxOGL::SetPointLightUniforms(Program& p, const PostFxFrame& frame) {
     float pos[POSTFX_MAX_POINT_LIGHTS * 3], color[POSTFX_MAX_POINT_LIGHTS * 3], radius[POSTFX_MAX_POINT_LIGHTS];
     float range[POSTFX_MAX_POINT_LIGHTS];
     int count = frame.params->settings.pointLights ? frame.numPointLights : 0;
@@ -1503,8 +1519,8 @@ void PostFxOGL::SetPointLightUniforms(Program& p, const PostFxFrame& frame, bool
         const PostFxPointLight& light = frame.pointLights[i];
         std::copy(light.pos, light.pos + 3, pos + i * 3);
         std::copy(light.color, light.color + 3, color + i * 3);
-        range[i] = PointRange(light);
-        radius[i] = gameRadius ? light.radius / range[i] : light.radius;
+        radius[i] = light.radius;
+        range[i] = PostFxPointRange(light);
     }
     glUniform1i(p.Loc("uPointCount"), count);
     if (count == 0) {
@@ -1560,7 +1576,7 @@ void PostFxOGL::SetPlannedPointLights(Program& p, const PostFxFrame& frame, cons
 
 // The windows the opaque stage lights surfaces with; none when the plan leaves them out
 void PostFxOGL::SetPlannedWindows(Program& p, const PostFxFrame& frame, const PostFxOpaquePlan& plan) {
-    SetWindowUniforms(p, frame, plan.windowLight ? frame.params->settings.windowLightStrength : 0.0f);
+    SetWindowUniforms(p, plan.windowLight ? frame.params->settings.windowLightStrength : 0.0f);
 }
 
 // Shadows, ambient occlusion and bounce light at half resolution
@@ -1590,12 +1606,11 @@ void PostFxOGL::RunLightingPass(const PostFxFrame& frame, const PostFxOpaquePlan
 
 // Blurs the lighting terms up to full resolution, lights each pixel with the local lights and applies it all to the
 // opaque world
-
 void PostFxOGL::RunOpaqueComposite(GLuint fbo, int width, int height, const PostFxFrame& frame,
                                    const PostFxOpaquePlan& plan, bool floatTarget) {
     const PostFxParams& params = *frame.params;
     const PostFxSettings& s = params.settings;
-    Program& p = mOpaqueCompositeProgram;
+    Program& p = OpaqueCompositeProgram(s);
     BindTexture(kUnitLight, mLighting.colors[0].id);
     BindTexture(kUnitBounce, mLighting.colors[1].id);
     BindTexture(kUnitPointShadow, mLighting.colors[2].id);
@@ -1623,6 +1638,10 @@ void PostFxOGL::RunOpaqueComposite(GLuint fbo, int width, int height, const Post
         glUniform1f(p.Loc("uPointShadowNear"), PointShadowNear(s));
     }
     DrawFullscreen(fbo, width, height);
+}
+
+PostFxOGL::Program& PostFxOGL::OpaqueCompositeProgram(const PostFxSettings& s) {
+    return s.debugView == POSTFX_DEBUG_LIGHT_SOURCES ? mLightSourcesProgram : mOpaqueCompositeProgram;
 }
 
 void PostFxOGL::RunCopy(const FramebufferOGL& target, GLuint source) {
@@ -1688,13 +1707,13 @@ void PostFxOGL::RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& 
 
 // Shadows, ambient occlusion, bounce light and local lights, applied to the opaque world
 void PostFxOGL::LightOpaqueWorld(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxOpaquePlan& plan) {
-    if (!Ready(mLightingProgram) || !Ready(mOpaqueCompositeProgram)) {
+    if (!Ready(mLightingProgram) || !Ready(OpaqueCompositeProgram(frame.params->settings))) {
         return;
     }
     // View depth needs a half float; the terms blurred with it don't. Window light gets a target of its own while
-    // there is any.
+    // the scene has windows.
     int halfWidth = std::max(mWidth / 2, 1), halfHeight = std::max(mHeight / 2, 1);
-    if (plan.windowLight && mWindowCount > 0) {
+    if (plan.windowTarget) {
         EnsureTarget(mLighting, halfWidth, halfHeight, { GL_RGBA16F, GL_RGBA8, GL_RGBA8, GL_RGBA8 }, false);
     } else {
         EnsureTarget(mLighting, halfWidth, halfHeight, { GL_RGBA16F, GL_RGBA8, GL_RGBA8 }, false);
@@ -1730,7 +1749,7 @@ void PostFxOGL::RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan) {
     BindTexture(kUnitNoise, mNoise.id);
     SetViewUniforms(p, frame);
     SetShadowUniforms(p, frame);
-    SetPointLightUniforms(p, frame, true);
+    SetPointLightUniforms(p, frame);
     glUniform1f(p.Loc("uMist"), plan.mist);
     glUniform1f(p.Loc("uMistGroundY"), frame.params->mistGroundY);
     glUniform1f(p.Loc("uMistHeight"), std::max(s.mistHeight, 1.0f));
@@ -1743,7 +1762,7 @@ void PostFxOGL::RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan) {
     if (plan.beams) {
         SetBeamUniforms(p, frame);
     }
-    SetWindowUniforms(p, frame, plan.windowShafts ? s.windowShaftStrength : 0.0f);
+    SetWindowUniforms(p, plan.windowShafts ? s.windowShaftStrength : 0.0f);
     DrawFullscreen(mFog.fbo, mFog.Color().width, mFog.Color().height);
 }
 
@@ -1769,7 +1788,7 @@ GLuint PostFxOGL::RunWorldPass(const PostFxFrame& frame, const PostFxWorldPlan& 
     glUniform1f(p.Loc("uKeptValid"), mKeptValid ? 1.0f : 0.0f);
     bool inlineHaze = plan.haze > 0.0f && !plan.fogPass;
     if (inlineHaze) {
-        SetPointLightUniforms(p, frame, true);
+        SetPointLightUniforms(p, frame);
     }
     glUniform1f(p.Loc("uInlineHaze"), inlineHaze ? plan.haze : 0.0f);
     glUniform1f(p.Loc("uFogOn"), plan.fogPass ? 1.0f : 0.0f);
@@ -1938,7 +1957,8 @@ void PostFxOGL::Apply(const FramebufferOGL& target, const PostFxFrame& frame) {
         mKeptValid = false;
         mFloatLight = false;
         AdvanceClouds(frame);
-        PostFxOpaquePlan plan = PlanOpaqueStage(frame, mMapsValid);
+        SelectWindows(frame);
+        PostFxOpaquePlan plan = PlanOpaqueStage(frame, mMapsValid, mWindows.count > 0);
         if (plan.Any()) {
             SavedState saved = BeginStage(frame);
             RunOpaqueStage(target, frame, plan);
@@ -1946,7 +1966,7 @@ void PostFxOGL::Apply(const FramebufferOGL& target, const PostFxFrame& frame) {
         }
     } else if (frame.stage == POSTFX_STAGE_WORLD_END) {
         // Light brighter than white is only shown by the final pass, so a frame with float light always runs it
-        PostFxWorldPlan plan = PlanWorldStage(frame, mShadowsValid, mWindowCount > 0, mMapsValid, mFloatLight);
+        PostFxWorldPlan plan = PlanWorldStage(frame, mShadowsValid, mWindowMapsValid, mMapsValid, mFloatLight);
         if (plan.run) {
             SavedState saved = BeginStage(frame);
             RunWorldStage(target, frame, plan);

@@ -38,7 +38,7 @@ in float vKeep;
 out vec4 fragColor;
 void main() {
 #ifdef KEEP_PLANE
-    if (vKeep < 0.0) {
+    if (vKeep < KEEP_MARGIN) {
         discard;
     }
 #endif
@@ -78,7 +78,7 @@ in float vKeep;
 out vec4 fragColor;
 void main() {
 #ifdef KEEP_PLANE
-    if (vKeep < 0.0) {
+    if (vKeep < KEEP_MARGIN) {
         discard;
     }
 #endif
@@ -267,6 +267,29 @@ float Phase(float g, float cosTheta) {
     return (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * cosTheta, 1.5);
 }
 
+// Light in shafts scatters mostly onward from where it comes from, but enough to every side that the shafts show when
+// they cross the view
+float ShaftPhase(vec3 dir, vec3 toLight, float onward) {
+    return 0.3 + onward * Phase(0.5, dot(dir, toLight));
+}
+
+// x = where a ray enters a box, y = where it leaves, in units of dir; y < x when it misses
+vec2 RayBox(vec3 origin, vec3 dir, vec3 lo, vec3 hi) {
+    vec3 safe = mix(vec3(1e-6), dir, greaterThan(abs(dir), vec3(1e-6)));
+    vec3 t0 = (lo - origin) / safe;
+    vec3 t1 = (hi - origin) / safe;
+    vec3 enter = min(t0, t1);
+    vec3 leave = max(t0, t1);
+    return vec2(max(max(enter.x, enter.y), enter.z), min(min(leave.x, leave.y), leave.z));
+}
+
+// Sample offsets in a unit disk
+const vec2 kDisk12[12] = vec2[](vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.696, 0.457), vec2(-0.203, 0.621),
+                                vec2(0.962, -0.195), vec2(0.473, -0.480), vec2(0.519, 0.767), vec2(0.185, -0.893),
+                                vec2(0.507, 0.064), vec2(0.896, 0.412), vec2(-0.322, -0.933), vec2(-0.792, -0.598));
+const vec2 kDisk8[8] = vec2[](vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.203, 0.621), vec2(0.962, -0.195),
+                              vec2(0.519, 0.767), vec2(0.185, -0.893), vec2(0.896, 0.412), vec2(-0.792, -0.598));
+
 float Peak(vec3 c) {
     return max(max(c.r, c.g), c.b);
 }
@@ -334,12 +357,6 @@ uniform float uLightningFlash; // 0 when no strike is lighting the scene
 
 const float FAR_CASCADE_BIAS = 0.001;
 const float SKY_MAP_BIAS = 0.0004;
-
-const vec2 kDisk12[12] = vec2[](vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.696, 0.457), vec2(-0.203, 0.621),
-                                vec2(0.962, -0.195), vec2(0.473, -0.480), vec2(0.519, 0.767), vec2(0.185, -0.893),
-                                vec2(0.507, 0.064), vec2(0.896, 0.412), vec2(-0.322, -0.933), vec2(-0.792, -0.598));
-const vec2 kDisk8[8] = vec2[](vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.203, 0.621), vec2(0.962, -0.195),
-                              vec2(0.519, 0.767), vec2(0.185, -0.893), vec2(0.896, 0.412), vec2(-0.792, -0.598));
 
 vec3 ShadowCoord(int cascade, vec3 world) {
     vec4 lp = uLightViewProj[cascade] * vec4(world, 1.0);
@@ -420,14 +437,18 @@ float SkyVisibility(int view, vec3 world, float radiusTexels, float noise) {
 }
 )";
 
-// Local lights (torches, flames, fairies): uPointRadius is each one's reach
+// Local lights (torches, flames, fairies)
 static const char* kPreludeLights = R"(
 const int MAX_POINT_LIGHTS = 8;
 uniform int uPointCount;
 uniform vec3 uPointPos[MAX_POINT_LIGHTS];
 uniform vec3 uPointColor[MAX_POINT_LIGHTS];
-uniform float uPointRadius[MAX_POINT_LIGHTS];
-uniform float uPointRange[MAX_POINT_LIGHTS]; // Each one's reach over the game's radius
+uniform float uPointRadius[MAX_POINT_LIGHTS]; // The game's own; halos keep it
+uniform float uPointRange[MAX_POINT_LIGHTS];  // How many times its radius each one reaches
+
+float PointReach(int i) {
+    return uPointRadius[i] * uPointRange[i];
+}
 
 // Glow in the air around each local light: the light scattered along the view ray up to the first surface, with a
 // soft core so it stays bright near the light and fades over its range. Integrated exactly, so it never flickers.
@@ -716,7 +737,7 @@ vec4 PointShadows(vec3 pos, vec3 n, mat2 rot) {
     for (int i = 0; i < uPointCount; i++) {
         int slot = uPointSlot[i];
         vec3 toLight = uPointPos[i] - pos;
-        float r = uPointRadius[i];
+        float r = PointReach(i);
         if (slot >= 0 && dot(toLight, toLight) < r * r && dot(n, toLight) > 0.0) {
             visibility[slot] = SamplePointShadow(i, pos, n, rot);
         }
@@ -958,13 +979,13 @@ float PointBoost(float light) {
 
 // How much of a local light reaches distSq from it, 1 at the light
 float PointFalloff(int i, float distSq) {
-    float reach = uPointRadius[i];
+    float reach = PointReach(i);
     float reachSq = reach * reach;
     if (uPointFalloff == 0) { // POSTFX_FALLOFF_GAME
         return 1.0 - distSq / reachSq;
     }
     // Halves at the game's radius, the window easing it to 0 at the reach
-    float radius = reach / uPointRange[i];
+    float radius = uPointRadius[i];
     float window = clamp(1.0 - distSq * distSq / (reachSq * reachSq), 0.0, 1.0);
     return radius * radius / (distSq + radius * radius) * window * window;
 }
@@ -1037,6 +1058,7 @@ vec3 DebugView(vec3 result, Lighting l, LocalLight local, vec3 mapped, vec3 pos,
     return result;
 }
 
+#ifdef LIGHT_SOURCES_VIEW
 // Light Sources debug view: each local light in its own color, numbered by its place in the frame's list. A dot marks
 // the point it shines from, solid when it casts shadows and a ring when it doesn't, seen through walls at half strength.
 // A line on the ground and a faint shell show where its reach ends. Around a light that casts shadows, a box outlines
@@ -1054,16 +1076,6 @@ vec2 RaySphere(vec3 origin, vec3 dir, vec3 center, float radius) {
     }
     h = sqrt(h);
     return vec2(-b - h, -b + h);
-}
-
-// x = where a ray enters a box around center, y = where it leaves; y < x when it misses
-vec2 RayBox(vec3 origin, vec3 dir, vec3 center, float halfSize) {
-    vec3 safe = mix(vec3(1e-6), dir, greaterThan(abs(dir), vec3(1e-6)));
-    vec3 t0 = (center - halfSize - origin) / safe;
-    vec3 t1 = (center + halfSize - origin) / safe;
-    vec3 lo = min(t0, t1);
-    vec3 hi = max(t0, t1);
-    return vec2(max(max(lo.x, lo.y), lo.z), min(min(hi.x, hi.y), hi.z));
 }
 
 // 1 on the edges of a box around center at a point on its surface, within `width` world units of one
@@ -1106,7 +1118,7 @@ vec3 LightSourcesView(vec3 lit, float depth, vec4 pos) {
         if (surface) {
             vec3 fromLight = pos.xyz - center;
             // Where its reach ends on the ground
-            float reachLine = abs(length(fromLight) - uPointRadius[i]) / (pixelWorld * 1.5);
+            float reachLine = abs(length(fromLight) - PointReach(i)) / (pixelWorld * 1.5);
             color = mix(color, c, (1.0 - smoothstep(0.5, 1.0, reachLine)) * 0.9);
             // Inside the box too near it to cast its shadows
             vec3 a = abs(fromLight);
@@ -1117,7 +1129,7 @@ vec3 LightSourcesView(vec3 lit, float depth, vec4 pos) {
         }
 
         // The shell of its reach, faint, brighter toward its outline
-        vec2 shell = RaySphere(uEye, ray.dir, center, uPointRadius[i]);
+        vec2 shell = RaySphere(uEye, ray.dir, center, PointReach(i));
         for (int side = 0; side < 2; side++) {
             float t = side == 0 ? shell.x : shell.y;
             if (shell.y > shell.x && t > 0.0 && t < ray.dist) {
@@ -1128,7 +1140,7 @@ vec3 LightSourcesView(vec3 lit, float depth, vec4 pos) {
 
         // The outline of the box too near it to cast shadows, through walls at half strength
         if (shadows) {
-            vec2 box = RayBox(uEye, ray.dir, center, uPointShadowNear);
+            vec2 box = RayBox(uEye, ray.dir, center - uPointShadowNear, center + uPointShadowNear);
             for (int side = 0; side < 2; side++) {
                 float t = side == 0 ? box.x : box.y;
                 if (box.y > box.x && t > 0.0) {
@@ -1167,6 +1179,7 @@ vec3 LightSourcesView(vec3 lit, float depth, vec4 pos) {
     }
     return color;
 }
+#endif
 
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
@@ -1191,7 +1204,8 @@ void main() {
     vec3 lit = mix(shadowTint, vec3(1.0), l.visibility) * mix(vec3(1.0), ambientShare, uDimming);
 
     GBufferTexel g = GBufferAt(p);
-    Surface s = SurfaceAt(p, pos, g, color, uPointCount > 0 || l.lightning > 0.0 || uWindowCount > 0);
+    bool windowLit = any(greaterThan(l.window, vec4(0.0)));
+    Surface s = SurfaceAt(p, pos, g, color, uPointCount > 0 || l.lightning > 0.0 || windowLit);
     if (s.bumpy) {
         // Ambient light comes mostly from the sky above, so bumps facing up catch more of it; direct sun follows its
         // direction instead
@@ -1224,11 +1238,11 @@ void main() {
     result += indirect;
     float kept = Luma(color * glow + specular) / max(Luma(base + added + indirect), 1e-4);
     outKept = vec4(clamp(kept, 0.0, 1.0));
-    if (uDebugView == DEBUG_LIGHT_SOURCES) {
-        fragColor = vec4(LightSourcesView(result, depth, pos), 1.0);
-        return;
-    }
+#ifdef LIGHT_SOURCES_VIEW
+    fragColor = vec4(LightSourcesView(result, depth, pos), 1.0);
+#else
     fragColor = vec4(DebugView(result, l, local, s.mapped, pos.xyz, s.mat), 1.0);
+#endif
 }
 )";
 
@@ -1343,17 +1357,12 @@ float ShaftShadow(vec3 nearUvz, vec3 farUvz, float atlasTexel) {
                                      : 1.0;
 }
 
-// Mostly onward from the sun, but enough to every side that shafts show when they cross the view
-float ShaftPhase(vec3 dir) {
-    return 0.3 + 0.2 * Phase(0.5, dot(dir, uLightDir));
-}
-
 // rgb = light scattered toward the eye, a = transmittance. Steps crowd toward the eye, where shafts are sharpest.
 // Cloud shadows change over thousands of units, so across the near steps they blend between the two ends.
 vec4 GodRays(vec3 dir, float sceneDist, float noise, float atlasTexel) {
     const int STEPS = 16;
     const int FAR_STEPS = 6;
-    vec3 sun = uLightColor * ShaftPhase(dir) * uGodRayStrength;
+    vec3 sun = uLightColor * ShaftPhase(dir, uLightDir, 0.2) * uGodRayStrength;
     vec3 ambient = uAmbientColor * 0.1;
     vec3 scatter = vec3(0.0);
     float trans = 1.0;
