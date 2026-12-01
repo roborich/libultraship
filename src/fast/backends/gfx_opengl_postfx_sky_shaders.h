@@ -32,12 +32,15 @@ CloudUv CloudUvAt(vec2 xz) {
                    (xz + uCloudDetailOffset) / uCloudTileSize * CLOUD_DETAIL_SCALE);
 }
 
-// 0 for clear air to 1 for the thickest cloud, from the shapes and billows mixed
-float CloudDensityOf(float n, float softEdge) {
+// 0 for clear air to 1 for the thickest cloud, from the shapes and billows mixed, as cover cuts them out
+float CloudEdgeDensity(float n, float softEdge) {
     float edge = 1.0 - uCloudCover;
-    float d = smoothstep(edge - 0.02, edge + softEdge, n);
-    // Toward full cover the gaps close into one sheet
-    return mix(d, 1.0, smoothstep(0.85, 1.0, uCloudCover));
+    return smoothstep(edge - 0.02, edge + softEdge, n);
+}
+
+// ...and toward full cover the gaps close into one sheet
+float CloudDensityOf(float n, float softEdge) {
+    return mix(CloudEdgeDensity(n, softEdge), 1.0, smoothstep(0.85, 1.0, uCloudCover));
 }
 
 float CloudDensityFrom(float shape, float billows) {
@@ -155,6 +158,8 @@ const float DOME_BODY_LOD = 3.5;     // Mip of the blurred bodies that shade the
 const float DOME_SUN_REACH = 0.12;   // Repeats of the shapes toward the sun that shade a point of a heap
 const float DOME_SHADE = 0.9;        // How deep the painted shade goes
 const float DOME_HAZE = 0.35;        // Share of a ring's opacity the haze takes at its farthest
+const float DOME_OVERCAST_FROM = 0.7;  // Cover past which an overcast sheet spreads behind the heaps
+const float DOME_OVERCAST_HIDES = 0.7; // Share of the heaps a fully closed sky hides
 
 const float STAR_CELLS = 220.0; // Across each face of the cube the star field is laid out on
 const float STAR_CHANCE = 0.045;
@@ -177,18 +182,16 @@ CloudHit HitLayer(vec3 dir, float sceneDist) {
     return CloudHit(uEye.xz + dir.xz * t, t, hit);
 }
 
-// The dome's clouds show only against the sky, rising out of the haze over the horizon and thinning out before straight
-// up, unless the sky is closing over
+// The dome's heaps show only against the sky, rising out of the haze over the horizon and thinning out before
+// straight up
 float DomeFade(float up) {
-    float overhead = 1.0 - smoothstep(0.8, 0.97, up) * (1.0 - smoothstep(0.7, 0.95, uCloudCover));
-    return smoothstep(-0.01, 0.06, up) * overhead;
+    return smoothstep(-0.01, 0.06, up) * (1.0 - smoothstep(0.8, 0.97, up));
 }
 
-// For the dome, xz holds the view direction's azimuth and elevation, and t the share of the clouds the fade leaves
+// For the dome, xz holds the view direction's azimuth and elevation, and t the share of the heaps the fade leaves
 CloudHit HitDome(vec3 dir, bool sky) {
     vec2 angles = vec2(atan(dir.x, dir.z), asin(clamp(dir.y, -1.0, 1.0)));
-    float fade = DomeFade(dir.y);
-    return CloudHit(angles, fade, uCloudCover > 0.0 && sky && fade > 0.0);
+    return CloudHit(angles, DomeFade(dir.y), uCloudCover > 0.0 && sky);
 }
 
 CloudHit HitClouds(vec3 dir, float sceneDist, bool sky) {
@@ -243,6 +246,12 @@ struct RingPoint {
     float riseRange;
 };
 
+// How far up its heaps a ring can show any cloud at this cover: where even the thickest shapes, tapered, fall short
+float RingTop() {
+    float thickest = 1.0 + DOME_COVER_BIAS + 0.5 * DOME_BILLOWS;
+    return (thickest - (1.0 - uCloudCover) + 0.02) / DOME_TAPER;
+}
+
 RingPoint OnRing(int i, vec2 angles) {
     vec4 ring = DOME_RING[i];
     float riseRange = ring.z * uCloudTallness;
@@ -294,7 +303,7 @@ vec3 DomeShadeColor() {
 // One ring's heaps where a view direction falls, premultiplied, a = coverage
 vec4 RingClouds(int i, vec3 dir, vec2 angles, vec2 toSun, vec2 dx, vec2 dy) {
     RingPoint p = OnRing(i, angles);
-    if (p.rise < -0.15 || p.rise > 1.3) {
+    if (p.rise < -0.15 || p.rise > RingTop()) {
         return vec4(0.0);
     }
     vec2 gx = dx * p.scale, gy = dy * p.scale;
@@ -310,7 +319,8 @@ vec4 RingClouds(int i, vec3 dir, vec2 angles, vec2 toSun, vec2 dx, vec2 dy) {
     float n = shape + DOME_COVER_BIAS + (billows - 0.5) * DOME_BILLOWS - max(p.rise, 0.0) * DOME_TAPER;
     // Flat bottoms, roughened only slightly by the billows
     n -= 2.0 * (1.0 - smoothstep(-0.06, 0.0, p.rise + (billows - 0.5) * 0.05));
-    float d = CloudDensityOf(n, DOME_SOFT_EDGE);
+    // The heaps keep their shapes at any cover, swelling and merging; the overcast behind them closes the sky
+    float d = CloudEdgeDensity(n, DOME_SOFT_EDGE);
     if (d <= 0.0) {
         return vec4(0.0);
     }
@@ -323,18 +333,35 @@ vec4 RingClouds(int i, vec3 dir, vec2 angles, vec2 toSun, vec2 dx, vec2 dy) {
     return vec4(color * alpha, alpha);
 }
 
-// The rings drawn far to near, each over the ones behind it
-vec4 DomeClouds(vec3 dir, CloudHit hit, vec2 dx, vec2 dy) {
+// As the sky closes over, the flat layer's overcast sheet spreads behind the heaps, straight overhead too
+vec4 DomeOvercast(vec3 dir, float sceneDist) {
+    float amount = smoothstep(DOME_OVERCAST_FROM, 1.0, uCloudCover);
+    CloudHit hit = HitLayer(dir, sceneDist);
+    if (amount <= 0.0 || !hit.hit) {
+        return vec4(0.0);
+    }
+    vec3 color = CloudColor(dir, 1.0, CloudSunlight(hit.xz, 1.0));
+    float alpha = (1.0 - exp(-CLOUD_OPACITY)) * exp(-hit.t / (uCloudTileSize * CLOUD_FADE_TILES)) * amount;
+    return vec4(color * alpha, alpha);
+}
+
+// The overcast, then the rings drawn far to near, each over the ones behind it
+vec4 DomeClouds(vec3 dir, float sceneDist, CloudHit hit, vec2 dx, vec2 dy) {
     if (!hit.hit) {
         return vec4(0.0);
     }
+    vec4 clouds = DomeOvercast(dir, sceneDist);
+    if (hit.t <= 0.0) {
+        return clouds;
+    }
     vec2 toSun = ToSunAngles(dir, hit.xz);
-    vec4 clouds = vec4(0.0);
+    // Under a closed sky the heaps sink into the overcast, as the flat layer's gaps close
+    float show = hit.t * (1.0 - DOME_OVERCAST_HIDES * smoothstep(0.85, 1.0, uCloudCover));
     for (int i = 0; i < DOME_RINGS; i++) {
-        vec4 ring = RingClouds(i, dir, hit.xz, toSun, dx, dy);
+        vec4 ring = RingClouds(i, dir, hit.xz, toSun, dx, dy) * show;
         clouds = ring + clouds * (1.0 - ring.a);
     }
-    return clouds * hit.t;
+    return clouds;
 }
 
 // Premultiplied cloud color, a = coverage
@@ -466,7 +493,7 @@ void main() {
         fragColor = vec4(0.0);
         return;
     }
-    vec4 clouds = uCloudDome ? DomeClouds(ray.dir, hit, dx, dy) : CloudLayer(ray.dir, hit, dx, dy);
+    vec4 clouds = uCloudDome ? DomeClouds(ray.dir, ray.dist, hit, dx, dy) : CloudLayer(ray.dir, hit, dx, dy);
     vec3 stars = IsSky(depth) ? Stars(ray.dir, pixelAngle) * (1.0 - clouds.a) : vec3(0.0);
     fragColor = vec4(clouds.rgb + stars, clouds.a);
 }
