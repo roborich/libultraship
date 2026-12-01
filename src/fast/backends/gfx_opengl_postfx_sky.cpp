@@ -21,6 +21,20 @@ constexpr float kCloudTileSize = 12000.0f;
 constexpr float kBillowDrift = 1.6f;
 // Longest step the clouds take at once, so a hitch or a pause doesn't throw them across the sky
 constexpr float kMaxCloudStep = 0.1f;
+// The Sky Dome's rings, far to near: the elevation of each one's base line, in radians. A ring's clouds stand as far
+// off as clouds at the cloud height would show at that elevation, which sets how fast they cross the sky as the wind
+// carries them and the eye moves, and where they cast their shadows.
+constexpr float kCloudRingElevation[] = { 0.052f, 0.175f, 0.349f };
+// Least height of the clouds over the eye that the rings' distances follow from
+constexpr float kMinCloudHeight = 500.0f;
+// How far, in ring distances, the clouds of a ring move through one cycle of its two copies
+constexpr float kCloudRingCycle = 0.35f;
+// Share of its cycle a copy shows for, and of that, how long it takes to fade in or out
+constexpr float kCloudCopyLife = 0.7f;
+constexpr float kCloudCopyFade = 0.2f;
+// Eye moves longer than this between frames are cuts, which the clouds don't follow
+constexpr float kMaxEyeStep = 1000.0f;
+constexpr float kGoldenRatio = 0.618034f;
 // Lightning lights the clouds brighter than it lights the ground below them
 constexpr float kCloudFlash = 1.4f;
 constexpr float kLightningCloudColor[3] = { 0.8f, 0.87f, 1.0f };
@@ -122,6 +136,23 @@ float CloudTileSize(const PostFxSettings& s) {
     return kCloudTileSize * std::max(s.cloudSize, 0.05f);
 }
 
+float CloudRingDistance(const PostFxFrame& frame, int ring) {
+    float height = std::max(frame.params->sky.cloudBaseY - frame.eye[1], kMinCloudHeight);
+    return height / std::tan(kCloudRingElevation[ring]);
+}
+
+float SmoothStep(float edge0, float edge1, float x) {
+    float t = std::clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+// Share of a ring's clouds a copy shows, `age` through its own cycle. The two copies, half a cycle apart, always sum
+// to 1.
+float CloudCopyShare(float age) {
+    return SmoothStep(0.0f, kCloudCopyFade, age) *
+           (1.0f - SmoothStep(kCloudCopyLife - kCloudCopyFade, kCloudCopyLife, age));
+}
+
 } // namespace
 
 // r = the clouds' shapes, g = the cauliflower billows they're built of, both repeating across the texture
@@ -160,10 +191,40 @@ void PostFxOGL::AdvanceClouds(const PostFxFrame& frame) {
     mCloudMovedAt = mTime;
     const PostFxSky& sky = frame.params->sky;
     float tile = CloudTileSize(frame.params->settings);
+    float moved[2];
     for (int i = 0; i < 2; i++) {
+        moved[i] = sky.cloudWind[i] * step;
         // Kept within a few repeats, where floats stay precise
-        mCloudOffset[i] = std::fmod(mCloudOffset[i] - sky.cloudWind[i] * step, tile * 4.0f);
-        mCloudDetailOffset[i] = std::fmod(mCloudDetailOffset[i] - sky.cloudWind[i] * step * kBillowDrift, tile * 4.0f);
+        mCloudOffset[i] = std::fmod(mCloudOffset[i] - moved[i], tile * 4.0f);
+        mCloudDetailOffset[i] = std::fmod(mCloudDetailOffset[i] - moved[i] * kBillowDrift, tile * 4.0f);
+    }
+    DriftCloudRings(frame, moved);
+}
+
+// The rings' clouds move with the wind and against the eye, so nearer rings cross the sky faster. Each copy starts
+// over somewhere else along the shapes when its turn comes round again.
+void PostFxOGL::DriftCloudRings(const PostFxFrame& frame, const float windMoved[2]) {
+    float moved[2] = { windMoved[0], windMoved[1] };
+    float eyeStep[2] = { frame.eye[0] - mCloudEye[0], frame.eye[2] - mCloudEye[2] };
+    if (std::hypot(eyeStep[0], eyeStep[1]) < kMaxEyeStep) {
+        moved[0] -= eyeStep[0];
+        moved[1] -= eyeStep[1];
+    }
+    std::copy(frame.eye, frame.eye + 3, mCloudEye);
+    float length = std::hypot(moved[0], moved[1]);
+    for (int i = 0; i < kCloudRings; i++) {
+        CloudRingDrift& ring = mCloudRings[i];
+        // Never far enough at once to skip a copy's fade
+        float age = ring.age + std::min(length / (kCloudRingCycle * CloudRingDistance(frame, i)), 0.1f);
+        for (int k = 0; k < 2; k++) {
+            if (std::floor(age + k * 0.5f) > std::floor(ring.age + k * 0.5f)) {
+                ring.carried[k][0] = ring.carried[k][1] = 0.0f;
+                ring.start[k] = std::fmod(ring.start[k] + kGoldenRatio, 1.0f);
+            }
+            ring.carried[k][0] += moved[0];
+            ring.carried[k][1] += moved[1];
+        }
+        ring.age = std::fmod(age, 1.0f);
     }
 }
 
@@ -180,11 +241,37 @@ void PostFxOGL::SetCloudUniforms(Program& p, const PostFxFrame& frame) {
     glUniform2fv(p.Loc("uCloudOffset"), 1, mCloudOffset);
     glUniform2fv(p.Loc("uCloudDetailOffset"), 1, mCloudDetailOffset);
     glUniform1f(p.Loc("uCloudShadowStrength"), params.hasSun ? s.cloudShadowStrength : 0.0f);
-    glUniform1i(p.Loc("uCloudDome"), s.cloudStyle == POSTFX_CLOUDS_DOME);
-    glUniform1f(p.Loc("uCloudTallness"), std::max(s.cloudTallness, 0.1f));
     glUniform3fv(p.Loc("uCloudLitColor"), 1, params.sky.cloudLitColor);
     glUniform3fv(p.Loc("uCloudShadeColor"), 1, params.sky.cloudShadeColor);
     BindTexture(kUnitCloud, mCloudTex.id);
+    SetCloudRingUniforms(p, frame);
+}
+
+// Each ring's elevation and distance, and its copies: how far each has carried its clouds, where along the shapes it
+// started, and its share
+void PostFxOGL::SetCloudRingUniforms(Program& p, const PostFxFrame& frame) {
+    const PostFxSettings& s = frame.params->settings;
+    bool dome = s.cloudStyle == POSTFX_CLOUDS_DOME;
+    glUniform1i(p.Loc("uCloudDome"), dome);
+    if (!dome) {
+        return;
+    }
+    glUniform1f(p.Loc("uCloudTallness"), std::max(s.cloudTallness, 0.1f));
+    float place[kCloudRings * 2], copies[kCloudRings * 2 * 4];
+    for (int i = 0; i < kCloudRings; i++) {
+        const CloudRingDrift& ring = mCloudRings[i];
+        place[i * 2] = kCloudRingElevation[i];
+        place[i * 2 + 1] = CloudRingDistance(frame, i);
+        for (int k = 0; k < 2; k++) {
+            float* copy = copies + (i * 2 + k) * 4;
+            copy[0] = ring.carried[k][0];
+            copy[1] = ring.carried[k][1];
+            copy[2] = ring.start[k];
+            copy[3] = CloudCopyShare(std::fmod(ring.age + k * 0.5f, 1.0f));
+        }
+    }
+    glUniform2fv(p.Loc("uCloudRing"), kCloudRings, place);
+    glUniform4fv(p.Loc("uCloudRingCopy"), kCloudRings * 2, copies);
 }
 
 void PostFxOGL::SetBeamUniforms(Program& p, const PostFxFrame& frame) {

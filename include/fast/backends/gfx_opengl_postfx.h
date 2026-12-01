@@ -153,7 +153,9 @@ class PostFxOGL final : public PostFxBackend {
     // Sky, in gfx_opengl_postfx_sky.cpp
     void CreateCloudTexture();
     void AdvanceClouds(const PostFxFrame& frame);
+    void DriftCloudRings(const PostFxFrame& frame, const float windMoved[2]);
     void SetCloudUniforms(Program& p, const PostFxFrame& frame);
+    void SetCloudRingUniforms(Program& p, const PostFxFrame& frame);
     void SetBeamUniforms(Program& p, const PostFxFrame& frame);
     void SetStarUniforms(Program& p, const PostFxFrame& frame);
     void RunSkyPass(const FramebufferOGL& target, const PostFxFrame& frame);
@@ -260,6 +262,17 @@ class PostFxOGL final : public PostFxBackend {
     float mCloudOffset[2] = {};
     float mCloudDetailOffset[2] = {};
     float mCloudMovedAt = -1.0f;
+    // The Sky Dome's rings of clouds each drift in two copies taking turns: each is carried along for a while, then
+    // fades out as the other fades in, and starts over elsewhere. Carried far, a copy would pile its clouds up on one
+    // side of the eye and stretch them out on the other.
+    struct CloudRingDrift {
+        float carried[2][2] = {}; // World x and z each copy's clouds have moved, against the eye, since it started
+        float start[2] = { 0.0f, 0.5f }; // Where along the ring's shapes each copy started
+        float age = 0.0f;                // Through the cycle, 0 to 1
+    };
+    static constexpr int kCloudRings = 3;
+    std::array<CloudRingDrift, kCloudRings> mCloudRings;
+    float mCloudEye[3] = {};     // Where the eye was when the clouds last moved
     GLuint mMipSampler = 0;      // Reads the scene copy's blurred mip levels for glossy reflections
     GLuint mRawDepthSampler = 0; // Reads a shadow map's depths, without the compare, for its debug view
     GLuint mCasterVao = 0;
