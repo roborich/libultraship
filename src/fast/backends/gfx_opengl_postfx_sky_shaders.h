@@ -391,9 +391,14 @@ vec4 RingClouds(int i, vec2 angles, vec2 toSun, float sunGlow, vec2 dx, vec2 dy)
     return vec4(RingColor(shade, d, sunGlow) * alpha, alpha);
 }
 
+// How far the overcast sheet has spread behind the heaps
+float DomeOvercastAmount() {
+    return smoothstep(DOME_OVERCAST_FROM, 1.0, uCloudCover);
+}
+
 // As the sky closes over, the flat layer's overcast sheet spreads behind the heaps, straight overhead too
 vec4 DomeOvercast(vec3 dir, CloudHit layer) {
-    float amount = smoothstep(DOME_OVERCAST_FROM, 1.0, uCloudCover);
+    float amount = DomeOvercastAmount();
     if (amount <= 0.0 || !layer.hit) {
         return vec4(0.0);
     }
@@ -528,6 +533,12 @@ vec3 Stars(vec3 dir, float pixelAngle) {
     return light * uStarAmount * smoothstep(-0.02, 0.25, elevation);
 }
 
+// How far the clouds have closed over the sky. A closed sky hides the stars even where the haze thins the clouds
+// toward the horizon and the dome's heaps sink into the overcast.
+float SkyClosed() {
+    return uCloudDome ? DomeOvercastAmount() : CloudClosing();
+}
+
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
     float depth = texelFetch(uSceneDepth, p, 0).r;
@@ -550,7 +561,7 @@ void main() {
         return;
     }
     vec4 clouds = uCloudDome ? DomeClouds(ray.dir, sky, hit, dx, dy) : CloudLayer(ray.dir, hit, dx, dy);
-    vec3 stars = sky ? Stars(ray.dir, pixelAngle) * (1.0 - clouds.a) : vec3(0.0);
+    vec3 stars = sky ? Stars(ray.dir, pixelAngle) * (1.0 - max(clouds.a, SkyClosed())) : vec3(0.0);
     fragColor = vec4(clouds.rgb + stars, clouds.a);
 }
 )";
