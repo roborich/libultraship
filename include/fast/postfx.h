@@ -43,6 +43,11 @@ typedef enum PostFxPointFalloff {
     POSTFX_FALLOFF_SOFT, // Inverse square past the game's radius, faded out smoothly by the reach
 } PostFxPointFalloff;
 
+typedef enum PostFxCloudStyle {
+    POSTFX_CLOUDS_LAYER, // A flat sheet at the cloud height, seen from below
+    POSTFX_CLOUDS_DOME,  // Clouds standing upright around the horizon, thinning out before straight up
+} PostFxCloudStyle;
+
 // Local lights reach at most this many times their radius
 #define POSTFX_MAX_POINT_RANGE 4.0f
 
@@ -96,6 +101,7 @@ typedef struct PostFxSettings {
     uint8_t beams;        // Searchlight beams light the air they pass through
     uint8_t windowLight;  // Daylight through windows lights the rooms inside
     uint8_t pointFalloff; // PostFxPointFalloff
+    uint8_t cloudStyle;   // PostFxCloudStyle
     uint8_t debugView;    // PostFxDebugView
 
     int32_t shadowMapSize;
@@ -140,6 +146,7 @@ typedef struct PostFxSettings {
     float grassDistance;       // World units from the camera that grass reaches
     float cloudShadowStrength; // How much of the sun a cloud overhead keeps from the ground, 0 to 1
     float cloudSize;           // Size of the clouds, relative to the default
+    float cloudTallness;       // How many times taller than wide dome clouds stand
     float starBrightness;
     float starTwinkle; // How much the stars flicker, 0 for steady
     float beamStrength;

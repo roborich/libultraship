@@ -17,6 +17,8 @@ constexpr int kCloudTexSize = 512;
 constexpr float kCloudAnisotropy = 8.0f;
 // World units one repeat of the cloud shapes covers at the default cloud size
 constexpr float kCloudTileSize = 12000.0f;
+// Repeats of the cloud shapes from straight up to the horizon on the dome, at the default cloud size
+constexpr float kDomeRepeats = 2.0f;
 // How much faster the billows drift than the shapes, so the clouds change as they go
 constexpr float kBillowDrift = 1.6f;
 // Longest step the clouds take at once, so a hitch or a pause doesn't throw them across the sky
@@ -185,6 +187,14 @@ void PostFxOGL::SetCloudUniforms(Program& p, const PostFxFrame& frame) {
     BindTexture(kUnitCloud, mCloudTex.id);
 }
 
+// Only the sky pass sees the clouds themselves; everything else sees the shade of the layer
+void PostFxOGL::SetCloudStyleUniforms(Program& p, const PostFxFrame& frame) {
+    const PostFxSettings& s = frame.params->settings;
+    glUniform1i(p.Loc("uCloudDome"), s.cloudStyle == POSTFX_CLOUDS_DOME);
+    glUniform1f(p.Loc("uCloudTallness"), std::max(s.cloudTallness, 1.0f));
+    glUniform1f(p.Loc("uCloudDomeSpan"), kCloudTileSize * kDomeRepeats);
+}
+
 void PostFxOGL::SetBeamUniforms(Program& p, const PostFxFrame& frame) {
     float origin[POSTFX_MAX_BEAMS * 3], dir[POSTFX_MAX_BEAMS * 3], color[POSTFX_MAX_BEAMS * 3];
     float shape[POSTFX_MAX_BEAMS * 3];
@@ -253,6 +263,7 @@ void PostFxOGL::RunSkyPass(const FramebufferOGL& target, const PostFxFrame& fram
     BindTexture(kUnitDepth, mOpaqueScene.depth.id);
     SetViewUniforms(p, frame);
     SetCloudUniforms(p, frame);
+    SetCloudStyleUniforms(p, frame);
     SetStarUniforms(p, frame);
     float flash =
         params.settings.lightning ? params.lightningFlash * params.settings.lightningStrength * kCloudFlash : 0.0f;
