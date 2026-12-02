@@ -16,7 +16,7 @@ constexpr float kTaaBlend = 0.1f;
 } // namespace
 
 const char* PostFxOGL::SmoothLightingDefines() {
-    return "#define TERMS 4\n#define DEPTH_IN_ALPHA 1\n";
+    return "#define TERMS 4\n#define LIGHTING 1\n";
 }
 
 const char* PostFxOGL::SmoothFogDefines() {
@@ -75,8 +75,9 @@ void PostFxOGL::SetTemporalUniforms(Program& p, const PostFxFrame& frame, bool h
     glUniform1f(p.Loc("uBlend"), blend);
 }
 
-// The lighting terms the composite reads: this frame's, blended with the last frames' when the effects are smoothed
-const PostFxOGL::Target& PostFxOGL::SmoothLighting(const PostFxFrame& frame) {
+// The lighting terms the composite reads: this frame's, blended with the last frames' when the effects are smoothed.
+// Terms it doesn't use are left out.
+const PostFxOGL::Target& PostFxOGL::SmoothLighting(const PostFxFrame& frame, LightingTermsUsed used) {
     if (!frame.params->settings.smoothEffects || !Ready(mSmoothLightingProgram)) {
         return mLighting;
     }
@@ -101,6 +102,7 @@ const PostFxOGL::Target& PostFxOGL::SmoothLighting(const PostFxFrame& frame) {
         BindTexture(historyUnits[i], historyValid ? read.colors[i].id : 0);
     }
     SetTemporalUniforms(p, frame, historyValid, kSmoothBlend);
+    glUniform3i(p.Loc("uTermUsed"), used.bounce, used.pointShadows, used.windows && windows);
     DrawFullscreen(dest->fbo, width, height);
     return *dest;
 }
@@ -127,12 +129,17 @@ GLuint PostFxOGL::SmoothFog(const PostFxFrame& frame) {
     return dest->Color().id;
 }
 
-// The lit opaque world, which TAA compares the world stage's image with to find what was drawn over it
+// The lit opaque world, which TAA compares the world stage's image with to find what was drawn over it. The lighting's
+// own image differs only by the sky pass, which draws over nothing but the sky, where TAA holds no pixel steady.
 void PostFxOGL::KeepOpaqueImage(const FramebufferOGL& target) {
-    EnsureTarget(mOpaqueImage, mWidth, mHeight, { target.color_format }, false);
-    if (mOpaqueImage.complete) {
-        CaptureScene(target, mOpaqueImage, true, false);
-        mOpaqueImageValid = true;
+    if (mKeptValid) {
+        mOpaqueImage = mLit.Color().id;
+        return;
+    }
+    EnsureTarget(mOpaqueCopy, mWidth, mHeight, { target.color_format }, false);
+    if (mOpaqueCopy.complete) {
+        CaptureScene(target, mOpaqueCopy, true, false);
+        mOpaqueImage = mOpaqueCopy.Color().id;
     }
 }
 
@@ -152,10 +159,10 @@ GLuint PostFxOGL::RunTaa(const PostFxFrame& frame, GLuint source) {
     BindTexture(kUnitDepth, mWorldScene.depth.id);
     BindTexture(kUnitGBufferNormal, historyValid ? read.colors[0].id : 0);
     BindTexture(kUnitKept, historyValid ? read.colors[1].id : 0);
-    BindTexture(kUnitGBufferMaterial, mOpaqueImageValid ? mOpaqueImage.Color().id : 0);
+    BindTexture(kUnitGBufferMaterial, mOpaqueImage);
     BindTexture(kUnitGBufferSurfaceNormal, mWorldScene.Color().id);
-    glUniform1f(p.Loc("uOpaqueImageValid"), mOpaqueImageValid ? 1.0f : 0.0f);
     SetTemporalUniforms(p, frame, historyValid, kTaaBlend);
+    glUniform1f(p.Loc("uOpaqueImageValid"), mOpaqueImage != 0 ? 1.0f : 0.0f);
     SetWaterUniforms(p, *frame.params);
     DrawFullscreen(dest->fbo, mWidth, mHeight);
     return dest->Color().id;

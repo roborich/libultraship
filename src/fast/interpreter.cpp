@@ -2127,6 +2127,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
 
     struct GfxClipParameters clip_parameters = mRapi->GetClipParameters();
     size_t triVboStart = mBufVboLen;
+    const PostFxJitter jitter = mPostFx->TriangleJitter(is_rect);
     PostFxCutoutVertex cutoutTri[3];
     PostFxGroundVertex groundTri[3] = {};
 
@@ -2137,7 +2138,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
         }
 
         float x = v_arr[i]->x, y = clip_parameters.invertY ? -v_arr[i]->y : v_arr[i]->y;
-        mPostFx->Jitter(x, y, w, is_rect);
+        jitter.Apply(x, y, w);
         mBufVbo[mBufVboLen++] = x;
         mBufVbo[mBufVboLen++] = y;
         mBufVbo[mBufVboLen++] = z;

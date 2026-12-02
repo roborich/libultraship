@@ -77,10 +77,11 @@ class PostFxOGL final : public PostFxBackend {
         kShadows = 1 << 1,
         kLights = 1 << 2,
         kGBuffer = 1 << 3,
-        kClouds = 1 << 4,  // Needs kCore
-        kBeams = 1 << 5,   // Needs kCore
-        kWindows = 1 << 6, // Needs kCore
-        kWater = 1 << 7,   // Needs kCore
+        kClouds = 1 << 4,   // Needs kCore
+        kBeams = 1 << 5,    // Needs kCore
+        kWindows = 1 << 6,  // Needs kCore
+        kWater = 1 << 7,    // Needs kCore
+        kTemporal = 1 << 8, // Needs kCore
     };
 
     struct Program {
@@ -141,6 +142,13 @@ class PostFxOGL final : public PostFxBackend {
         bool any = false;
     };
 
+    // The lighting terms the composite reads besides the sun's
+    struct LightingTermsUsed {
+        bool bounce;       // Bounce light and AO
+        bool pointShadows; // Local light shadows
+        bool windows;      // Window light
+    };
+
     struct SavedState {
         GLint readFbo, drawFbo, program, vao, arrayBuffer, activeTexture, depthFunc;
         GLfloat polygonOffsetFactor, polygonOffsetUnits;
@@ -181,6 +189,7 @@ class PostFxOGL final : public PostFxBackend {
     // Windows, in gfx_opengl_postfx_windows.cpp
     void SelectWindows(const PostFxFrame& frame);
     void RenderWindowMaps(const PostFxFrame& frame);
+    int LitWindowCount(float strength) const;
     void SetWindowUniforms(Program& p, float strength);
     void EnsureCasterBuffers();
     static bool HasFormats(const Target& t, std::initializer_list<GLenum> colorFormats);
@@ -235,7 +244,8 @@ class PostFxOGL final : public PostFxBackend {
     Target* BeginHistory(History& h, int width, int height, std::initializer_list<GLenum> formats,
                          const PostFxFrame& frame, bool& readValid);
     void SetTemporalUniforms(Program& p, const PostFxFrame& frame, bool historyValid, float blend);
-    const Target& SmoothLighting(const PostFxFrame& frame);
+    LightingTermsUsed UsedLightingTerms(const PostFxFrame& frame, const PostFxOpaquePlan& plan) const;
+    const Target& SmoothLighting(const PostFxFrame& frame, LightingTermsUsed used);
     GLuint SmoothFog(const PostFxFrame& frame);
     void KeepOpaqueImage(const FramebufferOGL& target);
     GLuint RunTaa(const PostFxFrame& frame, GLuint source);
@@ -335,10 +345,12 @@ class PostFxOGL final : public PostFxBackend {
     History mTaaHistory;
     TemporalView mView;     // This frame's camera
     TemporalView mPrevView; // Last frame's
-    Target mOpaqueImage;    // The lit opaque world, before anything is drawn over it, for TAA to tell what was
-    bool mOpaqueImageValid = false; // ...kept this frame
-    Target mGraded;         // The final pass's image, before FXAA and sharpening
-    Target mAntiAliased;    // After FXAA, before sharpening
+    // The lit opaque world before anything was drawn over it, for TAA to tell what was: the lighting's own image or
+    // mOpaqueCopy, 0 if not kept this frame
+    GLuint mOpaqueImage = 0;
+    Target mOpaqueCopy;
+    Target mGraded;      // The final pass's image, before FXAA and sharpening
+    Target mAntiAliased; // After FXAA, before sharpening
     static constexpr int kBloomLevels = 5;
     std::array<Target, kBloomLevels> mBloomChain;
 

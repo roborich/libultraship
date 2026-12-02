@@ -4,33 +4,53 @@
 
 namespace Fast::PostFxShaders {
 
-// Blends half resolution terms (the lighting's, or the fog's) with their last frames. Each texel is followed back to
-// where the camera saw its surface last frame; history that showed another surface there, or that strays outside
-// what the texel's neighbors show now, is let go. TERMS is how many targets they span. With DEPTH_IN_ALPHA, the first
-// one's alpha holds each texel's view depth; otherwise it is kept in a target of its own after the terms.
-static const char* kSmoothTermsFs = R"(
-uniform sampler2D uSceneDepth;
-uniform sampler2D uTerm0;
-uniform sampler2D uHistory0;
-#if TERMS > 1
-uniform sampler2D uTerm1;
-uniform sampler2D uTerm2;
-uniform sampler2D uTerm3;
-uniform sampler2D uHistory1;
-uniform sampler2D uHistory2;
-uniform sampler2D uHistory3;
-#endif
-#ifndef DEPTH_IN_ALPHA
-uniform sampler2D uHistoryDepth;
-#endif
+// Last frame's view, which the temporal passes follow each pixel back through
+static const char* kPreludeTemporal = R"(
 uniform mat4 uPrevViewProj; // Last frame's, without its jitter
 uniform vec4 uPrevViewport;
 uniform vec2 uJitterPixels; // How far this frame's jitter moved the world, in framebuffer pixels
 uniform float uHistoryValid;
 uniform float uBlend; // Weight of this frame
 
+// The surface the pixel would show without the jitter, which is what the history holds
+vec3 UnjitteredWorld(vec2 fragCoord, float depth) {
+    return Unproject(fragCoord + uJitterPixels, FiniteDepth(depth));
+}
+
+// Where last frame drew a world position, and its view depth there; false if off last frame's view. The sky moves
+// only with the camera's turn, as a point at the far plane would.
+bool PrevPixel(vec3 world, bool sky, out vec2 pix, out float prevDepth) {
+    vec4 prev = uPrevViewProj * vec4(sky ? world - uEye : world, sky ? 0.0 : 1.0);
+    prevDepth = prev.w;
+    pix = (prev.xy / max(prev.w, 1e-4) * 0.5 + 0.5) * uPrevViewport.zw + uPrevViewport.xy;
+    return prev.w > 1e-4 && all(greaterThanEqual(pix, uPrevViewport.xy)) &&
+           all(lessThan(pix, uPrevViewport.xy + uPrevViewport.zw));
+}
+)";
+
+// Blends half resolution terms with their last frames. Each texel is followed back to where the camera saw its surface
+// last frame; history that showed another surface there, or that strays outside what the texel's neighbors show now,
+// is let go. TERMS is how many targets they span. With LIGHTING they are the lighting pass's: the first one's alpha
+// holds each texel's view depth, the sky's texels hold fixed values, and uTermUsed says which of the rest the composite
+// reads. Otherwise (the fog) the view depth is kept in a target of its own after the terms.
+static const char* kSmoothTermsFs = R"(
+uniform sampler2D uSceneDepth;
+uniform sampler2D uTerm0;
+uniform sampler2D uHistory0;
+#ifdef LIGHTING
+uniform sampler2D uTerm1;
+uniform sampler2D uTerm2;
+uniform sampler2D uTerm3;
+uniform sampler2D uHistory1;
+uniform sampler2D uHistory2;
+uniform sampler2D uHistory3;
+uniform bvec3 uTermUsed; // Terms 1 to 3: bounce light, local light shadows, window light
+#else
+uniform sampler2D uHistoryDepth;
+#endif
+
 layout(location = 0) out vec4 outTerm0;
-#if TERMS > 1
+#ifdef LIGHTING
 layout(location = 1) out vec4 outTerm1;
 layout(location = 2) out vec4 outTerm2;
 layout(location = 3) out vec4 outTerm3;
@@ -38,57 +58,67 @@ layout(location = 3) out vec4 outTerm3;
 layout(location = 1) out vec4 outDepth;
 #endif
 
-const float SKY_VIEW_DEPTH = 60000.0; // As the lighting pass stores the sky's
-const float SAME_SURFACE = 0.04;      // Share of its view depth a surface may have moved and still be the same one
+const float SAME_SURFACE = 0.04;     // Share of its view depth a surface may have moved and still be the same one
+const float SAME_SURFACE_MIN = 2.0;  // ...or this far, close to the camera
+const float SKY_HISTORY = SKY_VIEW_DEPTH * 0.99; // History at least this deep saw the sky
+const float MIN_HISTORY_WEIGHT = 0.05; // Share of the bilinear footprint that must have seen the same surface
 
+// Terms the composite doesn't read are left at zero
 void FetchTerms(ivec2 q, out vec4 t[TERMS]) {
     t[0] = texelFetch(uTerm0, q, 0);
-#if TERMS > 1
-    t[1] = texelFetch(uTerm1, q, 0);
-    t[2] = texelFetch(uTerm2, q, 0);
-    t[3] = texelFetch(uTerm3, q, 0);
+#ifdef LIGHTING
+    t[1] = t[2] = t[3] = vec4(0.0);
+    if (uTermUsed.x) {
+        t[1] = texelFetch(uTerm1, q, 0);
+    }
+    if (uTermUsed.y) {
+        t[2] = texelFetch(uTerm2, q, 0);
+    }
+    if (uTermUsed.z) {
+        t[3] = texelFetch(uTerm3, q, 0);
+    }
 #endif
 }
 
-void FetchHistory(ivec2 q, out vec4 t[TERMS]) {
-    t[0] = texelFetch(uHistory0, q, 0);
-#if TERMS > 1
-    t[1] = texelFetch(uHistory1, q, 0);
-    t[2] = texelFetch(uHistory2, q, 0);
-    t[3] = texelFetch(uHistory3, q, 0);
-#endif
-}
-
-float HistoryDepth(ivec2 q) {
-#ifdef DEPTH_IN_ALPHA
-    return texelFetch(uHistory0, q, 0).a;
+// The history's first term at q, and the view depth it was kept at
+float FetchHistoryDepth(ivec2 q, out vec4 first) {
+    first = texelFetch(uHistory0, q, 0);
+#ifdef LIGHTING
+    return first.a;
 #else
     return texelFetch(uHistoryDepth, q, 0).r;
 #endif
 }
 
-bool InPrevViewport(vec2 pix) {
-    return all(greaterThanEqual(pix, uPrevViewport.xy)) && all(lessThan(pix, uPrevViewport.xy + uPrevViewport.zw));
+// The rest of the history's terms at q
+void FetchHistoryRest(ivec2 q, inout vec4 t[TERMS]) {
+#ifdef LIGHTING
+    t[1] = t[2] = t[3] = vec4(0.0);
+    if (uTermUsed.x) {
+        t[1] = texelFetch(uHistory1, q, 0);
+    }
+    if (uTermUsed.y) {
+        t[2] = texelFetch(uHistory2, q, 0);
+    }
+    if (uTermUsed.z) {
+        t[3] = texelFetch(uHistory3, q, 0);
+    }
+#endif
 }
 
 // Last frame's terms where full resolution pixel p's surface was, bilinear over the texels that saw the same surface.
 // False when none did.
-bool Reproject(ivec2 p, float depth, float viewZ, out vec4 history[TERMS]) {
+bool Reproject(ivec2 p, float depth, out vec4 history[TERMS]) {
     bool sky = IsSky(depth);
-    // The sky moves only with the camera's turn, as a point at the far plane would
-    // The surface the pixel would show without the jitter, which is what the history holds
-    vec3 world = Unproject(vec2(p) + 0.5 + uJitterPixels, min(depth, 0.5 + 0.4999 * DEPTH_SCALE));
-    vec4 prev = uPrevViewProj * vec4(sky ? world - uEye : world, sky ? 0.0 : 1.0);
-    if (prev.w <= 1e-4) {
+    vec2 pix;
+    float prevDepth;
+    if (!PrevPixel(UnjitteredWorld(vec2(p) + 0.5, depth), sky, pix, prevDepth)) {
         return false;
     }
-    vec2 pix = (prev.xy / prev.w * 0.5 + 0.5) * uPrevViewport.zw + uPrevViewport.xy;
-    if (!InPrevViewport(pix)) {
-        return false;
-    }
-    float expected = sky ? SKY_VIEW_DEPTH : prev.w;
+    float expected = sky ? SKY_VIEW_DEPTH : prevDepth;
+    float tolerance = max(expected * SAME_SURFACE, SAME_SURFACE_MIN);
     // Half resolution texel q was shaded at full resolution pixel 2q
-    ivec2 halfSize = textureSize(uTerm0, 0);
+    ivec2 last = textureSize(uTerm0, 0) - 1;
     vec2 f = (pix - 0.5) * 0.5;
     ivec2 base = ivec2(floor(f));
     vec2 t = f - vec2(base);
@@ -99,13 +129,13 @@ bool Reproject(ivec2 p, float depth, float viewZ, out vec4 history[TERMS]) {
     float wSum = 0.0;
     for (int y = 0; y < 2; y++) {
         for (int x = 0; x < 2; x++) {
-            ivec2 q = clamp(base + ivec2(x, y), ivec2(0), halfSize - 1);
-            float hz = HistoryDepth(q);
-            bool same = sky ? hz >= SKY_VIEW_DEPTH * 0.99 : abs(hz - expected) <= max(expected * SAME_SURFACE, 2.0);
+            ivec2 q = clamp(base + ivec2(x, y), ivec2(0), last);
+            vec4 h[TERMS];
+            float hz = FetchHistoryDepth(q, h[0]);
+            bool same = sky ? hz >= SKY_HISTORY : abs(hz - expected) <= tolerance;
             float w = same ? (x == 0 ? 1.0 - t.x : t.x) * (y == 0 ? 1.0 - t.y : t.y) : 0.0;
             if (w > 0.0) {
-                vec4 h[TERMS];
-                FetchHistory(q, h);
+                FetchHistoryRest(q, h);
                 for (int i = 0; i < TERMS; i++) {
                     sum[i] += h[i] * w;
                 }
@@ -113,7 +143,7 @@ bool Reproject(ivec2 p, float depth, float viewZ, out vec4 history[TERMS]) {
             }
         }
     }
-    if (wSum < 0.05) {
+    if (wSum < MIN_HISTORY_WEIGHT) {
         return false;
     }
     for (int i = 0; i < TERMS; i++) {
@@ -122,53 +152,60 @@ bool Reproject(ivec2 p, float depth, float viewZ, out vec4 history[TERMS]) {
     return true;
 }
 
+// The history, held to the range texel q's neighbors span now, blended with this frame's terms
+void BlendHistory(ivec2 q, vec4 current[TERMS], vec4 history[TERMS], out vec4 result[TERMS]) {
+    vec4 lo[TERMS] = current;
+    vec4 hi[TERMS] = current;
+    ivec2 last = textureSize(uTerm0, 0) - 1;
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            if (x == 0 && y == 0) {
+                continue;
+            }
+            vec4 n[TERMS];
+            FetchTerms(clamp(q + ivec2(x, y), ivec2(0), last), n);
+            for (int i = 0; i < TERMS; i++) {
+                lo[i] = min(lo[i], n[i]);
+                hi[i] = max(hi[i], n[i]);
+            }
+        }
+    }
+    for (int i = 0; i < TERMS; i++) {
+        result[i] = mix(clamp(history[i], lo[i], hi[i]), current[i], uBlend);
+    }
+}
+
+void WriteTerms(vec4 result[TERMS], ivec2 p, float depth) {
+    outTerm0 = result[0];
+#ifdef LIGHTING
+    outTerm1 = result[1];
+    outTerm2 = result[2];
+    outTerm3 = result[3];
+#else
+    outDepth = vec4(IsSky(depth) ? SKY_VIEW_DEPTH : min(LinearDepth(vec2(p) + 0.5, depth), SKY_VIEW_DEPTH));
+#endif
+}
+
 void main() {
     ivec2 q = ivec2(gl_FragCoord.xy);
     ivec2 p = min(q * 2, ivec2(uTexSize) - 1);
     vec4 current[TERMS];
     FetchTerms(q, current);
     float depth = texelFetch(uSceneDepth, p, 0).r;
-    float viewZ = IsSky(depth) ? SKY_VIEW_DEPTH : min(LinearDepth(vec2(p) + 0.5, depth), SKY_VIEW_DEPTH);
-
-    vec4 result[TERMS];
-    for (int i = 0; i < TERMS; i++) {
-        result[i] = current[i];
-    }
+    bool fixedSky = false;
+#ifdef LIGHTING
+    // No history changes the sky's fixed values
+    fixedSky = IsSky(depth);
+#endif
+    vec4 result[TERMS] = current;
     vec4 history[TERMS];
-    if (uHistoryValid > 0.5 && !OutsideViewport(vec2(p) + 0.5) && Reproject(p, depth, viewZ, history)) {
-        // The range this frame's neighbors span, which the history is held to
-        vec4 lo[TERMS], hi[TERMS];
-        for (int i = 0; i < TERMS; i++) {
-            lo[i] = current[i];
-            hi[i] = current[i];
-        }
-        ivec2 halfSize = textureSize(uTerm0, 0);
-        for (int y = -1; y <= 1; y++) {
-            for (int x = -1; x <= 1; x++) {
-                vec4 n[TERMS];
-                FetchTerms(clamp(q + ivec2(x, y), ivec2(0), halfSize - 1), n);
-                for (int i = 0; i < TERMS; i++) {
-                    lo[i] = min(lo[i], n[i]);
-                    hi[i] = max(hi[i], n[i]);
-                }
-            }
-        }
-        for (int i = 0; i < TERMS; i++) {
-            result[i] = mix(clamp(history[i], lo[i], hi[i]), current[i], uBlend);
-        }
+    if (!fixedSky && uHistoryValid > 0.5 && !OutsideViewport(vec2(p) + 0.5) && Reproject(p, depth, history)) {
+        BlendHistory(q, current, history, result);
     }
-
-#ifdef DEPTH_IN_ALPHA
-    result[0].a = current[0].a;
+#ifdef LIGHTING
+    result[0].a = current[0].a; // This frame's view depth
 #endif
-    outTerm0 = result[0];
-#if TERMS > 1
-    outTerm1 = result[1];
-    outTerm2 = result[2];
-    outTerm3 = result[3];
-#else
-    outDepth = vec4(viewZ);
-#endif
+    WriteTerms(result, p, depth);
 }
 )";
 
@@ -176,30 +213,30 @@ void main() {
 // surface was last frame gathers many samples of it over a few frames. Only the camera's motion is known, so the
 // history is clipped to the spread of colors around the pixel now, which keeps moving actors from smearing.
 // A pixel that has shown the same surface for several frames is held more loosely and gathers more frames, or details
-// smaller than a pixel, which some jitters miss, would be clipped away on those frames and flicker with the camera still.
+// smaller than a pixel, which some jitters miss, would be clipped away on those frames and flicker with the camera
+// still.
 static const char* kTaaFs = R"(
 uniform sampler2D uSceneColor;
 uniform sampler2D uSceneDepth;
-uniform sampler2D uHistory0;     // a: how steady the pixel has been
-uniform sampler2D uHistoryDepth; // r: view depth of the nearest surface around each pixel, g: what was drawn over it
-uniform sampler2D uOpaqueImage;  // The lit opaque world, before anything was drawn over it
-uniform sampler2D uWorldImage;   // ...and after
+uniform sampler2D uHistory0;       // a: how steady the pixel has been
+uniform sampler2D uHistorySurface; // r: view depth of the nearest surface around each pixel, g: what was drawn over it
+uniform sampler2D uOpaqueImage;    // The lit opaque world, before anything was drawn over it
+uniform sampler2D uWorldImage;     // ...and after
 uniform float uOpaqueImageValid;
-uniform mat4 uPrevViewProj; // Last frame's, without its jitter
-uniform vec4 uPrevViewport;
-uniform vec2 uJitterPixels; // How far this frame's jitter moved the world, in framebuffer pixels
-uniform float uHistoryValid;
-uniform float uBlend; // Weight of this frame
 
 layout(location = 0) out vec4 fragColor;
-layout(location = 1) out vec4 outDepth;
+layout(location = 1) out vec4 outSurface;
 
 const float CLIP_SIGMAS = 1.0;        // How far from the neighbors' mean color the history may stray, in deviations
 const float STEADY_CLIP_SIGMAS = 3.0; // ...on a steady pixel while the camera holds still
 const float STEADY_BLEND = 0.05;      // Weight of this frame on a steady pixel while the camera holds still
 const float STEADY_FRAMES = 8.0;      // Frames of the same surface before a pixel is steady
 const float SAME_SURFACE = 0.01;      // Share of its view depth a surface may move by and still be the same one
+const float SLOPE_ALLOWANCE = 1.5;    // ...plus this many times its own slope across a pixel
 const float DRAWN_OVER_CHANGE = 3.0 / 255.0; // Change in what is drawn over a surface that is still the same
+const float STILL_MOTION = 0.25;      // Pixels the camera may move the image by and still count as holding still
+const float MOVING_MOTION = 1.0;      // ...and by which it counts as moving
+const float FILTER_FALLOFF = 2.29;    // Of the filtered color's weights with distance: close to Blackman-Harris
 
 // Bright pixels weigh less, so a lone highlight doesn't flicker as the jitter crosses it. Undone by Expand.
 vec3 Compress(vec3 c) {
@@ -262,11 +299,10 @@ struct Neighborhood {
     float nearest; // Depth of the nearest surface among them, whose motion edges follow
 };
 
-// The filtered color is the samples around the center weighted by their distance from it (a Gaussian close to
-// Blackman-Harris), so a detail smaller than a pixel fades in and out over the jitters instead of popping
+// The filtered color weighs the samples by their distance from the unjittered center, so a detail smaller than a pixel
+// fades in and out over the jitters instead of popping
 Neighborhood GatherNeighborhood(ivec2 p) {
     Neighborhood n;
-    ivec2 last = ivec2(uTexSize) - 1;
     vec3 m1 = vec3(0.0), m2 = vec3(0.0), weighted = vec3(0.0);
     float wSum = 0.0;
     n.lo = vec3(1e9);
@@ -274,13 +310,13 @@ Neighborhood GatherNeighborhood(ivec2 p) {
     n.nearest = 1.0;
     for (int y = -1; y <= 1; y++) {
         for (int x = -1; x <= 1; x++) {
-            ivec2 s = clamp(p + ivec2(x, y), ivec2(0), last);
+            ivec2 s = ClampPixel(p + ivec2(x, y));
             vec3 c = ToYCoCg(Compress(texelFetch(uSceneColor, s, 0).rgb));
             if (x == 0 && y == 0) {
                 n.center = c;
             }
             vec2 d = vec2(x, y) + uJitterPixels;
-            float w = exp(-2.29 * dot(d, d));
+            float w = exp(-FILTER_FALLOFF * dot(d, d));
             weighted += c * w;
             wSum += w;
             m1 += c;
@@ -296,8 +332,9 @@ Neighborhood GatherNeighborhood(ivec2 p) {
     return n;
 }
 
+// Fetched again rather than kept from GatherNeighborhood, which costs less than holding them in registers
 float ViewDepthAt(ivec2 q) {
-    q = clamp(q, ivec2(0), ivec2(uTexSize) - 1);
+    q = ClampPixel(q);
     return LinearDepth(vec2(q) + 0.5, texelFetch(uSceneDepth, q, 0).r);
 }
 
@@ -307,7 +344,7 @@ bool SameSurface(ivec2 p, float nearest, float prevDepth, float expected) {
     float c = ViewDepthAt(p);
     float slope = min(abs(c - ViewDepthAt(p - ivec2(1, 0))), abs(ViewDepthAt(p + ivec2(1, 0)) - c)) +
                   min(abs(c - ViewDepthAt(p - ivec2(0, 1))), abs(ViewDepthAt(p + ivec2(0, 1)) - c));
-    float tolerance = SAME_SURFACE * expected + 1.5 * slope;
+    float tolerance = SAME_SURFACE * expected + SLOPE_ALLOWANCE * slope;
     bool nearEdge = c - LinearDepth(vec2(p) + 0.5, nearest) > tolerance;
     return !nearEdge && abs(prevDepth - expected) <= tolerance;
 }
@@ -315,6 +352,34 @@ bool SameSurface(ivec2 p, float nearest, float prevDepth, float expected) {
 // How much was drawn over the opaque world here, after it was lit: water, flames, particles, glows
 float DrawnOver(ivec2 p) {
     return Luma(texelFetch(uWorldImage, p, 0).rgb) - Luma(texelFetch(uOpaqueImage, p, 0).rgb);
+}
+
+// The surface whose history the pixel takes, without the jitter. Water lies over the ground the depth holds, so a
+// pixel showing it is followed back along the water's surface.
+vec3 HistorySurface(vec2 fragCoord, float nearest, inout bool sky, out bool water) {
+    vec3 world = UnjitteredWorld(fragCoord, nearest);
+    vec3 dir = normalize(world - uEye);
+    int plane;
+    float waterDistance = WaterDistance(dir, sky ? 1e30 : distance(world, uEye), plane);
+    water = plane >= 0;
+    if (water) {
+        sky = false;
+        return uEye + dir * waterDistance;
+    }
+    return world;
+}
+
+// How steady the pixel at p is, from 0 to 1, given its history at q. Steadiness builds over frames of the same surface,
+// so a pixel an actor has just crossed is held tightly until what it saw before has left its history. What is drawn
+// over the surface lies outside the depth, so it is only steady while it stays as it was: a flame or a ripple changes
+// from frame to frame, a still glow doesn't. Without the opaque image to tell, nothing is steady.
+float Steadiness(ivec2 p, float nearest, ivec2 q, float drawnOver, float expected) {
+    vec2 prevSurface = texelFetch(uHistorySurface, q, 0).rg;
+    bool overSteady = uOpaqueImageValid > 0.5 && abs(drawnOver - prevSurface.g) <= DRAWN_OVER_CHANGE;
+    if (!overSteady || !SameSurface(p, nearest, prevSurface.r, expected)) {
+        return 0.0;
+    }
+    return min(texelFetch(uHistory0, q, 0).a + 1.0 / STEADY_FRAMES, 1.0);
 }
 
 // Within the neighbors' spread around their mean, and unless held loosely never past the range they cover
@@ -330,42 +395,21 @@ void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
     Neighborhood n = GatherNeighborhood(p);
     bool sky = IsSky(n.nearest);
-    // The surface the pixel would show without the jitter, which is what the history holds. A still camera then
-    // reads the history right at its texels, which keeps it from blurring as it is resampled frame after frame.
-    vec3 world = Unproject(gl_FragCoord.xy + uJitterPixels, min(n.nearest, 0.5 + 0.4999 * DEPTH_SCALE));
-    // Water lies over the ground the depth holds, so the pixel is followed back along the water's surface
-    vec3 dir = normalize(world - uEye);
-    int plane;
-    float waterDistance = WaterDistance(dir, sky ? 1e30 : distance(world, uEye), plane);
-    bool water = plane >= 0;
-    if (water) {
-        world = uEye + dir * waterDistance;
-        sky = false;
-    }
-    float depth = sky ? 0.0 : Project(world).w;
+    bool water;
+    vec3 world = HistorySurface(gl_FragCoord.xy, n.nearest, sky, water);
     float drawnOver = DrawnOver(p);
-    outDepth = vec4(depth, drawnOver, 0.0, 0.0);
-    vec4 prev = uPrevViewProj * vec4(sky ? world - uEye : world, sky ? 0.0 : 1.0);
-    vec2 pix = (prev.xy / max(prev.w, 1e-4) * 0.5 + 0.5) * uPrevViewport.zw + uPrevViewport.xy;
-    bool onScreen = prev.w > 1e-4 && all(greaterThanEqual(pix, uPrevViewport.xy)) &&
-                    all(lessThan(pix, uPrevViewport.xy + uPrevViewport.zw));
-    if (uHistoryValid < 0.5 || OutsideViewport(gl_FragCoord.xy) || !onScreen) {
+    outSurface = vec4(sky ? 0.0 : Project(world).w, drawnOver, 0.0, 0.0);
+    vec2 pix;
+    float prevDepth;
+    if (uHistoryValid < 0.5 || OutsideViewport(gl_FragCoord.xy) || !PrevPixel(world, sky, pix, prevDepth)) {
         fragColor = vec4(texelFetch(uSceneColor, p, 0).rgb, 0.0);
         return;
     }
 
-    // Steadiness builds over frames of the same surface, so a pixel an actor has just crossed is held tightly until
-    // what it saw before has left its history
-    ivec2 q = ivec2(pix);
-    // What is drawn over the surface lies outside the depth, so it is only steady while it stays as it was: a flame or
-    // a ripple changes from frame to frame, a still glow doesn't. Without the opaque image to tell, nothing is steady.
-    vec2 prevSurface = texelFetch(uHistoryDepth, q, 0).rg;
-    bool overSteady = uOpaqueImageValid > 0.5 && abs(drawnOver - prevSurface.g) <= DRAWN_OVER_CHANGE;
-    bool same = !sky && !water && overSteady && SameSurface(p, n.nearest, prevSurface.r, prev.w);
-    float steady = same ? min(texelFetch(uHistory0, q, 0).a + 1.0 / STEADY_FRAMES, 1.0) : 0.0;
+    float steady = sky || water ? 0.0 : Steadiness(p, n.nearest, ivec2(pix), drawnOver, prevDepth);
     // Only while the camera holds still: in motion the image is soft enough, and the history is resampled each frame and
     // soon blurs if held loosely
-    float still = 1.0 - smoothstep(0.25, 1.0, length(pix - gl_FragCoord.xy));
+    float still = 1.0 - smoothstep(STILL_MOTION, MOVING_MOTION, length(pix - gl_FragCoord.xy));
     float loose = steady * still;
     vec3 history = ClipHistory(ToYCoCg(Compress(SampleHistory(pix))), n, loose);
     vec3 current = mix(n.center, n.filtered, still);

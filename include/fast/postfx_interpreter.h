@@ -49,6 +49,19 @@ void PostFxWorldNormal(const float modelview[4][4], const int8_t* n, float out[3
 // The interpreter's side of post-fx. At the game's G_POSTFX markers it opens and closes the world and hands each
 // stage to the backend; in between it captures shadow casters and draws texture packs' material maps into the
 // G-buffer.
+// A shift of clip x and y per unit of w, which moves a vertex by the same share of a pixel at any depth
+struct PostFxJitter {
+    bool on = false;
+    float x = 0.0f, y = 0.0f;
+
+    void Apply(float& clipX, float& clipY, float w) const {
+        if (on) {
+            clipX += x * w;
+            clipY += y * w;
+        }
+    }
+};
+
 class InterpreterPostFx {
   public:
     explicit InterpreterPostFx(Interpreter& gfx);
@@ -100,11 +113,9 @@ class InterpreterPostFx {
     const float* Eye() const {
         return mCapture.Eye();
     }
-    // Moves a vertex's clip position by the world's sub-pixel jitter while TAA draws it. Rectangles stay put.
-    void Jitter(float& x, float& y, float w, bool rect) const {
-        if (mJitterOn && !rect) {
-            ApplyJitter(x, y, w);
-        }
+    // How TAA shifts a triangle's clip positions: by the world's sub-pixel jitter. Rectangles stay put.
+    PostFxJitter TriangleJitter(bool rect) const {
+        return mJitterOn && !rect ? ViewportJitter() : PostFxJitter{};
     }
 
   private:
@@ -128,8 +139,8 @@ class InterpreterPostFx {
     void EndGBuffer();
     bool BuildFrame(int stage, const PostFxParams* params, PostFxFrame& frame) const;
     void BeginJitter(const PostFxParams* params);
-    void ApplyJitter(float& x, float& y, float w) const;
-    void JitterClip(const int viewport[4], float out[2]) const;
+    PostFxJitter ViewportJitter() const;
+    void JitterClip(int width, int height, float out[2]) const;
 
     Interpreter& mGfx;
     PostFxBackend* mBackend = nullptr;

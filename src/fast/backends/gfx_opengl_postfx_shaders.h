@@ -151,6 +151,7 @@ uniform float uHasSun;
 const float PI = 3.14159265;
 const float GOLDEN_ANGLE = 2.39996;
 const float NO_SURFACE = 1e9; // Distance and view depth of the sky
+const float SKY_VIEW_DEPTH = 60000.0; // ...as the half resolution passes keep it, which fits a half float
 
 // PostFxDebugView
 const int DEBUG_NONE = 0;
@@ -210,6 +211,16 @@ bool IsSky(float depth) {
     return depth >= 0.99999;
 }
 
+// The sky has no position, so a ray through it aims at a point just short of the far plane
+float FiniteDepth(float depth) {
+    return min(depth, 0.5 + 0.4999 * DEPTH_SCALE);
+}
+
+// The nearest pixel on the framebuffer
+ivec2 ClampPixel(ivec2 p) {
+    return clamp(p, ivec2(0), ivec2(uTexSize) - 1);
+}
+
 // The view ray through a pixel, and how far along it the surface at that depth is
 struct ViewRay {
     vec3 dir;
@@ -217,8 +228,7 @@ struct ViewRay {
 };
 
 ViewRay RayThrough(vec2 fragCoord, float depth) {
-    // The sky has no position, so its ray aims at a point just short of the far plane
-    vec3 toSurface = Unproject(fragCoord, min(depth, 0.5 + 0.4999 * DEPTH_SCALE)) - uEye;
+    vec3 toSurface = Unproject(fragCoord, FiniteDepth(depth)) - uEye;
     float dist = length(toSurface);
     return ViewRay(toSurface / dist, IsSky(depth) ? NO_SURFACE : dist);
 }
@@ -676,8 +686,6 @@ layout(location = 0) out vec4 outLight;
 layout(location = 1) out vec4 outBounce;
 layout(location = 2) out vec4 outPointShadow;
 layout(location = 3) out vec4 outWindow;
-
-const float SKY_VIEW_DEPTH = 60000.0; // Fits a half float
 const float SELF_SHADOW_START = -0.02; // n.l where a face turned from the sun starts to catch its light
 const float MODEL_SHADOW_FULL = 0.25;  // n.l from which a lit model takes the shadow map's shadows in full
 

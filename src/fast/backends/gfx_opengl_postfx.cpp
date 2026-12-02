@@ -87,6 +87,7 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uHistory2", kUnitGBufferSurfaceNormal },
     { "uHistory3", kUnitGBufferRelief },
     { "uHistoryDepth", kUnitKept },
+    { "uHistorySurface", kUnitKept },
     { "uOpaqueImage", kUnitGBufferMaterial },
     { "uWorldImage", kUnitGBufferSurfaceNormal },
 };
@@ -554,11 +555,11 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mGrassProgram{ "grass", PostFxShaders::kGrassVs, PostFxShaders::kGrassFs, 0, GrassShaderDefines() },
       mGrassFloorProgram{ "grass_floor", PostFxShaders::kGrassFloorVs, PostFxShaders::kGrassFloorFs, 0 },
       mSkyProgram{ "sky", PostFxShaders::kFullscreenVs, PostFxShaders::kSkyFs, kCore | kClouds, SkyShaderDefines() },
-      mSmoothLightingProgram{ "smooth_lighting", PostFxShaders::kFullscreenVs, PostFxShaders::kSmoothTermsFs, kCore,
-                              SmoothLightingDefines() },
-      mSmoothFogProgram{ "smooth_fog", PostFxShaders::kFullscreenVs, PostFxShaders::kSmoothTermsFs, kCore,
+      mSmoothLightingProgram{ "smooth_lighting", PostFxShaders::kFullscreenVs, PostFxShaders::kSmoothTermsFs,
+                              kCore | kTemporal, SmoothLightingDefines() },
+      mSmoothFogProgram{ "smooth_fog", PostFxShaders::kFullscreenVs, PostFxShaders::kSmoothTermsFs, kCore | kTemporal,
                          SmoothFogDefines() },
-      mTaaProgram{ "taa", PostFxShaders::kFullscreenVs, PostFxShaders::kTaaFs, kCore | kWater },
+      mTaaProgram{ "taa", PostFxShaders::kFullscreenVs, PostFxShaders::kTaaFs, kCore | kWater | kTemporal },
       mFxaaProgram{ "fxaa", PostFxShaders::kFullscreenVs, PostFxShaders::kFxaaFs, kCore },
       mSharpenProgram{ "sharpen", PostFxShaders::kFullscreenVs, PostFxShaders::kSharpenFs, kCore },
       mPrograms{ &mShadowProgram,
@@ -780,10 +781,11 @@ void PostFxOGL::CompileProgram(Program& p) {
     std::string vs = header + p.vsBody;
     std::string fs = header;
     const std::pair<Prelude, const char*> preludes[] = {
-        { kCore, PostFxShaders::kPreludeCore },      { kShadows, PostFxShaders::kPreludeShadows },
-        { kLights, PostFxShaders::kPreludeLights },  { kGBuffer, PostFxShaders::kPreludeGBuffer },
-        { kClouds, PostFxShaders::kPreludeClouds },  { kBeams, PostFxShaders::kPreludeBeams },
-        { kWindows, PostFxShaders::kPreludeWindows }, { kWater, PostFxShaders::kPreludeWater }
+        { kCore, PostFxShaders::kPreludeCore },        { kShadows, PostFxShaders::kPreludeShadows },
+        { kLights, PostFxShaders::kPreludeLights },    { kGBuffer, PostFxShaders::kPreludeGBuffer },
+        { kClouds, PostFxShaders::kPreludeClouds },    { kBeams, PostFxShaders::kPreludeBeams },
+        { kWindows, PostFxShaders::kPreludeWindows },  { kWater, PostFxShaders::kPreludeWater },
+        { kTemporal, PostFxShaders::kPreludeTemporal }
     };
     if (p.preludes & kWindows) {
         fs += WindowShaderDefines();
@@ -1050,7 +1052,7 @@ void PostFxOGL::ReleaseIdleTargets() {
             DestroyTarget(*t);
         }
     }
-    for (Target* t : { &mGraded, &mAntiAliased, &mOpaqueImage }) {
+    for (Target* t : { &mGraded, &mAntiAliased, &mOpaqueCopy }) {
         if (t->fbo != 0 && idle(t->lastUsed)) {
             DestroyTarget(*t);
         }
@@ -1616,9 +1618,23 @@ void PostFxOGL::DrawFullscreen(GLuint fbo, int width, int height) {
     glDrawArrays(GL_TRIANGLES, 0, 3);
 }
 
+// How strongly the opaque stage lights with the windows, 0 when the plan leaves them out
+static float PlannedWindowStrength(const PostFxFrame& frame, const PostFxOpaquePlan& plan) {
+    return plan.windowLight ? frame.params->settings.windowLightStrength : 0.0f;
+}
+
+// As the composite reads them, given the uniforms it is set up with
+PostFxOGL::LightingTermsUsed PostFxOGL::UsedLightingTerms(const PostFxFrame& frame,
+                                                          const PostFxOpaquePlan& plan) const {
+    const PostFxSettings& s = frame.params->settings;
+    return { .bounce = (s.ssao && s.aoStrength > 0.0f) || (s.bounceLight && s.bounceStrength > 0.0f),
+             .pointShadows = plan.pointLights && AnyShadowSlot(mPointShadowSlot, frame.numPointLights),
+             .windows = LitWindowCount(PlannedWindowStrength(frame, plan)) > 0 };
+}
+
 // The local lights the opaque stage shades with, with their shadow atlas rows; none when the plan leaves them out
 void PostFxOGL::SetPlannedPointLights(Program& p, const PostFxFrame& frame, const PostFxOpaquePlan& plan) {
-    glUniform1i(p.Loc("uAnyPointShadow"), plan.pointLights && AnyShadowSlot(mPointShadowSlot, frame.numPointLights));
+    glUniform1i(p.Loc("uAnyPointShadow"), UsedLightingTerms(frame, plan).pointShadows);
     if (!plan.pointLights) {
         glUniform1i(p.Loc("uPointCount"), 0);
         return;
@@ -1629,7 +1645,7 @@ void PostFxOGL::SetPlannedPointLights(Program& p, const PostFxFrame& frame, cons
 
 // The windows the opaque stage lights surfaces with; none when the plan leaves them out
 void PostFxOGL::SetPlannedWindows(Program& p, const PostFxFrame& frame, const PostFxOpaquePlan& plan) {
-    SetWindowUniforms(p, plan.windowLight ? frame.params->settings.windowLightStrength : 0.0f);
+    SetWindowUniforms(p, PlannedWindowStrength(frame, plan));
 }
 
 // Shadows, ambient occlusion and bounce light at half resolution
@@ -1784,7 +1800,7 @@ void PostFxOGL::LightOpaqueWorld(const FramebufferOGL& target, const PostFxFrame
         return;
     }
     RunLightingPass(frame, plan);
-    DrawLitWorld(target, frame, plan, SmoothLighting(frame));
+    DrawLitWorld(target, frame, plan, SmoothLighting(frame, UsedLightingTerms(frame, plan)));
     // The game framebuffer stays float while the lighting keeps running, and now holds this frame's light
     mLightingLastRun = mTime;
     mFloatLight = HoldsFloat(target);
@@ -2054,7 +2070,7 @@ void PostFxOGL::Apply(const FramebufferOGL& target, const PostFxFrame& frame) {
         mMapsValid = mGBufferValid && mGBufferMaps && frame.materialMaps;
         mSurfaceNormalsValid = mGBufferValid && frame.surfaceNormals;
         mKeptValid = false;
-        mOpaqueImageValid = false;
+        mOpaqueImage = 0;
         mFloatLight = false;
         AdvanceClouds(frame);
         SelectWindows(frame);

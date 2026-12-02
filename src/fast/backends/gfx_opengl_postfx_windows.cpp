@@ -173,9 +173,14 @@ void PostFxOGL::RenderWindowMaps(const PostFxFrame& frame) {
     mWindowMapsValid = true;
 }
 
-// The lit windows, with their light times strength; none at strength 0 or without their maps
+// How many windows light the scene at this strength: none at 0 or without their maps
+int PostFxOGL::LitWindowCount(float strength) const {
+    return strength > 0.0f && mWindowMapsValid ? mWindows.count : 0;
+}
+
+// The lit windows, with their light times strength
 void PostFxOGL::SetWindowUniforms(Program& p, float strength) {
-    int count = strength > 0.0f && mWindowMapsValid ? mWindows.count : 0;
+    int count = LitWindowCount(strength);
     glUniform1i(p.Loc("uWindowCount"), count);
     if (count == 0) {
         return;

@@ -244,22 +244,21 @@ void InterpreterPostFx::BeginJitter(const PostFxParams* params) {
     mJitter[1] = mJitterOn ? Halton(phase, 3) - 0.5f : 0.0f;
 }
 
-// The jitter in clip units per unit of w, for a viewport of this many framebuffer pixels
-void InterpreterPostFx::JitterClip(const int viewport[4], float out[2]) const {
-    out[0] = viewport[2] > 0 ? mJitter[0] * 2.0f / (float)viewport[2] : 0.0f;
-    out[1] = viewport[3] > 0 ? mJitter[1] * 2.0f / (float)viewport[3] : 0.0f;
+// The jitter in clip units per unit of w, for a viewport this many framebuffer pixels wide and high
+void InterpreterPostFx::JitterClip(int width, int height, float out[2]) const {
+    out[0] = width > 0 ? mJitter[0] * 2.0f / (float)width : 0.0f;
+    out[1] = height > 0 ? mJitter[1] * 2.0f / (float)height : 0.0f;
 }
 
-void InterpreterPostFx::ApplyJitter(float& x, float& y, float w) const {
+// The world's jitter at the current viewport; none while drawing offscreen
+PostFxJitter InterpreterPostFx::ViewportJitter() const {
     if (mGfx.mFbActive) {
-        return;
+        return {};
     }
     const RDP* rdp = mGfx.mRdp;
-    const int viewport[4] = { 0, 0, (int)rdp->viewport.width, (int)rdp->viewport.height };
     float clip[2];
-    JitterClip(viewport, clip);
-    x += clip[0] * w;
-    y += clip[1] * w;
+    JitterClip((int)rdp->viewport.width, (int)rdp->viewport.height, clip);
+    return { true, clip[0], clip[1] };
 }
 
 void InterpreterPostFx::EndOpaque() {
@@ -305,7 +304,7 @@ bool InterpreterPostFx::BuildFrame(int stage, const PostFxParams* params, PostFx
     frame.viewport[2] = rdp->viewport.width;
     frame.viewport[3] = rdp->viewport.height;
     // The world's jitter, which its geometry was drawn with, folded in the same way
-    JitterClip(frame.viewport, frame.jitter);
+    JitterClip(frame.viewport[2], frame.viewport[3], frame.jitter);
     for (int i = 0; i < 4; i++) {
         viewProj[i][0] += frame.jitter[0] * viewProj[i][3];
         viewProj[i][1] += frame.jitter[1] * viewProj[i][3];
