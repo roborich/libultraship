@@ -374,6 +374,11 @@ bool AnyPointLightInView(const PostFxFrame& frame) {
     });
 }
 
+// Ground under and beside water is wet in any weather
+bool WantsShoreWetness(const PostFxParams& params) {
+    return params.settings.wetSurfaces && params.numWaterPlanes > 0;
+}
+
 } // namespace
 
 // What the opaque stage does this frame
@@ -423,8 +428,8 @@ static PostFxOpaquePlan PlanOpaqueStage(const PostFxFrame& frame, bool mapsValid
                     plan.windowLight || plan.lightningMap || params.dimming > 0.0f || mapsValid || debugOpaque;
     plan.sky = clouds || PostFxWantsStars(params);
     plan.captureColor = plan.lighting;
-    plan.captureDepth =
-        plan.lighting || plan.sky || (s.water && params.numWaterPlanes > 0) || plan.rainMap || debugSurfaces;
+    plan.captureDepth = plan.lighting || plan.sky || (s.water && params.numWaterPlanes > 0) || plan.rainMap ||
+                        WantsShoreWetness(params) || debugSurfaces;
     plan.keepImage = s.taa;
     return plan;
 }
@@ -463,9 +468,7 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
 
     PostFxWorldPlan plan{};
     plan.water = (s.water && params.numWaterPlanes > 0) || s.debugView == POSTFX_DEBUG_WATER;
-    // Ground under and beside water is wet in any weather
-    plan.wet = PostFxWantsRainMap(params) || (s.wetSurfaces && params.numWaterPlanes > 0) ||
-               s.debugView == POSTFX_DEBUG_WETNESS;
+    plan.wet = PostFxWantsRainMap(params) || WantsShoreWetness(params) || s.debugView == POSTFX_DEBUG_WETNESS;
     plan.materials = mapsValid && frame.specularMaps && s.specularStrength > 0.0f;
     plan.godRays = s.godRays && shadowsValid && params.hasSun && s.godRayStrength > 0.0f && params.shaftHaze > 0.0f;
     plan.mist = mist > kMinMist ? mist : 0.0f;
