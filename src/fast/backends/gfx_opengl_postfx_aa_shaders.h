@@ -175,19 +175,27 @@ void main() {
 // Temporal anti-aliasing. The world was drawn a sub-pixel apart from last frame, so blending each pixel with where its
 // surface was last frame gathers many samples of it over a few frames. Only the camera's motion is known, so the
 // history is clipped to the spread of colors around the pixel now, which keeps moving actors from smearing.
+// A pixel that has shown the same surface for several frames is held more loosely and gathers more frames, or details
+// smaller than a pixel, which some jitters miss, would be clipped away on those frames and flicker with the camera still.
 static const char* kTaaFs = R"(
 uniform sampler2D uSceneColor;
 uniform sampler2D uSceneDepth;
-uniform sampler2D uHistory0;
+uniform sampler2D uHistory0;     // a: how steady the pixel has been
+uniform sampler2D uHistoryDepth; // View depth of the nearest surface around each pixel
 uniform mat4 uPrevViewProj; // Last frame's, without its jitter
 uniform vec4 uPrevViewport;
 uniform vec2 uJitterPixels; // How far this frame's jitter moved the world, in framebuffer pixels
 uniform float uHistoryValid;
 uniform float uBlend; // Weight of this frame
 
-out vec4 fragColor;
+layout(location = 0) out vec4 fragColor;
+layout(location = 1) out vec4 outDepth;
 
-const float CLIP_SIGMAS = 1.0; // How far from the neighbors' mean color the history may stray, in deviations
+const float CLIP_SIGMAS = 1.0;        // How far from the neighbors' mean color the history may stray, in deviations
+const float STEADY_CLIP_SIGMAS = 3.0; // ...on a steady pixel while the camera holds still
+const float STEADY_BLEND = 0.05;      // Weight of this frame on a steady pixel while the camera holds still
+const float STEADY_FRAMES = 8.0;      // Frames of the same surface before a pixel is steady
+const float SAME_SURFACE = 0.01;      // Share of its view depth a surface may move by and still be the same one
 
 // Bright pixels weigh less, so a lone highlight doesn't flicker as the jitter crosses it. Undone by Expand.
 vec3 Compress(vec3 c) {
@@ -239,53 +247,107 @@ vec3 ClipToBox(vec3 h, vec3 center, vec3 extent) {
     return m > 1.0 ? center + d / m : h;
 }
 
-void main() {
-    ivec2 p = ivec2(gl_FragCoord.xy);
-    vec3 current = texelFetch(uSceneColor, p, 0).rgb;
-    if (uHistoryValid < 0.5 || OutsideViewport(gl_FragCoord.xy)) {
-        fragColor = vec4(current, 1.0);
-        return;
-    }
+// The colors around a pixel, in the space the history is blended in
+struct Neighborhood {
+    vec3 center;   // This frame's color at the pixel
+    vec3 filtered; // ...at the pixel's center without the jitter
+    vec3 mean;
+    vec3 sigma;
+    vec3 lo;
+    vec3 hi;
+    float nearest; // Depth of the nearest surface among them, whose motion edges follow
+};
 
-    // The spread of colors around the pixel, and the nearest surface among them, whose motion edges follow
+// The filtered color is the samples around the center weighted by their distance from it (a Gaussian close to
+// Blackman-Harris), so a detail smaller than a pixel fades in and out over the jitters instead of popping
+Neighborhood GatherNeighborhood(ivec2 p) {
+    Neighborhood n;
     ivec2 last = ivec2(uTexSize) - 1;
-    vec3 m1 = vec3(0.0), m2 = vec3(0.0);
-    vec3 lo = vec3(1e9), hi = vec3(-1e9);
-    float nearest = 1.0;
+    vec3 m1 = vec3(0.0), m2 = vec3(0.0), weighted = vec3(0.0);
+    float wSum = 0.0;
+    n.lo = vec3(1e9);
+    n.hi = vec3(-1e9);
+    n.nearest = 1.0;
     for (int y = -1; y <= 1; y++) {
         for (int x = -1; x <= 1; x++) {
             ivec2 s = clamp(p + ivec2(x, y), ivec2(0), last);
             vec3 c = ToYCoCg(Compress(texelFetch(uSceneColor, s, 0).rgb));
+            if (x == 0 && y == 0) {
+                n.center = c;
+            }
+            vec2 d = vec2(x, y) + uJitterPixels;
+            float w = exp(-2.29 * dot(d, d));
+            weighted += c * w;
+            wSum += w;
             m1 += c;
             m2 += c * c;
-            lo = min(lo, c);
-            hi = max(hi, c);
-            nearest = min(nearest, texelFetch(uSceneDepth, s, 0).r);
+            n.lo = min(n.lo, c);
+            n.hi = max(n.hi, c);
+            n.nearest = min(n.nearest, texelFetch(uSceneDepth, s, 0).r);
         }
     }
-    // Within the neighbors' spread around their mean, and never past the range they cover
-    vec3 mean = m1 / 9.0;
-    vec3 sigma = sqrt(max(m2 / 9.0 - mean * mean, 0.0));
-    vec3 boxLo = max(lo, mean - sigma * CLIP_SIGMAS);
-    vec3 boxHi = min(hi, mean + sigma * CLIP_SIGMAS);
+    n.filtered = weighted / wSum;
+    n.mean = m1 / 9.0;
+    n.sigma = sqrt(max(m2 / 9.0 - n.mean * n.mean, 0.0));
+    return n;
+}
 
-    bool sky = IsSky(nearest);
+float ViewDepthAt(ivec2 q) {
+    q = clamp(q, ivec2(0), ivec2(uTexSize) - 1);
+    return LinearDepth(vec2(q) + 0.5, texelFetch(uSceneDepth, q, 0).r);
+}
+
+// The pixel shows the surface the history saw there, away from any edge in depth. Allows for the surface's own slope
+// across a pixel, taken on whichever side is flatter so an edge doesn't count, as the jitter shifts it.
+bool SameSurface(ivec2 p, float nearest, float prevDepth, float expected) {
+    float c = ViewDepthAt(p);
+    float slope = min(abs(c - ViewDepthAt(p - ivec2(1, 0))), abs(ViewDepthAt(p + ivec2(1, 0)) - c)) +
+                  min(abs(c - ViewDepthAt(p - ivec2(0, 1))), abs(ViewDepthAt(p + ivec2(0, 1)) - c));
+    float tolerance = SAME_SURFACE * expected + 1.5 * slope;
+    bool nearEdge = c - LinearDepth(vec2(p) + 0.5, nearest) > tolerance;
+    return !nearEdge && abs(prevDepth - expected) <= tolerance;
+}
+
+// Within the neighbors' spread around their mean, and unless held loosely never past the range they cover
+vec3 ClipHistory(vec3 history, Neighborhood n, float loose) {
+    vec3 extent = n.sigma * mix(CLIP_SIGMAS, STEADY_CLIP_SIGMAS, loose);
+    vec3 lo = n.mean - extent, hi = n.mean + extent;
+    lo = mix(max(lo, n.lo), lo, loose);
+    hi = mix(min(hi, n.hi), hi, loose);
+    return ClipToBox(history, (lo + hi) * 0.5, (hi - lo) * 0.5);
+}
+
+void main() {
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    Neighborhood n = GatherNeighborhood(p);
+    bool sky = IsSky(n.nearest);
     // The surface the pixel would show without the jitter, which is what the history holds. A still camera then
     // reads the history right at its texels, which keeps it from blurring as it is resampled frame after frame.
-    vec3 world = Unproject(gl_FragCoord.xy + uJitterPixels, min(nearest, 0.5 + 0.4999 * DEPTH_SCALE));
+    vec3 world = Unproject(gl_FragCoord.xy + uJitterPixels, min(n.nearest, 0.5 + 0.4999 * DEPTH_SCALE));
+    float depth = sky ? 0.0 : Project(world).w;
+    outDepth = vec4(depth);
     vec4 prev = uPrevViewProj * vec4(sky ? world - uEye : world, sky ? 0.0 : 1.0);
     vec2 pix = (prev.xy / max(prev.w, 1e-4) * 0.5 + 0.5) * uPrevViewport.zw + uPrevViewport.xy;
     bool onScreen = prev.w > 1e-4 && all(greaterThanEqual(pix, uPrevViewport.xy)) &&
                     all(lessThan(pix, uPrevViewport.xy + uPrevViewport.zw));
-    if (!onScreen) {
-        fragColor = vec4(current, 1.0);
+    if (uHistoryValid < 0.5 || OutsideViewport(gl_FragCoord.xy) || !onScreen) {
+        fragColor = vec4(texelFetch(uSceneColor, p, 0).rgb, 0.0);
         return;
     }
 
-    vec3 history = ToYCoCg(Compress(SampleHistory(pix)));
-    history = ClipToBox(history, (boxLo + boxHi) * 0.5, (boxHi - boxLo) * 0.5);
-    vec3 result = mix(history, ToYCoCg(Compress(current)), uBlend);
-    fragColor = vec4(Expand(FromYCoCg(result)), 1.0);
+    // Steadiness builds over frames of the same surface, so a pixel an actor has just crossed is held tightly until
+    // what it saw before has left its history
+    ivec2 q = ivec2(pix);
+    bool same = !sky && SameSurface(p, n.nearest, texelFetch(uHistoryDepth, q, 0).r, prev.w);
+    float steady = same ? min(texelFetch(uHistory0, q, 0).a + 1.0 / STEADY_FRAMES, 1.0) : 0.0;
+    // Only while the camera holds still: in motion the image is soft enough, and the history is resampled each frame and
+    // soon blurs if held loosely
+    float still = 1.0 - smoothstep(0.25, 1.0, length(pix - gl_FragCoord.xy));
+    float loose = steady * still;
+    vec3 history = ClipHistory(ToYCoCg(Compress(SampleHistory(pix))), n, loose);
+    vec3 current = mix(n.center, n.filtered, still);
+    vec3 result = mix(history, current, mix(uBlend, STEADY_BLEND, loose));
+    fragColor = vec4(Expand(FromYCoCg(result)), steady);
 }
 )";
 

@@ -133,7 +133,7 @@ GLuint PostFxOGL::RunTaa(const PostFxFrame& frame, GLuint source) {
         return source;
     }
     bool historyValid = false;
-    Target* dest = BeginHistory(mTaaHistory, mWidth, mHeight, { GL_RGBA16F }, frame, historyValid);
+    Target* dest = BeginHistory(mTaaHistory, mWidth, mHeight, { GL_RGBA16F, GL_R16F }, frame, historyValid);
     if (dest == nullptr) {
         return source;
     }
@@ -141,7 +141,8 @@ GLuint PostFxOGL::RunTaa(const PostFxFrame& frame, GLuint source) {
     Program& p = mTaaProgram;
     BindTexture(kUnitScene, source);
     BindTexture(kUnitDepth, mWorldScene.depth.id);
-    BindTexture(kUnitGBufferNormal, historyValid ? read.Color().id : 0);
+    BindTexture(kUnitGBufferNormal, historyValid ? read.colors[0].id : 0);
+    BindTexture(kUnitKept, historyValid ? read.colors[1].id : 0);
     SetTemporalUniforms(p, frame, historyValid, kTaaBlend);
     DrawFullscreen(dest->fbo, mWidth, mHeight);
     return dest->Color().id;
