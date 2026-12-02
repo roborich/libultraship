@@ -127,13 +127,22 @@ GLuint PostFxOGL::SmoothFog(const PostFxFrame& frame) {
     return dest->Color().id;
 }
 
+// The lit opaque world, which TAA compares the world stage's image with to find what was drawn over it
+void PostFxOGL::KeepOpaqueImage(const FramebufferOGL& target) {
+    EnsureTarget(mOpaqueImage, mWidth, mHeight, { target.color_format }, false);
+    if (mOpaqueImage.complete) {
+        CaptureScene(target, mOpaqueImage, true, false);
+        mOpaqueImageValid = true;
+    }
+}
+
 // The image gathered over the last frames, or source itself if TAA can't run
 GLuint PostFxOGL::RunTaa(const PostFxFrame& frame, GLuint source) {
     if (!Ready(mTaaProgram)) {
         return source;
     }
     bool historyValid = false;
-    Target* dest = BeginHistory(mTaaHistory, mWidth, mHeight, { GL_RGBA16F, GL_R16F }, frame, historyValid);
+    Target* dest = BeginHistory(mTaaHistory, mWidth, mHeight, { GL_RGBA16F, GL_RG16F }, frame, historyValid);
     if (dest == nullptr) {
         return source;
     }
@@ -143,7 +152,11 @@ GLuint PostFxOGL::RunTaa(const PostFxFrame& frame, GLuint source) {
     BindTexture(kUnitDepth, mWorldScene.depth.id);
     BindTexture(kUnitGBufferNormal, historyValid ? read.colors[0].id : 0);
     BindTexture(kUnitKept, historyValid ? read.colors[1].id : 0);
+    BindTexture(kUnitGBufferMaterial, mOpaqueImageValid ? mOpaqueImage.Color().id : 0);
+    BindTexture(kUnitGBufferSurfaceNormal, mWorldScene.Color().id);
+    glUniform1f(p.Loc("uOpaqueImageValid"), mOpaqueImageValid ? 1.0f : 0.0f);
     SetTemporalUniforms(p, frame, historyValid, kTaaBlend);
+    SetWaterUniforms(p, *frame.params);
     DrawFullscreen(dest->fbo, mWidth, mHeight);
     return dest->Color().id;
 }

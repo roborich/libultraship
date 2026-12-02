@@ -1426,6 +1426,38 @@ void main() {
 }
 )";
 
+// The water boxes' surfaces. The game draws its water over them without writing depth, so the depth buffer holds the
+// ground beneath.
+static const char* kPreludeWater = R"(
+uniform int uNumWater;
+uniform vec4 uWaterRect[16];
+uniform float uWaterY[16];
+
+// How far along a view ray the nearest water surface lies, if nearer than limit, and which one; limit and -1 if none.
+// Water isn't seen from beneath.
+float WaterDistance(vec3 dir, float limit, out int plane) {
+    float best = limit;
+    plane = -1;
+    for (int i = 0; i < 16; i++) {
+        if (i >= uNumWater) {
+            break;
+        }
+        float y = uWaterY[i];
+        if (uEye.y <= y || dir.y > -1e-4) {
+            continue;
+        }
+        float t = (y - uEye.y) / dir.y;
+        vec3 h = uEye + dir * t;
+        vec4 r = uWaterRect[i];
+        if (t > 0.0 && t < best && h.x >= r.x && h.x <= r.z && h.z >= r.y && h.z <= r.w) {
+            best = t;
+            plane = i;
+        }
+    }
+    return best;
+}
+)";
+
 // World stage, pass 1: material and wet reflections, water, and the half resolution fog laid over them
 static const char* kWorldFs = R"(
 uniform sampler2D uSceneColor;
@@ -1435,9 +1467,6 @@ uniform sampler2DShadow uShadowMap;
 uniform float uWaterOn;
 uniform float uWaterReflectivity;
 uniform float uWaterWaves;
-uniform int uNumWater;
-uniform vec4 uWaterRect[16];
-uniform float uWaterY[16];
 uniform sampler2D uFogTex;
 uniform sampler2D uKept;  // r = share of the light the opaque stage added on top of the surface: highlights and glow
 uniform float uKeptValid;
@@ -1526,24 +1555,8 @@ vec3 TraceReflection(vec3 origin, vec3 dir, int steps, float spread, out float h
 }
 
 vec3 ApplyWater(vec3 color, ViewRay ray, float noise) {
-    float best = ray.dist + 4.0;
-    int found = -1;
-    for (int i = 0; i < 16; i++) {
-        if (i >= uNumWater) {
-            break;
-        }
-        float y = uWaterY[i];
-        if (uEye.y <= y || ray.dir.y > -1e-4) {
-            continue;
-        }
-        float t = (y - uEye.y) / ray.dir.y;
-        vec3 h = uEye + ray.dir * t;
-        vec4 r = uWaterRect[i];
-        if (t > 0.0 && t < best && h.x >= r.x && h.x <= r.z && h.z >= r.y && h.z <= r.w) {
-            best = t;
-            found = i;
-        }
-    }
+    int found;
+    float best = WaterDistance(ray.dir, ray.dist + 4.0, found);
     if (found < 0) {
         return uDebugView == DEBUG_WATER ? vec3(0.0) : color;
     }

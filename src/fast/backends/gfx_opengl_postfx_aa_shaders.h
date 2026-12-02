@@ -181,7 +181,10 @@ static const char* kTaaFs = R"(
 uniform sampler2D uSceneColor;
 uniform sampler2D uSceneDepth;
 uniform sampler2D uHistory0;     // a: how steady the pixel has been
-uniform sampler2D uHistoryDepth; // View depth of the nearest surface around each pixel
+uniform sampler2D uHistoryDepth; // r: view depth of the nearest surface around each pixel, g: what was drawn over it
+uniform sampler2D uOpaqueImage;  // The lit opaque world, before anything was drawn over it
+uniform sampler2D uWorldImage;   // ...and after
+uniform float uOpaqueImageValid;
 uniform mat4 uPrevViewProj; // Last frame's, without its jitter
 uniform vec4 uPrevViewport;
 uniform vec2 uJitterPixels; // How far this frame's jitter moved the world, in framebuffer pixels
@@ -196,6 +199,7 @@ const float STEADY_CLIP_SIGMAS = 3.0; // ...on a steady pixel while the camera h
 const float STEADY_BLEND = 0.05;      // Weight of this frame on a steady pixel while the camera holds still
 const float STEADY_FRAMES = 8.0;      // Frames of the same surface before a pixel is steady
 const float SAME_SURFACE = 0.01;      // Share of its view depth a surface may move by and still be the same one
+const float DRAWN_OVER_CHANGE = 3.0 / 255.0; // Change in what is drawn over a surface that is still the same
 
 // Bright pixels weigh less, so a lone highlight doesn't flicker as the jitter crosses it. Undone by Expand.
 vec3 Compress(vec3 c) {
@@ -308,6 +312,11 @@ bool SameSurface(ivec2 p, float nearest, float prevDepth, float expected) {
     return !nearEdge && abs(prevDepth - expected) <= tolerance;
 }
 
+// How much was drawn over the opaque world here, after it was lit: water, flames, particles, glows
+float DrawnOver(ivec2 p) {
+    return Luma(texelFetch(uWorldImage, p, 0).rgb) - Luma(texelFetch(uOpaqueImage, p, 0).rgb);
+}
+
 // Within the neighbors' spread around their mean, and unless held loosely never past the range they cover
 vec3 ClipHistory(vec3 history, Neighborhood n, float loose) {
     vec3 extent = n.sigma * mix(CLIP_SIGMAS, STEADY_CLIP_SIGMAS, loose);
@@ -324,8 +333,18 @@ void main() {
     // The surface the pixel would show without the jitter, which is what the history holds. A still camera then
     // reads the history right at its texels, which keeps it from blurring as it is resampled frame after frame.
     vec3 world = Unproject(gl_FragCoord.xy + uJitterPixels, min(n.nearest, 0.5 + 0.4999 * DEPTH_SCALE));
+    // Water lies over the ground the depth holds, so the pixel is followed back along the water's surface
+    vec3 dir = normalize(world - uEye);
+    int plane;
+    float waterDistance = WaterDistance(dir, sky ? 1e30 : distance(world, uEye), plane);
+    bool water = plane >= 0;
+    if (water) {
+        world = uEye + dir * waterDistance;
+        sky = false;
+    }
     float depth = sky ? 0.0 : Project(world).w;
-    outDepth = vec4(depth);
+    float drawnOver = DrawnOver(p);
+    outDepth = vec4(depth, drawnOver, 0.0, 0.0);
     vec4 prev = uPrevViewProj * vec4(sky ? world - uEye : world, sky ? 0.0 : 1.0);
     vec2 pix = (prev.xy / max(prev.w, 1e-4) * 0.5 + 0.5) * uPrevViewport.zw + uPrevViewport.xy;
     bool onScreen = prev.w > 1e-4 && all(greaterThanEqual(pix, uPrevViewport.xy)) &&
@@ -338,7 +357,11 @@ void main() {
     // Steadiness builds over frames of the same surface, so a pixel an actor has just crossed is held tightly until
     // what it saw before has left its history
     ivec2 q = ivec2(pix);
-    bool same = !sky && SameSurface(p, n.nearest, texelFetch(uHistoryDepth, q, 0).r, prev.w);
+    // What is drawn over the surface lies outside the depth, so it is only steady while it stays as it was: a flame or
+    // a ripple changes from frame to frame, a still glow doesn't. Without the opaque image to tell, nothing is steady.
+    vec2 prevSurface = texelFetch(uHistoryDepth, q, 0).rg;
+    bool overSteady = uOpaqueImageValid > 0.5 && abs(drawnOver - prevSurface.g) <= DRAWN_OVER_CHANGE;
+    bool same = !sky && !water && overSteady && SameSurface(p, n.nearest, prevSurface.r, prev.w);
     float steady = same ? min(texelFetch(uHistory0, q, 0).a + 1.0 / STEADY_FRAMES, 1.0) : 0.0;
     // Only while the camera holds still: in motion the image is soft enough, and the history is resampled each frame and
     // soon blurs if held loosely

@@ -80,6 +80,7 @@ class PostFxOGL final : public PostFxBackend {
         kClouds = 1 << 4,  // Needs kCore
         kBeams = 1 << 5,   // Needs kCore
         kWindows = 1 << 6, // Needs kCore
+        kWater = 1 << 7,   // Needs kCore
     };
 
     struct Program {
@@ -217,6 +218,7 @@ class PostFxOGL final : public PostFxBackend {
     void DrawFullscreen(GLuint fbo, int width, int height);
 
     void RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
+    void ShadeOpaqueWorld(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
     void LightOpaqueWorld(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
     void RunLightingPass(const PostFxFrame& frame, const PostFxOpaquePlan& plan);
     void DrawLitWorld(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxOpaquePlan& plan,
@@ -234,6 +236,7 @@ class PostFxOGL final : public PostFxBackend {
     void SetTemporalUniforms(Program& p, const PostFxFrame& frame, bool historyValid, float blend);
     const Target& SmoothLighting(const PostFxFrame& frame);
     GLuint SmoothFog(const PostFxFrame& frame);
+    void KeepOpaqueImage(const FramebufferOGL& target);
     GLuint RunTaa(const PostFxFrame& frame, GLuint source);
     void FinishImage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxWorldPlan& plan, GLuint source,
                      GLuint bloom);
@@ -331,6 +334,8 @@ class PostFxOGL final : public PostFxBackend {
     History mTaaHistory;
     TemporalView mView;     // This frame's camera
     TemporalView mPrevView; // Last frame's
+    Target mOpaqueImage;    // The lit opaque world, before anything is drawn over it, for TAA to tell what was
+    bool mOpaqueImageValid = false; // ...kept this frame
     Target mGraded;         // The final pass's image, before FXAA and sharpening
     Target mAntiAliased;    // After FXAA, before sharpening
     static constexpr int kBloomLevels = 5;

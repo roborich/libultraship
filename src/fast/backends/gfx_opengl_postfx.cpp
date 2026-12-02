@@ -87,6 +87,8 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uHistory2", kUnitGBufferSurfaceNormal },
     { "uHistory3", kUnitGBufferRelief },
     { "uHistoryDepth", kUnitKept },
+    { "uOpaqueImage", kUnitGBufferMaterial },
+    { "uWorldImage", kUnitGBufferSurfaceNormal },
 };
 
 constexpr int kMinShadowMapSize = 512;
@@ -308,6 +310,10 @@ TextureFormat UploadFormat(GLenum internalFormat) {
             return { GL_RGBA, GL_HALF_FLOAT };
         case GL_R11F_G11F_B10F:
             return { GL_RGB, GL_HALF_FLOAT };
+        case GL_RG16F:
+            return { GL_RG, GL_HALF_FLOAT };
+        case GL_R16F:
+            return { GL_RED, GL_HALF_FLOAT };
         case GL_RGB8:
             return { GL_RGB, GL_UNSIGNED_BYTE };
         case GL_R8:
@@ -386,9 +392,10 @@ struct PostFxOpaquePlan {
     bool sky;      // Clouds or stars are drawn over the sky
     bool captureColor;
     bool captureDepth; // Also read by the world stage's reflections
+    bool keepImage;    // For TAA, once the opaque world is done
 
     bool Any() const {
-        return sunShadowMap || pointShadowMaps || windowMaps || rainMap || lightningMap || captureDepth;
+        return sunShadowMap || pointShadowMaps || windowMaps || rainMap || lightningMap || captureDepth || keepImage;
     }
 };
 
@@ -418,6 +425,7 @@ static PostFxOpaquePlan PlanOpaqueStage(const PostFxFrame& frame, bool mapsValid
     plan.captureColor = plan.lighting;
     plan.captureDepth =
         plan.lighting || plan.sky || (s.water && params.numWaterPlanes > 0) || plan.rainMap || debugSurfaces;
+    plan.keepImage = s.taa;
     return plan;
 }
 
@@ -535,7 +543,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mFogProgram{ "fog", PostFxShaders::kFullscreenVs, PostFxShaders::kFogFs,
                    kCore | kShadows | kLights | kClouds | kBeams | kWindows },
       mWorldProgram{ "world", PostFxShaders::kFullscreenVs, PostFxShaders::kWorldFs,
-                     kCore | kShadows | kLights | kGBuffer },
+                     kCore | kShadows | kLights | kGBuffer | kWater },
       mDofProgram{ "dof", PostFxShaders::kFullscreenVs, PostFxShaders::kDofFs, kCore },
       mBloomPrefilterProgram{ "bloom_prefilter", PostFxShaders::kFullscreenVs, PostFxShaders::kBloomPrefilterFs, 0 },
       mBloomDownProgram{ "bloom_down", PostFxShaders::kFullscreenVs, PostFxShaders::kBloomDownFs, 0 },
@@ -550,7 +558,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                               SmoothLightingDefines() },
       mSmoothFogProgram{ "smooth_fog", PostFxShaders::kFullscreenVs, PostFxShaders::kSmoothTermsFs, kCore,
                          SmoothFogDefines() },
-      mTaaProgram{ "taa", PostFxShaders::kFullscreenVs, PostFxShaders::kTaaFs, kCore },
+      mTaaProgram{ "taa", PostFxShaders::kFullscreenVs, PostFxShaders::kTaaFs, kCore | kWater },
       mFxaaProgram{ "fxaa", PostFxShaders::kFullscreenVs, PostFxShaders::kFxaaFs, kCore },
       mSharpenProgram{ "sharpen", PostFxShaders::kFullscreenVs, PostFxShaders::kSharpenFs, kCore },
       mPrograms{ &mShadowProgram,
@@ -775,7 +783,7 @@ void PostFxOGL::CompileProgram(Program& p) {
         { kCore, PostFxShaders::kPreludeCore },      { kShadows, PostFxShaders::kPreludeShadows },
         { kLights, PostFxShaders::kPreludeLights },  { kGBuffer, PostFxShaders::kPreludeGBuffer },
         { kClouds, PostFxShaders::kPreludeClouds },  { kBeams, PostFxShaders::kPreludeBeams },
-        { kWindows, PostFxShaders::kPreludeWindows }
+        { kWindows, PostFxShaders::kPreludeWindows }, { kWater, PostFxShaders::kPreludeWater }
     };
     if (p.preludes & kWindows) {
         fs += WindowShaderDefines();
@@ -1038,7 +1046,7 @@ void PostFxOGL::ReleaseIdleTargets() {
             DestroyTarget(*t);
         }
     }
-    for (Target* t : { &mGraded, &mAntiAliased }) {
+    for (Target* t : { &mGraded, &mAntiAliased, &mOpaqueImage }) {
         if (t->fbo != 0 && idle(t->lastUsed)) {
             DestroyTarget(*t);
         }
@@ -1731,9 +1739,16 @@ bool PostFxOGL::MeasureFloatRounding(GLenum format) {
 
 void PostFxOGL::RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxOpaquePlan& plan) {
     RenderShadowInputs(frame, plan);
-    if (!plan.captureDepth) {
-        return;
+    if (plan.captureDepth) {
+        ShadeOpaqueWorld(target, frame, plan);
     }
+    if (plan.keepImage) {
+        KeepOpaqueImage(target);
+    }
+}
+
+// Lights the opaque world and draws the sky over it
+void PostFxOGL::ShadeOpaqueWorld(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxOpaquePlan& plan) {
     // Scene copies match the game framebuffer's format, which a multisample resolve needs
     EnsureTarget(mOpaqueScene, mWidth, mHeight, { target.color_format }, true);
     if (!mOpaqueScene.complete) {
@@ -2035,6 +2050,7 @@ void PostFxOGL::Apply(const FramebufferOGL& target, const PostFxFrame& frame) {
         mMapsValid = mGBufferValid && mGBufferMaps && frame.materialMaps;
         mSurfaceNormalsValid = mGBufferValid && frame.surfaceNormals;
         mKeptValid = false;
+        mOpaqueImageValid = false;
         mFloatLight = false;
         AdvanceClouds(frame);
         SelectWindows(frame);
