@@ -463,7 +463,9 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
 
     PostFxWorldPlan plan{};
     plan.water = (s.water && params.numWaterPlanes > 0) || s.debugView == POSTFX_DEBUG_WATER;
-    plan.wet = PostFxWantsRainMap(params) || s.debugView == POSTFX_DEBUG_WETNESS;
+    // Ground under and beside water is wet in any weather
+    plan.wet = PostFxWantsRainMap(params) || (s.wetSurfaces && params.numWaterPlanes > 0) ||
+               s.debugView == POSTFX_DEBUG_WETNESS;
     plan.materials = mapsValid && frame.specularMaps && s.specularStrength > 0.0f;
     plan.godRays = s.godRays && shadowsValid && params.hasSun && s.godRayStrength > 0.0f && params.shaftHaze > 0.0f;
     plan.mist = mist > kMinMist ? mist : 0.0f;

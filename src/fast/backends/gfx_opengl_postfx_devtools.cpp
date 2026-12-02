@@ -113,6 +113,11 @@ void PostFxDevTools::LogFrame(const PostFxFrame& frame) {
     SPDLOG_INFO("PostFx: light dir ({:.2f}, {:.2f}, {:.2f}) eye ({:.0f}, {:.0f}, {:.0f}) casters {} water {}", l[0],
                 l[1], l[2], frame.eye[0], frame.eye[1], frame.eye[2], frame.casterVertCount / 3,
                 frame.params->numWaterPlanes);
+    for (int i = 0; i < frame.params->numWaterPlanes; i++) {
+        const PostFxWaterPlane& w = frame.params->waterPlanes[i];
+        SPDLOG_INFO("PostFx: water at y {:.0f} over x {:.0f} to {:.0f}, z {:.0f} to {:.0f}", w.y, w.minX, w.maxX,
+                    w.minZ, w.maxZ);
+    }
     SPDLOG_INFO("PostFx: caster chunks {} cutout batches {}", frame.casterChunkCount, frame.cutoutBatchCount);
     const PostFxSky& sky = frame.params->sky;
     SPDLOG_INFO("PostFx: rain {:.2f}, mist {:.2f}, god ray haze {:.2f}", frame.params->rain, frame.params->mist,
