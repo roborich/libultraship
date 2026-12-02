@@ -100,6 +100,12 @@ class InterpreterPostFx {
     const float* Eye() const {
         return mCapture.Eye();
     }
+    // Moves a vertex's clip position by the world's sub-pixel jitter while TAA draws it. Rectangles stay put.
+    void Jitter(float& x, float& y, float w, bool rect) const {
+        if (mJitterOn && !rect) {
+            ApplyJitter(x, y, w);
+        }
+    }
 
   private:
     PostFxTriangle ClassifyTriangle(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3);
@@ -121,6 +127,9 @@ class InterpreterPostFx {
     void EndOpaque();
     void EndGBuffer();
     bool BuildFrame(int stage, const PostFxParams* params, PostFxFrame& frame) const;
+    void BeginJitter(const PostFxParams* params);
+    void ApplyJitter(float& x, float& y, float w) const;
+    void JitterClip(const int viewport[4], float out[2]) const;
 
     Interpreter& mGfx;
     PostFxBackend* mBackend = nullptr;
@@ -146,6 +155,8 @@ class InterpreterPostFx {
     uint32_t mFramesSinceWorld = 0;
     bool mFloatGameFb = false;
     uint32_t mMapUploadsThisWorld = 0;
+    bool mJitterOn = false; // The world being drawn is jittered
+    float mJitter[2] = {};  // Its offset in framebuffer pixels, kept for the stages that follow its end
     // The material map variant of a shader program last drawn with
     struct {
         const ColorCombiner* comb = nullptr;

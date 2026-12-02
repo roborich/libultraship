@@ -86,10 +86,11 @@ struct PostFxGroundVertex {
 struct PostFxFrame {
     int stage;
     const PostFxParams* params;
-    float viewProj[4][4];    // World -> clip as rasterized (aspect and y-flip applied)
+    float viewProj[4][4];    // World -> clip as rasterized (aspect, y-flip and jitter applied)
     float clipToWorld[4][4]; // Inverse of viewProj
     float eye[3];
     int viewport[4]; // x, y, width, height in framebuffer pixels
+    float jitter[2]; // Sub-pixel offset the world was drawn with for TAA, in clip x and y per unit of w
     float fogMul, fogOffset;
     float fogColor[3];
     const float* casterTris; // World-space shadow caster triangles, xyz per vertex
@@ -169,6 +170,11 @@ inline bool PostFxWantsSurfaceNormals(const PostFxParams& p) {
     const PostFxSettings& s = p.settings;
     return (s.shadows && p.hasSun) || s.ssao || s.bounceLight || s.pointLights || PostFxWantsWindowLight(p) ||
            (s.lightning && p.stormy);
+}
+
+// The world is drawn a sub-pixel apart each frame, for TAA to gather
+inline bool PostFxWantsJitter(const PostFxParams& p) {
+    return p.settings.taa;
 }
 
 inline bool PostFxWantsMaterialMaps(const PostFxSettings& s) {

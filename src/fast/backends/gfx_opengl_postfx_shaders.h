@@ -664,6 +664,7 @@ uniform float uShadowsOn;
 uniform float uAoOn;
 uniform float uBounceOn;
 uniform float uAoRadius;
+uniform float uFrameNoise; // Frames are blended together, so the noise changes every frame
 
 const int MAX_POINT_SHADOWS = 4;
 uniform int uPointSlot[MAX_POINT_LIGHTS]; // Shadow atlas row, -1 without a shadow
@@ -815,7 +816,7 @@ void main() {
 
     bool litModel;
     vec3 n = SurfaceNormal(uSceneDepth, p, pos, litModel);
-    float noise = InterleavedGradientNoise(gl_FragCoord.xy);
+    float noise = uFrameNoise > 0.5 ? FrameNoise(gl_FragCoord.xy) : InterleavedGradientNoise(gl_FragCoord.xy);
 
     float visibility = 1.0;
     if (uShadowsOn > 0.5 && uHasSun > 0.5) {

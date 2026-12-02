@@ -2136,8 +2136,10 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
             z = (z + w) / 2.0f;
         }
 
-        mBufVbo[mBufVboLen++] = v_arr[i]->x;
-        mBufVbo[mBufVboLen++] = clip_parameters.invertY ? -v_arr[i]->y : v_arr[i]->y;
+        float x = v_arr[i]->x, y = clip_parameters.invertY ? -v_arr[i]->y : v_arr[i]->y;
+        mPostFx->Jitter(x, y, w, is_rect);
+        mBufVbo[mBufVboLen++] = x;
+        mBufVbo[mBufVboLen++] = y;
         mBufVbo[mBufVboLen++] = z;
         mBufVbo[mBufVboLen++] = w;
 

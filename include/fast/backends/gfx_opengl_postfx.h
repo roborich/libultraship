@@ -125,6 +125,21 @@ class PostFxOGL final : public PostFxBackend {
         float lastUsed = 0.0f;
     };
 
+    // Last frame's camera, which temporal passes follow pixels back through
+    struct TemporalView {
+        float viewProj[4][4] = {}; // Without its jitter
+        int viewport[4] = {};
+        uint32_t frame = 0;
+        bool valid = false;
+    };
+
+    // Two targets taking turns: each frame writes one, reading the other as what the last frame wrote
+    struct History {
+        std::array<Target, 2> targets;
+        uint32_t written = 0; // Frame it was last written in
+        bool any = false;
+    };
+
     struct SavedState {
         GLint readFbo, drawFbo, program, vao, arrayBuffer, activeTexture, depthFunc;
         GLfloat polygonOffsetFactor, polygonOffsetUnits;
@@ -204,10 +219,26 @@ class PostFxOGL final : public PostFxBackend {
     void RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
     void LightOpaqueWorld(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
     void RunLightingPass(const PostFxFrame& frame, const PostFxOpaquePlan& plan);
-    void DrawLitWorld(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
+    void DrawLitWorld(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxOpaquePlan& plan,
+                      const Target& terms);
     void RunOpaqueComposite(GLuint fbo, int width, int height, const PostFxFrame& frame, const PostFxOpaquePlan& plan,
-                            bool floatTarget);
+                            const Target& terms, bool floatTarget);
     void RunCopy(const FramebufferOGL& target, GLuint source);
+    // Anti-aliasing and the temporal passes, in gfx_opengl_postfx_aa.cpp
+    static const char* SmoothLightingDefines();
+    static const char* SmoothFogDefines();
+    void RememberView(const PostFxFrame& frame);
+    bool PrevViewMatches(const PostFxFrame& frame) const;
+    Target* BeginHistory(History& h, int width, int height, std::initializer_list<GLenum> formats,
+                         const PostFxFrame& frame, bool& readValid);
+    void SetTemporalUniforms(Program& p, const PostFxFrame& frame, bool historyValid, float blend);
+    const Target& SmoothLighting(const PostFxFrame& frame);
+    GLuint SmoothFog(const PostFxFrame& frame);
+    GLuint RunTaa(const PostFxFrame& frame, GLuint source);
+    void FinishImage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxWorldPlan& plan, GLuint source,
+                     GLuint bloom);
+    void RunFxaa(const PostFxFrame& frame, GLuint source, GLuint fbo);
+    void RunSharpen(const PostFxFrame& frame, GLuint source, GLuint fbo);
     bool FloatWritesRoundDown(GLenum format);
     bool MeasureFloatRounding(GLenum format);
     bool EnsureWorldTargets(const FramebufferOGL& target, const PostFxWorldPlan& plan);
@@ -226,11 +257,11 @@ class PostFxOGL final : public PostFxBackend {
     void SetGrassUniforms(Program& p, const PostFxFrame& frame);
     void DrawGrassTiles(Program& p);
 
-    GLuint RunWorldPass(const PostFxFrame& frame, const PostFxWorldPlan& plan, GLuint source, Target& dest);
+    GLuint RunWorldPass(const PostFxFrame& frame, const PostFxWorldPlan& plan, GLuint source, GLuint fog, Target& dest);
     GLuint RunDof(const PostFxFrame& frame, GLuint source, Target& dest);
     GLuint RunBloom(GLuint source, float threshold);
-    void RunFinal(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxWorldPlan& plan, GLuint source,
-                  GLuint bloom);
+    void RunFinal(const FramebufferOGL& target, GLuint fbo, const PostFxFrame& frame, const PostFxWorldPlan& plan,
+                  GLuint source, GLuint bloom);
 
     std::vector<FramebufferOGL>& mFrameBuffers;
     float mParallaxDepth = 0.0f;           // How deep the G-buffer's normal map heights cut, in texture widths
@@ -256,7 +287,12 @@ class PostFxOGL final : public PostFxBackend {
     Program mGrassProgram;
     Program mGrassFloorProgram;
     Program mSkyProgram;
-    std::array<Program*, 20> mPrograms;
+    Program mSmoothLightingProgram;
+    Program mSmoothFogProgram;
+    Program mTaaProgram;
+    Program mFxaaProgram;
+    Program mSharpenProgram;
+    std::array<Program*, 25> mPrograms;
 
     GLuint mVao = 0;
     Texture mNoise;
@@ -289,6 +325,14 @@ class PostFxOGL final : public PostFxBackend {
     bool mFloatLight = false; // The game framebuffer holds this frame's lit world, unclipped
     Target mFog;              // Half resolution: rgb = light scattered by the air, a = transmittance
     Target mPingA, mPingB;
+    // The lighting terms and the fog, each blended with its last frames'; the image TAA gathered over the last frames
+    History mLightingHistory;
+    History mFogHistory;
+    History mTaaHistory;
+    TemporalView mView;     // This frame's camera
+    TemporalView mPrevView; // Last frame's
+    Target mGraded;         // The final pass's image, before FXAA and sharpening
+    Target mAntiAliased;    // After FXAA, before sharpening
     static constexpr int kBloomLevels = 5;
     std::array<Target, kBloomLevels> mBloomChain;
 

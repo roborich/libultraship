@@ -91,18 +91,22 @@ typedef struct PostFxSettings {
     uint8_t lightning;
     uint8_t groundMist;
     uint8_t lightHalos;
-    uint8_t materialMaps; // LabPBR normal and material maps from texture packs
-    uint8_t normalMaps;   // Their "_n" maps
-    uint8_t specularMaps; // Their "_s" maps
-    uint8_t parallax;     // Parallax occlusion from normal map heights
-    uint8_t grass;        // Blades of grass growing from grassy ground
-    uint8_t clouds;       // A drifting cloud layer that shades the ground and the air below it
-    uint8_t stars;        // A twinkling star field in place of the game's own stars
-    uint8_t beams;        // Searchlight beams light the air they pass through
-    uint8_t windowLight;  // Daylight through windows lights the rooms inside
-    uint8_t pointFalloff; // PostFxPointFalloff
-    uint8_t cloudStyle;   // PostFxCloudStyle
-    uint8_t debugView;    // PostFxDebugView
+    uint8_t materialMaps;  // LabPBR normal and material maps from texture packs
+    uint8_t normalMaps;    // Their "_n" maps
+    uint8_t specularMaps;  // Their "_s" maps
+    uint8_t parallax;      // Parallax occlusion from normal map heights
+    uint8_t grass;         // Blades of grass growing from grassy ground
+    uint8_t clouds;        // A drifting cloud layer that shades the ground and the air below it
+    uint8_t stars;         // A twinkling star field in place of the game's own stars
+    uint8_t beams;         // Searchlight beams light the air they pass through
+    uint8_t windowLight;   // Daylight through windows lights the rooms inside
+    uint8_t fxaa;          // Edges smoothed by their contrast, in one pass over the final image
+    uint8_t sharpen;       // Contrast-adaptive sharpening of the final image
+    uint8_t smoothEffects; // Shadows, AO, bounce light and the fog blended with their last frames, hiding their grain
+    uint8_t taa;           // The world drawn a sub-pixel apart each frame and blended with the last ones
+    uint8_t pointFalloff;  // PostFxPointFalloff
+    uint8_t cloudStyle;    // PostFxCloudStyle
+    uint8_t debugView;     // PostFxDebugView
 
     int32_t shadowMapSize;
     float shadowStrength;
@@ -152,6 +156,7 @@ typedef struct PostFxSettings {
     float beamStrength;
     float windowLightStrength;
     float windowShaftStrength; // How brightly window light shows in the air, 0 for none
+    float sharpness;           // Of the sharpening, 0 to 1
 } PostFxSettings;
 
 // A star the sky always shows in the same place, brighter than the field around it

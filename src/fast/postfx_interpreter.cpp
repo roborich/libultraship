@@ -90,6 +90,20 @@ constexpr uint32_t kFramesWithoutWorldBeforeRelease = 3600;
 // A map's mip chain is uploaded in one go, so a room full of new maps comes in over a few frames instead of one
 constexpr uint32_t kMapUploadsPerWorld = 2;
 
+// TAA's sub-pixel offsets cycle through this many points of the Halton (2, 3) sequence, which cover a pixel evenly
+constexpr uint32_t kJitterPhases = 8;
+
+float Halton(uint32_t index, uint32_t base) {
+    float result = 0.0f;
+    float f = 1.0f;
+    while (index > 0) {
+        f /= (float)base;
+        result += f * (float)(index % base);
+        index /= base;
+    }
+    return result;
+}
+
 } // namespace
 
 void PostFxWorldNormal(const float modelview[4][4], const int8_t* n, float out[3]) {
@@ -116,6 +130,7 @@ void InterpreterPostFx::ResetFrame() {
         ClearMaterialMaps();
     }
     mCapture.ResetFrame();
+    mJitterOn = false;
     // Something else may have drawn with their texture units since
     ForgetBoundMaps();
     mBackend = mGfx.mRapi->GetPostFx();
@@ -169,6 +184,7 @@ void InterpreterPostFx::EndOpaqueWorld(const PostFxParams* params) {
 
 void InterpreterPostFx::EndWorld(const PostFxParams* params) {
     mCapture.EndWorld();
+    mJitterOn = false;
     PostFxFrame frame{};
     bool built = BuildFrame(POSTFX_STAGE_WORLD_END, params, frame);
     if (built) {
@@ -203,6 +219,7 @@ void InterpreterPostFx::BeginWorld(const PostFxParams* params) {
     }
     mCapture.BeginWorld(*params, mCaps, eye);
     mWorldCount++;
+    BeginJitter(params);
     mFramesSinceWorld = 0;
     mMapUploadsThisWorld = 0;
     if (!mCapture.MaterialMapsOn()) {
@@ -217,6 +234,32 @@ void InterpreterPostFx::BeginWorld(const PostFxParams* params) {
         mGBufferFb = mGfx.mGameFb;
         mGBufferWrite = true;
     }
+}
+
+// A new sub-pixel offset each world, centered on the pixel. Worlds drawn offscreen aren't shown through TAA.
+void InterpreterPostFx::BeginJitter(const PostFxParams* params) {
+    mJitterOn = PostFxWantsJitter(*params) && !mGfx.mFbActive;
+    uint32_t phase = mWorldCount % kJitterPhases + 1;
+    mJitter[0] = mJitterOn ? Halton(phase, 2) - 0.5f : 0.0f;
+    mJitter[1] = mJitterOn ? Halton(phase, 3) - 0.5f : 0.0f;
+}
+
+// The jitter in clip units per unit of w, for a viewport of this many framebuffer pixels
+void InterpreterPostFx::JitterClip(const int viewport[4], float out[2]) const {
+    out[0] = viewport[2] > 0 ? mJitter[0] * 2.0f / (float)viewport[2] : 0.0f;
+    out[1] = viewport[3] > 0 ? mJitter[1] * 2.0f / (float)viewport[3] : 0.0f;
+}
+
+void InterpreterPostFx::ApplyJitter(float& x, float& y, float w) const {
+    if (mGfx.mFbActive) {
+        return;
+    }
+    const RDP* rdp = mGfx.mRdp;
+    const int viewport[4] = { 0, 0, (int)rdp->viewport.width, (int)rdp->viewport.height };
+    float clip[2];
+    JitterClip(viewport, clip);
+    x += clip[0] * w;
+    y += clip[1] * w;
 }
 
 void InterpreterPostFx::EndOpaque() {
@@ -255,16 +298,22 @@ bool InterpreterPostFx::BuildFrame(int stage, const PostFxParams* params, PostFx
             viewProj[i][2] = (viewProj[i][2] + viewProj[i][3]) * 0.5f;
         }
     }
-    if (!PostFxSetView(frame, viewProj)) {
-        return false;
-    }
-
     // The RDP viewport, since rectangles drawn just before the marker leave a full-screen GL viewport behind
     const RDP* rdp = mGfx.mRdp;
     frame.viewport[0] = rdp->viewport.x;
     frame.viewport[1] = rdp->viewport.y;
     frame.viewport[2] = rdp->viewport.width;
     frame.viewport[3] = rdp->viewport.height;
+    // The world's jitter, which its geometry was drawn with, folded in the same way
+    JitterClip(frame.viewport, frame.jitter);
+    for (int i = 0; i < 4; i++) {
+        viewProj[i][0] += frame.jitter[0] * viewProj[i][3];
+        viewProj[i][1] += frame.jitter[1] * viewProj[i][3];
+    }
+    if (!PostFxSetView(frame, viewProj)) {
+        return false;
+    }
+
     frame.fogMul = mGfx.mRsp->fog_mul;
     frame.fogOffset = mGfx.mRsp->fog_offset;
     frame.fogColor[0] = rdp->fog_color.r / 255.0f;
