@@ -209,6 +209,10 @@ void main() {
 }
 )";
 
+// kSmoothTermsFs as each smoothing program is compiled
+static const char* kSmoothLightingDefines = "#define TERMS 4\n#define LIGHTING 1\n";
+static const char* kSmoothFogDefines = "#define TERMS 1\n";
+
 // Temporal anti-aliasing. The world was drawn a sub-pixel apart from last frame, so blending each pixel with where its
 // surface was last frame gathers many samples of it over a few frames. Only the camera's motion is known, so the
 // history is clipped to the spread of colors around the pixel now, which keeps moving actors from smearing.
@@ -407,8 +411,8 @@ void main() {
     }
 
     float steady = sky || water ? 0.0 : Steadiness(p, n.nearest, ivec2(pix), drawnOver, prevDepth);
-    // Only while the camera holds still: in motion the image is soft enough, and the history is resampled each frame and
-    // soon blurs if held loosely
+    // Only while the camera holds still: in motion the image is soft enough, and the history is resampled each frame
+    // and soon blurs if held loosely
     float still = 1.0 - smoothstep(STILL_MOTION, MOVING_MOTION, length(pix - gl_FragCoord.xy));
     float loose = steady * still;
     vec3 history = ClipHistory(ToYCoCg(Compress(SampleHistory(pix))), n, loose);
@@ -426,16 +430,14 @@ uniform sampler2D uSceneColor;
 
 out vec4 fragColor;
 
-const float EDGE_THRESHOLD = 0.125;   // Contrast that counts as an edge, relative to the brightest neighbor
+const float EDGE_THRESHOLD = 0.125;      // Contrast that counts as an edge, relative to the brightest neighbor
 const float EDGE_THRESHOLD_MIN = 0.0312; // ...and at least this much, so dark noise is left alone
-const float SUBPIXEL = 0.75;          // How much edges thinner than a pixel are blended
+const float SUBPIXEL = 0.75;             // How much edges thinner than a pixel are blended
 const int SEARCH_STEPS = 10;
 const float STEP_SIZES[SEARCH_STEPS] = float[](1.0, 1.0, 1.0, 1.0, 1.5, 2.0, 2.0, 2.0, 4.0, 8.0);
 
-ivec2 gLast;
-
 float LumaAt(ivec2 p) {
-    return Luma(texelFetch(uSceneColor, clamp(p, ivec2(0), gLast), 0).rgb);
+    return Luma(texelFetch(uSceneColor, ClampPixel(p), 0).rgb);
 }
 
 float LumaAt(vec2 uv) {
@@ -449,8 +451,7 @@ void main() {
     if (OutsideViewport(gl_FragCoord.xy)) {
         return;
     }
-    gLast = textureSize(uSceneColor, 0) - 1;
-    vec2 texel = 1.0 / vec2(textureSize(uSceneColor, 0));
+    vec2 texel = 1.0 / uTexSize;
     vec2 uv = gl_FragCoord.xy * texel;
 
     float m = Luma(color);
@@ -532,8 +533,12 @@ uniform float uSharpness; // 0 to 1
 
 out vec4 fragColor;
 
-vec3 At(ivec2 p, ivec2 last) {
-    return texelFetch(uSceneColor, clamp(p, ivec2(0), last), 0).rgb;
+// How hard the four neighbors are pushed away from, as the denominator of their weight: at no sharpness and at full
+const float SOFTEST = 8.0;
+const float SHARPEST = 5.0;
+
+vec3 At(ivec2 p) {
+    return texelFetch(uSceneColor, ClampPixel(p), 0).rgb;
 }
 
 void main() {
@@ -543,11 +548,10 @@ void main() {
         fragColor = vec4(c, 1.0);
         return;
     }
-    ivec2 last = textureSize(uSceneColor, 0) - 1;
-    vec3 n = At(p + ivec2(0, 1), last), s = At(p + ivec2(0, -1), last);
-    vec3 e = At(p + ivec2(1, 0), last), w = At(p + ivec2(-1, 0), last);
-    vec3 ne = At(p + ivec2(1, 1), last), nw = At(p + ivec2(-1, 1), last);
-    vec3 se = At(p + ivec2(1, -1), last), sw = At(p + ivec2(-1, -1), last);
+    vec3 n = At(p + ivec2(0, 1)), s = At(p + ivec2(0, -1));
+    vec3 e = At(p + ivec2(1, 0)), w = At(p + ivec2(-1, 0));
+    vec3 ne = At(p + ivec2(1, 1)), nw = At(p + ivec2(-1, 1));
+    vec3 se = At(p + ivec2(1, -1)), sw = At(p + ivec2(-1, -1));
 
     // Soft minimum and maximum: the cross's plus the whole neighborhood's, so a lone corner counts for less
     vec3 crossMin = min(c, min(min(n, s), min(e, w)));
@@ -559,7 +563,7 @@ void main() {
 
     // How much room is left before the neighborhood clips at black or white, which is how hard it may be sharpened
     vec3 amount = sqrt(clamp(min(lo, 2.0 - hi) / max(hi, vec3(1e-4)), 0.0, 1.0));
-    vec3 weight = amount * (-1.0 / mix(8.0, 5.0, uSharpness));
+    vec3 weight = amount * (-1.0 / mix(SOFTEST, SHARPEST, uSharpness));
     vec3 result = (c + (n + s + e + w) * weight) / (1.0 + 4.0 * weight);
     fragColor = vec4(max(result, 0.0), 1.0);
 }

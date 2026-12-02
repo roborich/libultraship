@@ -142,6 +142,16 @@ class PostFxOGL final : public PostFxBackend {
         bool any = false;
     };
 
+    // A history's targets this frame
+    struct HistoryTargets {
+        Target* write;      // Null if it could not be made
+        const Target* read; // Last frame's, at this size, in these formats and from the same view; null if not
+
+        GLuint ReadColor(int i) const {
+            return read != nullptr ? read->colors[i].id : 0;
+        }
+    };
+
     // The lighting terms the composite reads besides the sun's
     struct LightingTermsUsed {
         bool bounce;       // Bounce light and AO
@@ -236,27 +246,25 @@ class PostFxOGL final : public PostFxBackend {
     void RunOpaqueComposite(GLuint fbo, int width, int height, const PostFxFrame& frame, const PostFxOpaquePlan& plan,
                             const Target& terms, bool floatTarget);
     void RunCopy(const FramebufferOGL& target, GLuint source);
+    LightingTermsUsed UsedLightingTerms(const PostFxFrame& frame, const PostFxOpaquePlan& plan) const;
     // Anti-aliasing and the temporal passes, in gfx_opengl_postfx_aa.cpp
-    static const char* SmoothLightingDefines();
-    static const char* SmoothFogDefines();
     void RememberView(const PostFxFrame& frame);
     bool PrevViewMatches(const PostFxFrame& frame) const;
-    Target* BeginHistory(History& h, int width, int height, std::initializer_list<GLenum> formats,
-                         const PostFxFrame& frame, bool& readValid);
-    void SetTemporalUniforms(Program& p, const PostFxFrame& frame, bool historyValid, float blend);
-    LightingTermsUsed UsedLightingTerms(const PostFxFrame& frame, const PostFxOpaquePlan& plan) const;
+    HistoryTargets BeginHistory(History& h, int width, int height, std::initializer_list<GLenum> formats,
+                                const PostFxFrame& frame);
+    void SetTemporalUniforms(Program& p, const PostFxFrame& frame, const Target* history, float blend);
     const Target& SmoothLighting(const PostFxFrame& frame, LightingTermsUsed used);
     GLuint SmoothFog(const PostFxFrame& frame);
     void KeepOpaqueImage(const FramebufferOGL& target);
     GLuint RunTaa(const PostFxFrame& frame, GLuint source);
-    void FinishImage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxWorldPlan& plan, GLuint source,
-                     GLuint bloom);
     void RunFxaa(const PostFxFrame& frame, GLuint source, GLuint fbo);
     void RunSharpen(const PostFxFrame& frame, GLuint source, GLuint fbo);
     bool FloatWritesRoundDown(GLenum format);
     bool MeasureFloatRounding(GLenum format);
     bool EnsureWorldTargets(const FramebufferOGL& target, const PostFxWorldPlan& plan);
     void RunWorldStage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxWorldPlan& plan);
+    void FinishImage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxWorldPlan& plan, GLuint source,
+                     GLuint bloom);
     void RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan);
     // Grass, in gfx_opengl_postfx_grass.cpp
     bool EnsureGroundTargets();

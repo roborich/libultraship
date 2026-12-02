@@ -172,6 +172,14 @@ inline bool PostFxWantsSurfaceNormals(const PostFxParams& p) {
            (s.lightning && p.stormy);
 }
 
+// Moves the image a world -> clip matrix draws by x and y in clip units per unit of w, as TAA's jitter moves the world
+inline void PostFxShiftClip(float viewProj[4][4], float x, float y) {
+    for (int i = 0; i < 4; i++) {
+        viewProj[i][0] += x * viewProj[i][3];
+        viewProj[i][1] += y * viewProj[i][3];
+    }
+}
+
 // The world is drawn a sub-pixel apart each frame, for TAA to gather
 inline bool PostFxWantsJitter(const PostFxParams& p) {
     return p.settings.taa;

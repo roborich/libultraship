@@ -72,6 +72,19 @@ enum PostFxTextureUnit {
     kUnitGroundTex1 = kUnitDepth,
     kUnitGroundColor = kUnitScene,
     kUnitGroundData = kUnitDepth,
+    // The temporal passes' own textures, on units their programs read nothing else from
+    kUnitTerm0 = kUnitLight,
+    kUnitTerm1 = kUnitBounce,
+    kUnitTerm2 = kUnitPointShadow,
+    kUnitTerm3 = kUnitWindowLight,
+    kUnitHistory0 = kUnitGBufferNormal,
+    kUnitHistory1 = kUnitGBufferMaterial,
+    kUnitHistory2 = kUnitGBufferSurfaceNormal,
+    kUnitHistory3 = kUnitGBufferRelief,
+    kUnitHistoryDepth = kUnitKept,
+    kUnitHistorySurface = kUnitKept,
+    kUnitOpaqueImage = kUnitGBufferMaterial,
+    kUnitWorldImage = kUnitGBufferSurfaceNormal,
 };
 
 // Sets how far the bound texture's filtering stretches along a squeezed axis, up to what the driver supports

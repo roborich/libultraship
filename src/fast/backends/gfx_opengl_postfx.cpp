@@ -77,19 +77,18 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uGroundData", kUnitGroundData },
     { "uGrassFloor", kUnitGrassFloor },
     { "uCloudTex", kUnitCloud },
-    // The temporal passes read nothing else from these units
-    { "uTerm0", kUnitLight },
-    { "uTerm1", kUnitBounce },
-    { "uTerm2", kUnitPointShadow },
-    { "uTerm3", kUnitWindowLight },
-    { "uHistory0", kUnitGBufferNormal },
-    { "uHistory1", kUnitGBufferMaterial },
-    { "uHistory2", kUnitGBufferSurfaceNormal },
-    { "uHistory3", kUnitGBufferRelief },
-    { "uHistoryDepth", kUnitKept },
-    { "uHistorySurface", kUnitKept },
-    { "uOpaqueImage", kUnitGBufferMaterial },
-    { "uWorldImage", kUnitGBufferSurfaceNormal },
+    { "uTerm0", kUnitTerm0 },
+    { "uTerm1", kUnitTerm1 },
+    { "uTerm2", kUnitTerm2 },
+    { "uTerm3", kUnitTerm3 },
+    { "uHistory0", kUnitHistory0 },
+    { "uHistory1", kUnitHistory1 },
+    { "uHistory2", kUnitHistory2 },
+    { "uHistory3", kUnitHistory3 },
+    { "uHistoryDepth", kUnitHistoryDepth },
+    { "uHistorySurface", kUnitHistorySurface },
+    { "uOpaqueImage", kUnitOpaqueImage },
+    { "uWorldImage", kUnitWorldImage },
 };
 
 constexpr int kMinShadowMapSize = 512;
@@ -556,9 +555,9 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mGrassFloorProgram{ "grass_floor", PostFxShaders::kGrassFloorVs, PostFxShaders::kGrassFloorFs, 0 },
       mSkyProgram{ "sky", PostFxShaders::kFullscreenVs, PostFxShaders::kSkyFs, kCore | kClouds, SkyShaderDefines() },
       mSmoothLightingProgram{ "smooth_lighting", PostFxShaders::kFullscreenVs, PostFxShaders::kSmoothTermsFs,
-                              kCore | kTemporal, SmoothLightingDefines() },
+                              kCore | kTemporal, PostFxShaders::kSmoothLightingDefines },
       mSmoothFogProgram{ "smooth_fog", PostFxShaders::kFullscreenVs, PostFxShaders::kSmoothTermsFs, kCore | kTemporal,
-                         SmoothFogDefines() },
+                         PostFxShaders::kSmoothFogDefines },
       mTaaProgram{ "taa", PostFxShaders::kFullscreenVs, PostFxShaders::kTaaFs, kCore | kWater | kTemporal },
       mFxaaProgram{ "fxaa", PostFxShaders::kFullscreenVs, PostFxShaders::kFxaaFs, kCore },
       mSharpenProgram{ "sharpen", PostFxShaders::kFullscreenVs, PostFxShaders::kSharpenFs, kCore },
@@ -1046,27 +1045,21 @@ float PostFxOGL::Seconds() const {
 void PostFxOGL::ReleaseIdleTargets() {
     float now = Seconds();
     auto idle = [now](float lastUsed) { return now - lastUsed > kIdleTargetSeconds; };
-    for (Target* t :
-         { &mOpaqueScene, &mWorldScene, &mLighting, &mLit, &mFog, &mPingA, &mPingB, &mGroundMap, &mGrassFloorMap }) {
-        if (t->fbo != 0 && idle(t->lastUsed)) {
-            DestroyTarget(*t);
-        }
-    }
-    for (Target* t : { &mGraded, &mAntiAliased, &mOpaqueCopy }) {
-        if (t->fbo != 0 && idle(t->lastUsed)) {
-            DestroyTarget(*t);
-        }
-    }
-    for (Target& t : mBloomChain) {
+    auto release = [&](Target& t) {
         if (t.fbo != 0 && idle(t.lastUsed)) {
             DestroyTarget(t);
         }
+    };
+    for (Target* t : { &mOpaqueScene, &mWorldScene, &mLighting, &mLit, &mFog, &mPingA, &mPingB, &mGroundMap,
+                       &mGrassFloorMap, &mOpaqueCopy, &mGraded, &mAntiAliased }) {
+        release(*t);
+    }
+    for (Target& t : mBloomChain) {
+        release(t);
     }
     for (History* h : { &mLightingHistory, &mFogHistory, &mTaaHistory }) {
         for (Target& t : h->targets) {
-            if (t.fbo != 0 && idle(t.lastUsed)) {
-                DestroyTarget(t);
-            }
+            release(t);
         }
     }
     for (DepthAtlas* atlas : { &mShadowAtlas, &mPointShadowAtlas, &mSkyAtlas, &mWindowAtlas }) {
@@ -1952,32 +1945,23 @@ void PostFxOGL::RunFinal(const FramebufferOGL& target, GLuint fbo, const PostFxF
     glBindSampler(kUnitShadowRaw, 0);
 }
 
-// The final pass into the game framebuffer, through FXAA and sharpening when they're on
+// The final pass into the game framebuffer, through FXAA and sharpening when they're on. Each pass draws into the next
+// one's source, the last into the game framebuffer.
 void PostFxOGL::FinishImage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxWorldPlan& plan,
                             GLuint source, GLuint bloom) {
-    bool fxaa = plan.fxaa && Ready(mFxaaProgram);
-    bool sharpen = plan.sharpen && Ready(mSharpenProgram);
-    if (fxaa || sharpen) {
-        // The same format as the game framebuffer, so the final pass's dither suits it
-        EnsureTarget(mGraded, mWidth, mHeight, { target.color_format }, false);
-        if (fxaa && sharpen) {
-            EnsureTarget(mAntiAliased, mWidth, mHeight, { target.color_format }, false);
-        }
+    // The same format as the game framebuffer, so the final pass's dither suits it
+    auto ensure = [&](Target& t) {
+        EnsureTarget(t, mWidth, mHeight, { target.color_format }, false);
+        return t.complete;
+    };
+    bool fxaa = plan.fxaa && Ready(mFxaaProgram) && ensure(mGraded);
+    bool sharpen = plan.sharpen && Ready(mSharpenProgram) && ensure(fxaa ? mAntiAliased : mGraded);
+    RunFinal(target, fxaa || sharpen ? mGraded.fbo : target.fbo, frame, plan, source, bloom);
+    if (fxaa) {
+        RunFxaa(frame, mGraded.Color().id, sharpen ? mAntiAliased.fbo : target.fbo);
     }
-    bool chained = (fxaa || sharpen) && mGraded.complete && (!(fxaa && sharpen) || mAntiAliased.complete);
-    if (!chained) {
-        RunFinal(target, target.fbo, frame, plan, source, bloom);
-        return;
-    }
-    RunFinal(target, mGraded.fbo, frame, plan, source, bloom);
-    GLuint image = mGraded.Color().id;
-    if (fxaa && sharpen) {
-        RunFxaa(frame, image, mAntiAliased.fbo);
-        RunSharpen(frame, mAntiAliased.Color().id, target.fbo);
-    } else if (fxaa) {
-        RunFxaa(frame, image, target.fbo);
-    } else {
-        RunSharpen(frame, image, target.fbo);
+    if (sharpen) {
+        RunSharpen(frame, (fxaa ? mAntiAliased : mGraded).Color().id, target.fbo);
     }
 }
 

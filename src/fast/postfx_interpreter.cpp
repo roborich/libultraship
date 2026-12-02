@@ -305,10 +305,7 @@ bool InterpreterPostFx::BuildFrame(int stage, const PostFxParams* params, PostFx
     frame.viewport[3] = rdp->viewport.height;
     // The world's jitter, which its geometry was drawn with, folded in the same way
     JitterClip(frame.viewport[2], frame.viewport[3], frame.jitter);
-    for (int i = 0; i < 4; i++) {
-        viewProj[i][0] += frame.jitter[0] * viewProj[i][3];
-        viewProj[i][1] += frame.jitter[1] * viewProj[i][3];
-    }
+    PostFxShiftClip(viewProj, frame.jitter[0], frame.jitter[1]);
     if (!PostFxSetView(frame, viewProj)) {
         return false;
     }
