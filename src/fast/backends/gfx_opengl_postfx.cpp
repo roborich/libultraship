@@ -541,7 +541,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mLightSourcesProgram{ "light_sources", PostFxShaders::kFullscreenVs, PostFxShaders::kOpaqueCompositeFs,
                             kCore | kLights | kGBuffer | kWindows, kLightSourcesDefines },
       mFogProgram{ "fog", PostFxShaders::kFullscreenVs, PostFxShaders::kFogFs,
-                   kCore | kShadows | kLights | kClouds | kBeams | kWindows },
+                   kCore | kShadows | kLights | kClouds | kBeams | kWindows | kWater },
       mWorldProgram{ "world", PostFxShaders::kFullscreenVs, PostFxShaders::kWorldFs,
                      kCore | kShadows | kLights | kGBuffer | kWater },
       mDofProgram{ "dof", PostFxShaders::kFullscreenVs, PostFxShaders::kDofFs, kCore },
@@ -1850,6 +1850,7 @@ void PostFxOGL::RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan) {
         SetBeamUniforms(p, frame);
     }
     SetWindowUniforms(p, plan.windowShafts ? s.windowShaftStrength : 0.0f);
+    SetWaterUniforms(p, *frame.params);
     DrawFullscreen(mFog.fbo, mFog.Color().width, mFog.Color().height);
 }
 
