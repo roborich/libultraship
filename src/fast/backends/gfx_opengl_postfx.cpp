@@ -1604,11 +1604,26 @@ void PostFxOGL::BindTexture(int unit, GLuint texture) {
     glBindTexture(GL_TEXTURE_2D, texture);
 }
 
-void PostFxOGL::DrawFullscreen(GLuint fbo, int width, int height) {
+void PostFxOGL::BindFullscreen(GLuint fbo, int width, int height) {
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     glViewport(0, 0, width, height);
     glBindVertexArray(mVao);
+}
+
+// Replaces all of fbo's color. Clearing it first spares a tiled GPU loading the old contents into its tiles.
+void PostFxOGL::DrawFullscreen(GLuint fbo, int width, int height) {
+    BindFullscreen(fbo, width, height);
+    glClear(GL_COLOR_BUFFER_BIT);
     glDrawArrays(GL_TRIANGLES, 0, 3);
+}
+
+// Blends over fbo's color
+void PostFxOGL::BlendFullscreen(GLuint fbo, int width, int height, GLenum srcFactor, GLenum dstFactor) {
+    BindFullscreen(fbo, width, height);
+    glEnable(GL_BLEND);
+    glBlendFunc(srcFactor, dstFactor);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glDisable(GL_BLEND);
 }
 
 // How strongly the opaque stage lights with the windows, 0 when the plan leaves them out
@@ -1906,13 +1921,11 @@ GLuint PostFxOGL::RunBloom(GLuint source, float threshold) {
     }
 
     glUseProgram(mBloomUpProgram.id);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_ONE, GL_ONE);
     for (size_t i = mBloomChain.size() - 1; i > 0; i--) {
         BindTexture(kUnitScene, mBloomChain[i].Color().id);
-        DrawFullscreen(mBloomChain[i - 1].fbo, mBloomChain[i - 1].Color().width, mBloomChain[i - 1].Color().height);
+        const Texture& dest = mBloomChain[i - 1].Color();
+        BlendFullscreen(mBloomChain[i - 1].fbo, dest.width, dest.height, GL_ONE, GL_ONE);
     }
-    glDisable(GL_BLEND);
     return mBloomChain[0].Color().id;
 }
 

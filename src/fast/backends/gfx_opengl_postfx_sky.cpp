@@ -297,10 +297,7 @@ void PostFxOGL::RunSkyPass(const FramebufferOGL& target, const PostFxFrame& fram
         params.settings.lightning ? params.lightningFlash * params.settings.lightningStrength * kCloudFlash : 0.0f;
     glUniform3f(p.Loc("uCloudFlash"), kLightningCloudColor[0] * flash, kLightningCloudColor[1] * flash,
                 kLightningCloudColor[2] * flash);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    DrawFullscreen(target.fbo, (int)target.width, (int)target.height);
-    glDisable(GL_BLEND);
+    BlendFullscreen(target.fbo, (int)target.width, (int)target.height, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 }
 
 } // namespace Fast

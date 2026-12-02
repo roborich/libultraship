@@ -71,11 +71,12 @@ const PostFxOGL::Target& PostFxOGL::SmoothLighting(const PostFxFrame& frame, Lig
         return mLighting;
     }
     int width = mLighting.Color().width, height = mLighting.Color().height;
+    // In the terms' own formats. Blending a tenth of a step into 8 bits can leave a term a step or two off, which
+    // doesn't show.
     bool windows = mLighting.colors[3].id != 0;
     HistoryTargets history =
-        windows
-            ? BeginHistory(mLightingHistory, width, height, { GL_RGBA16F, GL_RGBA16F, GL_RGBA16F, GL_RGBA16F }, frame)
-            : BeginHistory(mLightingHistory, width, height, { GL_RGBA16F, GL_RGBA16F, GL_RGBA16F }, frame);
+        windows ? BeginHistory(mLightingHistory, width, height, { GL_RGBA16F, GL_RGBA8, GL_RGBA8, GL_RGBA8 }, frame)
+                : BeginHistory(mLightingHistory, width, height, { GL_RGBA16F, GL_RGBA8, GL_RGBA8 }, frame);
     if (history.write == nullptr) {
         return mLighting;
     }

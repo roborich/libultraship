@@ -235,7 +235,9 @@ class PostFxOGL final : public PostFxBackend {
     Program& OpaqueCompositeProgram(const PostFxSettings& s);
     void SetWaterUniforms(Program& p, const PostFxParams& params);
     void BindTexture(int unit, GLuint texture);
+    void BindFullscreen(GLuint fbo, int width, int height);
     void DrawFullscreen(GLuint fbo, int width, int height);
+    void BlendFullscreen(GLuint fbo, int width, int height, GLenum srcFactor, GLenum dstFactor);
 
     void RunOpaqueStage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
     void ShadeOpaqueWorld(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
