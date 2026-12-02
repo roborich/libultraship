@@ -911,14 +911,18 @@ void PostFxOGL::EnsureCasterBuffers() {
 }
 
 // A render target of the given size with one color texture per format, the first filtered and the rest not
+// Its color targets are these formats, and no more
+bool PostFxOGL::HasFormats(const Target& t, std::initializer_list<GLenum> colorFormats) {
+    size_t used = colorFormats.size();
+    return std::equal(colorFormats.begin(), colorFormats.end(), t.colors.begin(),
+                      [](GLenum format, const Texture& tex) { return tex.format == format; }) &&
+           (used == t.colors.size() || t.colors[used].id == 0);
+}
+
 void PostFxOGL::EnsureTarget(Target& t, int width, int height, std::initializer_list<GLenum> colorFormats,
                              bool withDepth) {
     t.lastUsed = Seconds();
-    size_t used = colorFormats.size();
-    bool sameFormats = std::equal(colorFormats.begin(), colorFormats.end(), t.colors.begin(),
-                                  [](GLenum format, const Texture& tex) { return tex.format == format; }) &&
-                       (used == t.colors.size() || t.colors[used].id == 0);
-    if (t.fbo != 0 && t.Color().width == width && t.Color().height == height && sameFormats) {
+    if (t.fbo != 0 && t.Color().width == width && t.Color().height == height && HasFormats(t, colorFormats)) {
         return;
     }
     if (t.fbo == 0) {
@@ -1976,7 +1980,7 @@ bool PostFxOGL::EnsureWorldTargets(const FramebufferOGL& target, const PostFxWor
     if (plan.worldPass || plan.depthOfField) {
         ensure(mPingA, mWidth, mHeight, { GL_RGBA16F }, false);
     }
-    if (plan.worldPass && plan.depthOfField && !plan.taa) {
+    if (plan.worldPass && plan.depthOfField) {
         ensure(mPingB, mWidth, mHeight, { GL_RGBA16F }, false);
     }
     if (plan.bloom) {

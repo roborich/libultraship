@@ -183,6 +183,7 @@ class PostFxOGL final : public PostFxBackend {
     void RenderWindowMaps(const PostFxFrame& frame);
     void SetWindowUniforms(Program& p, float strength);
     void EnsureCasterBuffers();
+    static bool HasFormats(const Target& t, std::initializer_list<GLenum> colorFormats);
     void EnsureTarget(Target& t, int width, int height, std::initializer_list<GLenum> colorFormats, bool withDepth);
     void EnsureDepthAtlas(DepthAtlas& atlas, int width, int height, const char* what);
     bool EnsureGBuffer(int width, int height, uint32_t samples);

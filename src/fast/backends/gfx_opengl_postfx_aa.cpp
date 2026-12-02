@@ -44,14 +44,14 @@ bool PostFxOGL::PrevViewMatches(const PostFxFrame& frame) const {
 }
 
 // The target this frame writes, or null if it could not be made. readValid: the other one holds last frame's, at
-// this size and from the same view.
+// this size, in these formats and from the same view.
 PostFxOGL::Target* PostFxOGL::BeginHistory(History& h, int width, int height, std::initializer_list<GLenum> formats,
                                            const PostFxFrame& frame, bool& readValid) {
     Target& write = h.targets[mFrame & 1];
     const Target& read = h.targets[(mFrame & 1) ^ 1];
     EnsureTarget(write, width, height, formats, false);
     readValid = h.any && h.written + 1 == mFrame && read.complete && read.Color().width == width &&
-                read.Color().height == height && PrevViewMatches(frame);
+                read.Color().height == height && HasFormats(read, formats) && PrevViewMatches(frame);
     if (!write.complete) {
         return nullptr;
     }
