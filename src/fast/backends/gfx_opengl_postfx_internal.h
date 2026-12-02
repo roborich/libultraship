@@ -62,7 +62,7 @@ enum PostFxTextureUnit {
     kUnitShadowRaw,
     kUnitKept,
     kUnitNoise,
-    kUnitGrassFloor,
+    kUnitFloors,
     kUnitCloud,
     kUnitWindowLight,
     kUnitWindowMap,
@@ -70,6 +70,8 @@ enum PostFxTextureUnit {
     // The grass passes' own textures, on units their programs read nothing else from
     kUnitGroundTex0 = kUnitScene,
     kUnitGroundTex1 = kUnitDepth,
+    kUnitGrowth0 = kUnitLight,
+    kUnitGrowth1 = kUnitBounce,
     kUnitGroundColor = kUnitScene,
     kUnitGroundData = kUnitDepth,
     // The temporal passes' own textures, on units their programs read nothing else from

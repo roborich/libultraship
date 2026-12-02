@@ -319,6 +319,7 @@ struct RDP {
         bool masked;
         bool blended;
         const MaterialMaps* material_maps; // Null without any
+        const Fast::Texture* growth_map;   // Where plants grow on it, null without one
     } loaded_texture[2];
     struct {
         uint8_t fmt;

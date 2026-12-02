@@ -75,7 +75,9 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uGroundTex1", kUnitGroundTex1 },
     { "uGroundColor", kUnitGroundColor },
     { "uGroundData", kUnitGroundData },
-    { "uGrassFloor", kUnitGrassFloor },
+    { "uFloors", kUnitFloors },
+    { "uGrowth0", kUnitGrowth0 },
+    { "uGrowth1", kUnitGrowth1 },
     { "uCloudTex", kUnitCloud },
     { "uTerm0", kUnitTerm0 },
     { "uTerm1", kUnitTerm1 },
@@ -555,9 +557,10 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mBloomUpProgram{ "bloom_up", PostFxShaders::kFullscreenVs, PostFxShaders::kBloomUpFs, 0 },
       mFinalProgram{ "final", PostFxShaders::kFullscreenVs, PostFxShaders::kFinalFs, kCore },
       mCopyProgram{ "copy", PostFxShaders::kFullscreenVs, PostFxShaders::kCopyFs, 0 },
-      mGroundMapProgram{ "ground_map", PostFxShaders::kGroundMapVs, PostFxShaders::kGroundMapFs, 0 },
+      mGroundMapProgram{ "ground_map", PostFxShaders::kGroundMapVs, PostFxShaders::kGroundMapFs, 0,
+                         GrassShaderDefines() },
       mGrassProgram{ "grass", PostFxShaders::kGrassVs, PostFxShaders::kGrassFs, 0, GrassShaderDefines() },
-      mGrassFloorProgram{ "grass_floor", PostFxShaders::kGrassFloorVs, PostFxShaders::kGrassFloorFs, 0 },
+      mFloorProgram{ "floor", PostFxShaders::kFloorVs, PostFxShaders::kFloorFs, 0 },
       mSkyProgram{ "sky", PostFxShaders::kFullscreenVs, PostFxShaders::kSkyFs, kCore | kClouds, SkyShaderDefines() },
       mSmoothLightingProgram{ "smooth_lighting", PostFxShaders::kFullscreenVs, PostFxShaders::kSmoothTermsFs,
                               kCore | kTemporal, PostFxShaders::kSmoothLightingDefines },
@@ -584,7 +587,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                  &mCopyProgram,
                  &mGroundMapProgram,
                  &mGrassProgram,
-                 &mGrassFloorProgram,
+                 &mFloorProgram,
                  &mSkyProgram,
                  &mSmoothLightingProgram,
                  &mSmoothFogProgram,
@@ -662,6 +665,17 @@ void PostFxOGL::UploadMaterialMap(const TextureMipLevel* levels, size_t count) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     PostFxSetAnisotropy(kMaterialMapAnisotropy);
+}
+
+// Nearest texels: a growth map's kinds are codes, which filtering would blend into other kinds
+void PostFxOGL::UploadGrowthMap(const TextureMipLevel& level) {
+    if (level.width == 0 || level.height == 0) {
+        return;
+    }
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, level.width, level.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, level.rgba);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 }
 
 void PostFxOGL::SetMaterialMapWrap(int slot, uint8_t cms, uint8_t cmt) {
@@ -1055,8 +1069,8 @@ void PostFxOGL::ReleaseIdleTargets() {
             DestroyTarget(t);
         }
     };
-    for (Target* t : { &mOpaqueScene, &mWorldScene, &mLighting, &mLit, &mFog, &mPingA, &mPingB, &mGroundMap,
-                       &mGrassFloorMap, &mOpaqueCopy, &mGraded, &mAntiAliased }) {
+    for (Target* t : { &mOpaqueScene, &mWorldScene, &mLighting, &mLit, &mFog, &mPingA, &mPingB, &mGroundMap, &mFloorMap,
+                       &mOpaqueCopy, &mGraded, &mAntiAliased }) {
         release(*t);
     }
     for (Target& t : mBloomChain) {

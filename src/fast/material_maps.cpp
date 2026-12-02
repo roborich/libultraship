@@ -368,8 +368,32 @@ std::optional<MipChain> MaterialMapCache::TakeMips(const MaterialMaps& maps, boo
     return std::nullopt;
 }
 
+const Fast::Texture* MaterialMapCache::FindGrowthMap(std::string_view texPath) {
+    if (texPath.empty()) {
+        return nullptr;
+    }
+    auto it = mGrowthMaps.find(texPath);
+    if (it == mGrowthMaps.end()) {
+        auto resources = Ship::Context::GetRawInstance()->GetResourceManager();
+        std::string path(texPath);
+        GrowthEntry entry;
+        entry.loading = resources->LoadResourceAsync(path + "_g", false, BS::pr::low);
+        it = mGrowthMaps.emplace(std::move(path), std::move(entry)).first;
+    }
+    GrowthEntry& entry = it->second;
+    if (entry.loading.valid()) {
+        if (!IsReady(entry.loading)) {
+            return nullptr;
+        }
+        entry.map = LoadedMap(entry.loading);
+        entry.loading = {};
+    }
+    return entry.map.get();
+}
+
 void MaterialMapCache::Clear() {
     mEntries.clear();
+    mGrowthMaps.clear();
 }
 
 } // namespace Fast

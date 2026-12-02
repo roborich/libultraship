@@ -28,6 +28,8 @@ class PostFxBackend {
     // Material maps have detail finer than the screen shows, so they keep their whole mip chain (largest level first)
     // and are filtered across it. Both act on the texture the backend last selected in that slot.
     virtual void UploadMaterialMap(const TextureMipLevel* levels, size_t count) = 0;
+    // A growth map into the selected texture, without mip levels, sampled texel by texel
+    virtual void UploadGrowthMap(const TextureMipLevel& level) = 0;
     virtual void SetMaterialMapWrap(int slot, uint8_t cms, uint8_t cmt) = 0;
     // What the heights of texture `tex`'s selected normal map hold
     virtual void SetNormalMapHeights(int tex, const NormalMapHeights& heights) = 0;

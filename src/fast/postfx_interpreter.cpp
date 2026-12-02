@@ -3,6 +3,7 @@
 #include "fast/interpreter.h"
 #include "fast/postfx_backend.h"
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -195,6 +196,7 @@ void InterpreterPostFx::EndWorld(const PostFxParams* params) {
 
 // The ground this world drew, mapped for the next world's grass, which only grows from the world just before it
 void InterpreterPostFx::MapGround(const PostFxFrame* frame) {
+    UploadPendingGrowthMaps();
     mGroundMapped = frame != nullptr && PostFxWantsGrass(*frame->params);
     if (mGroundMapped) {
         mBackend->PreparePostFxGrass(*frame);
@@ -222,7 +224,7 @@ void InterpreterPostFx::BeginWorld(const PostFxParams* params) {
     BeginJitter(params);
     mFramesSinceWorld = 0;
     mMapUploadsThisWorld = 0;
-    if (!mCapture.MaterialMapsOn()) {
+    if (!mCapture.MaterialMapsOn() && !mCapture.CapturingGround()) {
         ClearMaterialMaps();
     } else if (mWorldCount % kMapTextureSweepWorlds == 0) {
         ReleaseIdleMapTextures();
@@ -346,13 +348,21 @@ bool InterpreterPostFx::IsGround(const LoadedVertex* v1, const LoadedVertex* v2,
 void InterpreterPostFx::AddGround(const PostFxTriangle& tri, const bool usedTextures[2], PostFxGroundVertex verts[3]) {
     const RenderingState& state = mGfx.mRenderingState;
     uint32_t textures[2] = {};
+    uint32_t growth[2] = {};
+    uint8_t wrap[2][2] = {};
     for (int i = 0; i < 2; i++) {
         if (usedTextures[i] && state.mTextures[i] != nullptr) {
-            textures[i] = state.mTextures[i]->second.texture_id;
+            const TextureCacheValue& texture = state.mTextures[i]->second;
+            textures[i] = texture.texture_id;
+            growth[i] = GrowthTexture(mGfx.mRdp->loaded_texture[i].growth_map);
+            wrap[i][0] = texture.cms;
+            wrap[i][1] = texture.cmt;
         }
     }
     if (textures[0] == 0) {
         std::swap(textures[0], textures[1]);
+        std::swap(growth[0], growth[1]);
+        std::swap(wrap[0], wrap[1]);
         for (int i = 0; i < 3; i++) {
             std::swap(verts[i].uv[0], verts[i].uv[1]);
         }
@@ -360,19 +370,68 @@ void InterpreterPostFx::AddGround(const PostFxTriangle& tri, const bool usedText
     if (textures[0] == 0) {
         return;
     }
-    mCapture.AddGround(GroundMaterial(*mGfx.mRdp, textures, !tri.opaqueSurface), verts);
+    PostFxGroundMaterial material = GroundMaterial(*mGfx.mRdp, textures, !tri.opaqueSurface);
+    // Texture 1 counts only where the combiner mixes it in
+    for (int i = 0; i < 2; i++) {
+        material.growth[i] = material.textures[i] != 0 ? growth[i] : 0;
+        std::copy(wrap[i], wrap[i] + 2, material.wrap[i]);
+    }
+    mCapture.AddGround(material, verts);
+}
+
+// A growth map's GL texture. One not uploaded yet waits for the world's end, since uploading flushes the draws, which
+// would take the triangle being captured with them.
+uint32_t InterpreterPostFx::GrowthTexture(const Fast::Texture* map) {
+    if (map == nullptr) {
+        return 0;
+    }
+    auto it = mMapTextures.find(map->ImageData);
+    if (it == mMapTextures.end()) {
+        if (std::find(mPendingGrowthMaps.begin(), mPendingGrowthMaps.end(), map) == mPendingGrowthMaps.end()) {
+            mPendingGrowthMaps.push_back(map);
+        }
+        return 0;
+    }
+    it->second.lastUsedWorld = mWorldCount;
+    return it->second.id;
+}
+
+// Uploaded whole, without mip levels: grass reads single texels of them, at the ground's own scale
+void InterpreterPostFx::UploadPendingGrowthMaps() {
+    for (const Fast::Texture* map : mPendingGrowthMaps) {
+        if (mMapUploadsThisWorld == kMapUploadsPerWorld) {
+            break;
+        }
+        mGfx.Flush();
+        uint32_t id = mGfx.mRapi->NewTexture();
+        mGfx.mRapi->SelectTexture(SHADER_NORMAL_TEXTURE(0), id);
+        const TextureMipLevel level = { map->ImageData, map->Width, map->Height };
+        mBackend->UploadGrowthMap(level);
+        mBoundMaps[0] = {};
+        mMapUploadsThisWorld++;
+        mMapTextures.emplace(map->ImageData, MapTextureEntry{ id, mWorldCount });
+    }
+    mPendingGrowthMaps.clear();
 }
 
 const MaterialMaps* InterpreterPostFx::FindMaterialMaps(std::string_view texPath) {
     return mCapture.MaterialMapsOn() ? mMaterialMaps.Find(texPath) : nullptr;
 }
 
+// Only the ground grass grows from reads them
+const Fast::Texture* InterpreterPostFx::FindGrowthMap(std::string_view texPath) {
+    return mCapture.CapturingGround() ? mMaterialMaps.FindGrowthMap(texPath) : nullptr;
+}
+
 // Loaded textures point into the cache, and the maps' GL textures are keyed by its pixels
 void InterpreterPostFx::ClearMaterialMaps() {
     ReleaseMapTextures();
     mMaterialMaps.Clear();
-    mGfx.mRdp->loaded_texture[0].material_maps = nullptr;
-    mGfx.mRdp->loaded_texture[1].material_maps = nullptr;
+    mPendingGrowthMaps.clear();
+    for (int i = 0; i < 2; i++) {
+        mGfx.mRdp->loaded_texture[i].material_maps = nullptr;
+        mGfx.mRdp->loaded_texture[i].growth_map = nullptr;
+    }
 }
 
 // Opaque world surfaces fill the post-fx G-buffer while one is attached. Lit ones write their models' normals, and

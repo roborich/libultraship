@@ -214,12 +214,14 @@ typedef struct PostFxParams {
     uint32_t billboardMtxBytes;
     // The matrix the scene's rooms are drawn with. Upward-facing surfaces drawn with it are the ground grass grows on.
     const void* groundMtx;
-    // The scene's floors the game treats as grass (its footsteps rustle on them), x y z per corner, 3 corners each.
-    // Grass only grows on drawn ground lying on one of them.
-    const float* grassFloorTris;
-    int32_t numGrassFloorTris;
-    uint32_t grassFloorsVersion; // Changes whenever the floors do, so ground mapped from earlier ones goes unused
-    float playerPos[3];          // Where blades of grass bend away from
+    // The scene's floors, 3 corners each: x, y, z, then 1 on a floor the game treats as grass (its footsteps rustle
+    // on it) or 0. Grass only grows on drawn ground lying on a grass floor, or on any floor where the ground's growth
+    // map says so.
+    const float* floorTris;
+    int32_t numFloorTris;
+    int32_t numGrassFloorTris; // Of them
+    uint32_t floorsVersion;    // Changes whenever the floors do, so ground mapped from earlier ones goes unused
+    float playerPos[3];        // Where blades of grass bend away from
 
     float lightDir[3]; // Unit vector pointing toward the sun/moon, world space
     float lightColor[3];

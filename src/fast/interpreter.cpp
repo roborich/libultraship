@@ -2722,6 +2722,7 @@ void Interpreter::GfxDpLoadBlock(uint8_t tile, uint32_t uls, uint32_t ult, uint3
         mRdp->loaded_texture[mRdp->texture_tile[tile].tmem_index].blended = false;
     }
     mRdp->loaded_texture[mRdp->texture_tile[tile].tmem_index].material_maps = mPostFx->FindMaterialMaps(texPath);
+    mRdp->loaded_texture[mRdp->texture_tile[tile].tmem_index].growth_map = mPostFx->FindGrowthMap(texPath);
 
     mRdp->textures_changed[mRdp->texture_tile[tile].tmem_index] = true;
 }
@@ -2793,6 +2794,7 @@ void Interpreter::GfxDpLoadTile(uint8_t tile, uint32_t uls, uint32_t ult, uint32
         mRdp->loaded_texture[mRdp->texture_tile[tile].tmem_index].blended = false;
     }
     mRdp->loaded_texture[mRdp->texture_tile[tile].tmem_index].material_maps = mPostFx->FindMaterialMaps(texPath);
+    mRdp->loaded_texture[mRdp->texture_tile[tile].tmem_index].growth_map = mPostFx->FindGrowthMap(texPath);
 
     mRdp->texture_tile[tile].uls = uls;
     mRdp->texture_tile[tile].ult = ult;

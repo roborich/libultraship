@@ -4,22 +4,26 @@
 
 namespace Fast::PostFxShaders {
 
-// The scene's grass floors from straight above, the highest where they overlap: where grass may grow, and at what
-// height. Floors under water grow none.
-static const char* kGrassFloorVs = R"(
-in vec3 aPos;
+// The scene's floors from straight above, the highest where they overlap: where grass may grow, and at what height.
+// Grass floors' heights (r), every floor's (g). Floors under water grow none.
+static const char* kFloorVs = R"(
+in vec4 aPos; // xyz, then 1 on a grass floor
 uniform vec3 uMapCenter;
 uniform float uMapHalfSize;
 out vec3 vWorld;
+out float vGrass;
 void main() {
-    vWorld = aPos;
+    vWorld = aPos.xyz;
+    vGrass = aPos.w;
     gl_Position = vec4((aPos.xz - uMapCenter.xz) / uMapHalfSize, 0.0, 1.0);
 }
 )";
 
-static const char* kGrassFloorFs = R"(
+static const char* kFloorFs = R"(
 in vec3 vWorld;
+in float vGrass;
 uniform vec3 uMapCenter;
+uniform float uNoFloor;
 uniform int uNumWater;
 uniform vec4 uWaterRect[16];
 uniform float uWaterY[16];
@@ -31,7 +35,8 @@ void main() {
             discard;
         }
     }
-    oFloor = vec4(vWorld.y - uMapCenter.y, 0.0, 0.0, 0.0);
+    float height = vWorld.y - uMapCenter.y;
+    oFloor = vec4(vGrass > 0.5 ? height : uNoFloor, height, 0.0, 0.0);
 }
 )";
 
@@ -58,9 +63,13 @@ void main() {
 }
 )";
 
-// Color: the lit ground's color where it is grassy, weighted by how grassy (rgb), and how much of the texel this
-// surface covers (a). Data: height (r), how grassy (g), coverage (a). Overlays blend over what is below them, so a
-// dirt path drawn over a grass floor clears the grass under it.
+// Color: the lit ground's color, weighted by how grassy (rgb), and how much of the texel this surface covers (a).
+// Data: height (r), how grassy (g), the share of clumps a growth map grows (b), and on solid ground whether its
+// growth map says where grass grows (a). Overlays blend their color, g and b over what is below them, so a dirt path
+// drawn over a grass floor clears the grass under it.
+// Without a growth map, the ground must lie on a grass floor, and its green texels are the grass. With one, any floor
+// will do and the map says where grass grows; the ground's color is weighted by how green it is, a little even where
+// it isn't, so that bare ground's own color is kept and the green around it outweighs it.
 static const char* kGroundMapFs = R"(
 in vec2 vUv0;
 in vec2 vUv1;
@@ -68,33 +77,62 @@ in vec3 vShade;
 in float vHeight;
 uniform sampler2D uGroundTex0;
 uniform sampler2D uGroundTex1;
+uniform sampler2D uGrowth0;
+uniform sampler2D uGrowth1;
 uniform float uHasTex1;
+uniform vec2 uHasGrowth; // Texture 0's and 1's
 uniform float uShare;
 uniform vec3 uTint;
 uniform float uOverlay;
-uniform sampler2D uGrassFloor;
+uniform sampler2D uFloors;
 layout(location = 0) out vec4 oColor;
 layout(location = 1) out vec4 oData;
 
-// How far the drawn ground may lie from the grass floor under it, which the game's collision only roughly follows
+// How far the drawn ground may lie from the floor under it, which the game's collision only roughly follows
 const float FLOOR_MATCH = 30.0;
+// The kind code a growth map gives lawn grass
+const int KIND_LAWN = 0;
 
 // On a floor the game calls grass, its green texels are the grass; dirt paths drawn over it lean red
 float Grassiness(vec3 c) {
     return smoothstep(-0.005, 0.04, c.g - max(c.r, c.b));
 }
 
+// A growth map texel holds two plants, each an amount and a kind: red and green, blue and alpha
+float LawnAmount(vec4 texel) {
+    ivec2 kinds = ivec2(texel.ga * 255.0 + 0.5);
+    float first = kinds.x == KIND_LAWN ? texel.r : 0.0;
+    float second = kinds.y == KIND_LAWN ? texel.b : 0.0;
+    return 1.0 - (1.0 - first) * (1.0 - second);
+}
+
+// Mixed as the textures are. A texture without a map takes the other's.
+float GrowthAmount() {
+    float a0 = uHasGrowth.x > 0.5 ? LawnAmount(texture(uGrowth0, vUv0)) : 0.0;
+    float a1 = uHasGrowth.y > 0.5 ? LawnAmount(texture(uGrowth1, vUv1)) : 0.0;
+    if (uHasGrowth.x > 0.5 && uHasGrowth.y > 0.5) {
+        return mix(a0, a1, uShare);
+    }
+    return uHasGrowth.x > 0.5 ? a0 : a1;
+}
+
 void main() {
-    if (abs(vHeight - texelFetch(uGrassFloor, ivec2(gl_FragCoord.xy), 0).r) > FLOOR_MATCH) {
+    bool grows = uHasGrowth.x > 0.5 || uHasGrowth.y > 0.5;
+    vec2 floors = texelFetch(uFloors, ivec2(gl_FragCoord.xy), 0).rg;
+    if (abs(vHeight - (grows ? floors.g : floors.r)) > FLOOR_MATCH) {
         discard;
     }
     vec4 t0 = texture(uGroundTex0, vUv0);
     vec4 t1 = uHasTex1 > 0.5 ? texture(uGroundTex1, vUv1) : t0;
     vec3 albedo = mix(t0.rgb, t1.rgb, uShare) * uTint;
-    float cover = uOverlay > 0.5 ? t0.a : 1.0;
-    float grass = Grassiness(albedo) * cover;
-    oColor = vec4(albedo * vShade * grass, cover);
-    oData = vec4(vHeight, grass, 0.0, cover);
+    bool overlay = uOverlay > 0.5;
+    float cover = overlay ? t0.a : 1.0;
+    float grass = Grassiness(albedo);
+    float weight = (grows ? mix(GROWTH_COLOR_FLOOR, 1.0, grass) : grass) * cover;
+    float amount = grows ? GrowthAmount() * cover : 0.0;
+    oColor = vec4(albedo * vShade * weight, cover);
+    // An overlay's alpha is what it blends by; its own isn't kept
+    oData = vec4(vHeight, weight, amount, overlay ? cover : (grows ? 1.0 : 0.0));
 }
 )";
 
@@ -143,6 +181,13 @@ const float MAX_SLOPE_STEP = 8.0;
 const vec2 PUSH_RANGE = vec2(10.0, 40.0);
 const float PUSH_HEIGHT = 40.0;
 const float PUSH_STRENGTH = 1.2;
+// On ground with a growth map, its amount is the share of clumps that grow, and poorer ground grows them a little
+// smaller, by up to this much
+const float POOR_GROUND_SHRINK = 0.3;
+// Grass on such ground that isn't green itself takes the color of the green around it: map texels on rings this many
+// texels out
+const float NEAR_RINGS[2] = float[2](3.0, 7.0);
+const int NEAR_RING_TAPS = 8;
 
 struct Clump {
     vec2 cellKey;
@@ -206,6 +251,34 @@ float HeightAt(ivec2 texel) {
     return texelFetch(uGroundData, texel, 0).r;
 }
 
+// The ground around a texel, its colors weighted as the ground map weighs them and their weights summed: the green
+// among it outweighs the rest
+vec4 NearGround(ivec2 texel) {
+    ivec2 last = textureSize(uGroundColor, 0) - 1;
+    vec4 sum = vec4(0.0);
+    for (int ring = 0; ring < 2; ring++) {
+        for (int i = 0; i < NEAR_RING_TAPS; i++) {
+            float angle = (float(i) + 0.5 * float(ring)) * 6.2832 / float(NEAR_RING_TAPS);
+            ivec2 at = clamp(texel + ivec2(round(vec2(cos(angle), sin(angle)) * NEAR_RINGS[ring])), ivec2(0), last);
+            sum += vec4(texelFetch(uGroundColor, at, 0).rgb, texelFetch(uGroundData, at, 0).g);
+        }
+    }
+    return sum;
+}
+
+// The map's color at a texel, weighted as the ground map weighs it. Ground with a growth map that isn't green leans
+// to the color of the green ground around it.
+vec3 GroundColor(ivec2 texel, float weight, bool growthMapped) {
+    vec3 own = texelFetch(uGroundColor, texel, 0).rgb / max(weight, 1e-3);
+    float green = clamp((weight - GROWTH_COLOR_FLOOR) / (1.0 - GROWTH_COLOR_FLOOR), 0.0, 1.0);
+    float ownShare = smoothstep(0.3, 0.8, green);
+    if (!growthMapped || ownShare >= 1.0) {
+        return own;
+    }
+    vec4 near = NearGround(texel);
+    return mix(near.rgb / max(near.a, 1e-3), own, ownShare);
+}
+
 // Flat along an axis whose neighbour is off the ground (an edge) or far from it (a step)
 vec3 GroundNormal(ivec2 texel) {
     float texelWorld = 2.0 * uMapHalfSize / float(textureSize(uGroundData, 0).x);
@@ -256,8 +329,14 @@ void main() {
         data = texelFetch(uGroundData, texel, 0);
     }
     float grass = data.g;
+    float amount = data.b;
+    bool growthMapped = data.a > 0.5 || amount > 0.0;
+    float fill = growthMapped ? amount : grass;
+    float chance = growthMapped ? amount : smoothstep(0.3, 0.7, grass);
+    float poorness = 1.0 - amount;
+    float fullness = growthMapped ? 1.0 - POOR_GROUND_SHRINK * poorness * poorness : smoothstep(0.3, 0.8, grass);
     // Large clumps grow wherever the ground is grassy, however sparse the grass around them
-    bool grows = clump.large ? grass >= 0.5 : clump.hash.z < uDensity * smoothstep(0.3, 0.7, grass);
+    bool grows = clump.large ? fill >= 0.5 : clump.hash.z < uDensity * chance;
     if (data.r < NO_GROUND || !grows || reachFade <= 0.0 || blade >= BladeCount(dist, clump.large)) {
         Collapse();
         return;
@@ -265,7 +344,7 @@ void main() {
     vec3 base = vec3(clump.root.x, uMapCenter.y + data.r, clump.root.y);
     vec3 groundNormal = GroundNormal(texel);
     // Weighted by how grassy, so dividing it out leaves the grass's own color
-    vec3 groundColor = texelFetch(uGroundColor, texel, 0).rgb / max(grass, 1e-3);
+    vec3 groundColor = GroundColor(texel, grass, growthMapped);
 
     // This vertex's row up the blade (t, root to tip) and its side across it, 0 at the point
     int k = clamp(gl_VertexID % BLADE_VERTS - 1, 0, BLADE_POINTS - 1);
@@ -274,7 +353,7 @@ void main() {
 
     vec4 bladeHash = Hash4(clump.cellKey * 1.37 + float(blade) * 17.13);
     float clumpScale = uHeight * (0.65 + 0.7 * clump.hash.w) * PatchScale(clump.root) *
-                       (clump.large ? uLargeSize : 1.0) * smoothstep(0.3, 0.8, grass) * reachFade;
+                       (clump.large ? uLargeSize : 1.0) * fullness * reachFade;
     float len = clumpScale * (0.55 + 0.6 * bladeHash.x);
     float width = len * (0.09 + 0.06 * bladeHash.y) * uWidth;
     float angle = float(blade) * GOLDEN_ANGLE + clump.hash.x * 6.2832;

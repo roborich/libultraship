@@ -57,6 +57,7 @@ class PostFxOGL final : public PostFxBackend {
     bool WantsFloatGameFramebuffer() override;
     void SetFramebufferFloat(int fbId, bool enable) override;
     void UploadMaterialMap(const TextureMipLevel* levels, size_t count) override;
+    void UploadGrowthMap(const TextureMipLevel& level) override;
     void SetMaterialMapWrap(int slot, uint8_t cms, uint8_t cmt) override;
     void SetNormalMapHeights(int tex, const NormalMapHeights& heights) override;
 
@@ -271,7 +272,7 @@ class PostFxOGL final : public PostFxBackend {
     // Grass, in gfx_opengl_postfx_grass.cpp
     bool EnsureGroundTargets();
     bool RenderGroundMap(const PostFxFrame& frame);
-    void DrawGrassFloors(const PostFxParams& params);
+    void DrawFloors(const PostFxParams& params);
     void DrawSolidGround(const PostFxFrame& frame);
     void DrawGroundOverlays(const PostFxFrame& frame);
     void DrawGroundBatches(const PostFxFrame& frame, bool overlays);
@@ -309,7 +310,7 @@ class PostFxOGL final : public PostFxBackend {
     Program mCopyProgram;
     Program mGroundMapProgram;
     Program mGrassProgram;
-    Program mGrassFloorProgram;
+    Program mFloorProgram;
     Program mSkyProgram;
     Program mSmoothLightingProgram;
     Program mSmoothFogProgram;
@@ -417,7 +418,7 @@ class PostFxOGL final : public PostFxBackend {
     // height, grassiness and coverage
     Target mGroundMap;
     // The scene's grass floors from straight above: their height, under the ground map's center
-    Target mGrassFloorMap;
+    Target mFloorMap;
     bool mGroundMapValid = false;
     uint32_t mGroundMapFloorsVersion = 0; // The grass floors the map was drawn with
     float mGroundMapCenter[3] = {};
@@ -431,8 +432,9 @@ class PostFxOGL final : public PostFxBackend {
     } mGroundTiles;
     GLuint mGroundVao = 0;
     GLuint mGroundVbo = 0;
-    GLuint mGrassFloorVao = 0;
-    GLuint mGrassFloorVbo = 0;
+    GLuint mFloorVao = 0;
+    GLuint mFloorVbo = 0;
+    uint32_t mFloorsUploaded = 0;   // Version of the floors in mFloorVbo, 0 for none
     std::vector<float> mGrassTiles; // World x and z of each tile of cells grass may grow in this frame
 
     std::unique_ptr<PostFxDevTools> mDevTools;

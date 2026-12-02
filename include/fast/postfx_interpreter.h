@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 #include "fast/material_maps.h"
 #include "fast/postfx_capture.h"
@@ -87,6 +88,7 @@ class InterpreterPostFx {
         return mCapture.CapturingCasters() || mCapture.CapturingGround() || mGBufferFb >= 0;
     }
     const MaterialMaps* FindMaterialMaps(std::string_view texPath);
+    const Fast::Texture* FindGrowthMap(std::string_view texPath);
     void ClearMaterialMaps();
     void OnShaderCacheClear() {
         mPrevMaterialProgram = {};
@@ -127,6 +129,8 @@ class InterpreterPostFx {
     void BindMaterialMap(int slot, uint32_t texture, uint8_t cms, uint8_t cmt);
     void ForgetBoundMaps();
     uint32_t MapTexture(const MaterialMaps& maps, bool specular, bool mayUpload);
+    uint32_t GrowthTexture(const Fast::Texture* map);
+    void UploadPendingGrowthMaps();
     void ReleaseIdleMapTextures();
     void ReleaseMapTextures();
     int GameFb() const;
@@ -157,6 +161,7 @@ class InterpreterPostFx {
         uint32_t lastUsedWorld;
     };
     std::unordered_map<const uint8_t*, MapTextureEntry> mMapTextures;
+    std::vector<const Fast::Texture*> mPendingGrowthMaps; // The world's ground drew them before they were uploaded
     struct BoundMap {
         uint32_t id = 0;
         uint8_t cms = 0, cmt = 0;
