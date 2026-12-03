@@ -677,6 +677,7 @@ void PostFxOGL::SetVineUniforms(Program& p, const PostFxFrame& frame) {
     glUniform3fv(p.Loc("uAmbientColor"), 1, frame.params->ambientColor);
     glUniform3fv(p.Loc("uLightColor"), 1, frame.params->lightColor);
     glUniform3fv(p.Loc("uLightDir"), 1, frame.params->lightDir);
+    glUniform1f(p.Loc("uOnWall"), 1.0f);
 }
 
 // The program's uniforms are set; its instances go to the bound buffer and draw a wall batch at a time

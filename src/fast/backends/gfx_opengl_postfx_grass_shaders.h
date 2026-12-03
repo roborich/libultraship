@@ -840,8 +840,9 @@ const float PETIOLE = 0.35;             // The stem's length, as a share of the 
 const float CUP = 0.2;                  // How far forward of its middle a half's edge lies, for each unit across
 // The two halves' shades, around the grass's own: the lower, which the cup turns to the sky, and the upper
 const vec2 HALF_SHADES = vec2(1.08, 0.8);
-// Leaves are lit as the wall they lie on is: their normals lean this far toward its. Turned up as grass's are, the shadow
-// map's lookup, which allows less for error the more squarely a surface faces the sun, finds them behind the wall.
+// Vines take the sun's shadows as the wall they lie on does: their normals lean this far toward its, and they mark
+// themselves as plants on walls. Turned up as grass's are, the shadow map's lookup, which allows less for error the
+// more squarely a surface faces the sun, would find them behind the wall.
 const float WALL_SHARE = 0.8;
 // Grown leaves are much the same size. Only the newest, within this many leaf sizes of a stem's end, are smaller,
 // down to this share of the rest's at its very end.
@@ -996,7 +997,7 @@ void VineStalk(int stem, int vertex, vec3 light) {
     vec3 across = normalize(cross(plant.normal, tangent));
     vec3 pos = center + across * side * StemWidth(stem, s) * 0.5 + plant.normal * STALK_STANDOFF;
     float shade = (1.0 - 0.3 * abs(side)) * 0.9;
-    Emit(pos, light * STALK_TONE * shade, LeafNormal(across, tangent, side, pos, plant.normal, 0.3));
+    Emit(pos, light * STALK_TONE * shade, LeafNormal(across, tangent, side, pos, plant.normal, WALL_SHARE));
 }
 
 // Which stem a leaf grows on and where along it: the main stem's first, then each branch's
@@ -1059,10 +1060,10 @@ bool PlaceLeaf(int leaf, float scale, out Leaf l) {
     return true;
 }
 
-// How far the wind has a leaf's tip pulled from where it rests, in leaf lengths, a little off the wall as well and never
-// into it. Without bounce a leaf sways with the grass's wind, both ways past rest as the grass does. With it, the wind
-// always pulls leaves along its way, harder as the grass's gusts that way, and each bounces between rest and that pull
-// at its own rate and time.
+// How far the wind has a leaf's tip pulled from where it rests, in leaf lengths, a little off the wall as well and
+// never into it. Without bounce a leaf sways with the grass's wind, both ways past rest as the grass does. With it,
+// the wind always pulls leaves along its way, harder as the grass's gusts that way, and each bounces between rest and
+// that pull at its own rate and time.
 vec3 LeafPull(Leaf l) {
     vec4 h = Hash4(l.hash.xy * 9.7 + 1.3);
     vec3 sway = Wind(l.node);
@@ -1162,6 +1163,7 @@ in vec3 vColor;
 in vec3 vNormal;
 in float vFog;
 uniform vec3 uFogColor;
+uniform float uOnWall; // Plants on walls, lit as their wall is
 uniform float uFogOn;
 layout(location = 0) out vec4 oColor;
 layout(location = 1) out vec4 oNormal;
@@ -1174,7 +1176,7 @@ void main() {
     oNormal = vec4(0.0);
     oMaterial = vec4(0.0);
     // The marker tells the lighting the normal already faces the right way, which it can't tell from depth on blades
-    oSurfaceNormal = vec4(normalize(vNormal) * 0.5 + 0.5, GRASS_NORMAL_ALPHA);
+    oSurfaceNormal = vec4(normalize(vNormal) * 0.5 + 0.5, uOnWall > 0.5 ? WALL_PLANT_NORMAL_ALPHA : GRASS_NORMAL_ALPHA);
     oRelief = vec4(0.0);
 }
 )";

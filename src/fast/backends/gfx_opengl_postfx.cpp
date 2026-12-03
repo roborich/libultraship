@@ -65,7 +65,8 @@ constexpr const char* kVersionHeader = "#version 300 es\nprecision highp float;\
 constexpr const char* kVersionHeader = "#version 330 core\n#define DEPTH_SCALE 1.0\n";
 #endif
 // The surface normal alpha grass marks its normals with in the G-buffer (exact in its 2 alpha bits)
-constexpr const char* kSharedDefines = "#define GRASS_NORMAL_ALPHA (2.0 / 3.0)\n";
+constexpr const char* kSharedDefines = "#define GRASS_NORMAL_ALPHA (2.0 / 3.0)\n"
+                                       "#define WALL_PLANT_NORMAL_ALPHA (1.0 / 3.0)\n";
 // Shadow casters behind a plane, or less than a world unit past it, are dropped
 constexpr const char* kKeepPlaneDefines = "#define KEEP_PLANE 1\n#define KEEP_MARGIN 1.0\n";
 // The opaque composite marks the local lights instead of shading the scene with them

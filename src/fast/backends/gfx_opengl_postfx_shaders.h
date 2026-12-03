@@ -515,7 +515,9 @@ GBufferTexel GBufferAt(ivec2 p) {
 // The normal the surface is lit with. Lit models have their own, smooth across their faces, where the one from depth
 // is flat on each face and would show every one of them. Double-sided faces seen from behind have theirs turned away,
 // so it is turned to the side the flat one faces. Grass, too thin for a normal from depth, writes one already turned
-// (alpha GRASS_NORMAL_ALPHA, where other surfaces write 1). litModel is set where the normal is the model's.
+// (alpha GRASS_NORMAL_ALPHA, where other surfaces write 1). So do plants on walls (WALL_PLANT_NORMAL_ALPHA), which are
+// lit as their wall is: without a model's own shading, so turned from the sun they are in shadow. litModel is set
+// where the normal is a model's, whose shading darkens faces turned from the sun.
 vec3 SurfaceNormal(sampler2D depthTex, ivec2 p, vec4 pos, out bool litModel) {
     vec4 model = uSurfaceNormalsValid > 0.5 ? texelFetch(uGBufferSurfaceNormal, p, 0) : vec4(0.0);
     vec3 n = model.rgb * 2.0 - 1.0;
@@ -525,6 +527,10 @@ vec3 SurfaceNormal(sampler2D depthTex, ivec2 p, vec4 pos, out bool litModel) {
         return ReconstructNormal(depthTex, p, pos);
     }
     n *= inversesqrt(len2);
+    if (abs(model.a - WALL_PLANT_NORMAL_ALPHA) < 0.1) {
+        litModel = false;
+        return n;
+    }
     if (abs(model.a - GRASS_NORMAL_ALPHA) < 0.1) {
         return n;
     }
