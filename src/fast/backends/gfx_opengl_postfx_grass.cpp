@@ -57,6 +57,16 @@ static_assert(kGrassBladeRows == 3);
 // Moss on walls: a clump to about every cell's area of a triangle, scattered evenly over it. The triangles' corners go
 // to the shader in a float texture this many texels wide, three texels a corner.
 constexpr float kWallMossCellArea = (kGrassTileSize / kMossTileCells) * (kGrassTileSize / kMossTileCells);
+// Vines: a spot that may root one to about every cell's area of a triangle. Each is three stalks (the main one and two
+// branches) of kVineRows rows, then its leaves, every one a triangle strip.
+constexpr float kVineCellArea = 8.0f * 8.0f;
+constexpr int kVineRows = 22;
+constexpr int kVineMainLeaves = 12;
+constexpr int kVineBranchLeaves = 4;
+constexpr int kVineStalkVerts = 2 * (kVineRows + 1) + 2;
+constexpr int kVineVerts = 3 * kVineStalkVerts + (kVineMainLeaves + 2 * kVineBranchLeaves) * kGrassBladeVerts;
+// The shader finds its place in a leaf from the vertex id, so the leaves start on a whole leaf's worth of vertices
+static_assert(3 * kVineStalkVerts % kGrassBladeVerts == 0 && kVineVerts % kGrassBladeVerts == 0);
 constexpr int kWallTrisWidth = 1024;
 constexpr int kWallCornerTexels = 3;
 static_assert(kPostFxGroundVertexFloats <= kWallCornerTexels * 4);
@@ -99,6 +109,11 @@ float MossTallest(const PostFxSettings& s) {
     return std::max(s.lobeSize, s.cupSize) * kMossTallestScale;
 }
 
+// How far vines reach out of their triangle's bounds: winding and branching off to the side, and their leaves
+float VinePad(const PostFxSettings& s) {
+    return s.vineLength * 0.6f + s.vineLeafSize * 1.5f;
+}
+
 // The most blades a clump this far off grows, as the grass shader counts them
 int BladesAt(float dist, const PostFxSettings& s) {
     float nearBlades = (float)std::clamp((int)std::lround(s.grassBlades), 1, kGrassBlades);
@@ -119,7 +134,7 @@ int StrideAt(float dist, float reach) {
 
 // Moss may grow on ground whose growth maps grow it, and on unmapped ground in scenes whose grass is moss
 bool MayGrowMoss(const PostFxGroundMaterial& material, const PostFxParams& params) {
-    return material.moss || (!material.Grows() && params.unmappedMoss);
+    return (material.wallPlants & kPostFxWallMoss) != 0 || (!material.Grows() && params.unmappedMoss);
 }
 
 // Grass may grow anywhere else, and on growth maps' other plants
@@ -158,7 +173,9 @@ const char* GrassShaderDefines() {
         ".0\n#define FEWER_BLADES vec2(" + std::to_string(kGrassFewerBlades[0]) + ", " +
         std::to_string(kGrassFewerBlades[1]) + ")\n#define THIN_GROWTH " + std::to_string(kGrassThinGrowth) +
         "\n#define LOBE_KIND " + std::to_string(kPostFxLobeKind) + "\n#define CUP_KIND " +
-        std::to_string(kPostFxCupKind) + "\n";
+        std::to_string(kPostFxCupKind) + "\n#define VINE_KIND " + std::to_string(kPostFxVineKind) +
+        "\n#define VINE_ROWS " + std::to_string(kVineRows) + "\n#define VINE_MAIN_LEAVES " +
+        std::to_string(kVineMainLeaves) + "\n#define VINE_BRANCH_LEAVES " + std::to_string(kVineBranchLeaves) + "\n";
     return defines.c_str();
 }
 
@@ -189,7 +206,7 @@ void PostFxOGL::DrawPostFxGrass(int fbId, const PostFxFrame& frame) {
         return;
     }
     const bool ground = mGroundMapValid && mGroundMapFloorsVersion == frame.params->floorsVersion;
-    const bool walls = frame.wallBatchCount > 0 && frame.params->settings.moss;
+    const bool walls = frame.wallBatchCount > 0;
     if (!ground && !walls) {
         return;
     }
@@ -200,8 +217,8 @@ void PostFxOGL::DrawPostFxGrass(int fbId, const PostFxFrame& frame) {
     if (ground && Ready(mGrassProgram)) {
         DrawGrass(*target, frame);
     }
-    if (walls && Ready(mWallMossProgram)) {
-        DrawWallMoss(*target, frame);
+    if (walls) {
+        DrawWallPlants(*target, frame);
     }
     mDevTools->EndPass(PostFxDevTools::kGrassPass);
     RestoreState(saved);
@@ -523,65 +540,95 @@ void PostFxOGL::SetGroundMossUniforms(Program& p, const PostFxFrame& frame) {
     SetMossUniforms(p, frame);
 }
 
-// Moss on the walls within its reach that show in the camera's view
-void PostFxOGL::DrawWallMoss(const FramebufferOGL& target, const PostFxFrame& frame) {
-    const float reach = MossReach(frame.params->settings);
-    FindWallClumps(frame, reach);
-    if (mWallClumps.empty()) {
+// Moss and vines on the walls within their reach that show in the camera's view
+void PostFxOGL::DrawWallPlants(const FramebufferOGL& target, const PostFxFrame& frame) {
+    const PostFxSettings& s = frame.params->settings;
+    const WallPlant moss = { kPostFxWallMoss, kWallMossCellArea, MossReach(s), MossTallest(s), true };
+    const WallPlant vines = { kPostFxWallVines, kVineCellArea, std::max(s.vineDistance, 1.0f), VinePad(s), false };
+    for (WallInstances* instances : { &mWallMoss, &mWallVines }) {
+        instances->clumps.clear();
+        instances->draws.clear();
+    }
+    if (s.moss && Ready(mWallMossProgram)) {
+        FindWallClumps(frame, moss, mWallMoss);
+    }
+    if (s.vines && Ready(mWallVinesProgram)) {
+        FindWallClumps(frame, vines, mWallVines);
+    }
+    if (mWallMoss.clumps.empty() && mWallVines.clumps.empty()) {
         return;
     }
     EnsureWallBuffers();
     UploadWallTriangles(frame);
     BeginPlantPass(target, frame);
-    Program& p = mWallMossProgram;
-    SetPlantUniforms(p, frame, reach);
-    SetMossUniforms(p, frame);
-    glUniform1i(p.Loc("uClumpVerts"), kMossLeaves * kGrassBladeVerts);
     BindTexture(kUnitWallTris, mWallTris.id);
     glBindVertexArray(mWallVao);
     glBindBuffer(GL_ARRAY_BUFFER, mWallClumpVbo);
-    glBufferData(GL_ARRAY_BUFFER, mWallClumps.size() * sizeof(int32_t), mWallClumps.data(), GL_STREAM_DRAW);
-    for (const WallDraw& draw : mWallDraws) {
+    if (!mWallMoss.clumps.empty()) {
+        SetPlantUniforms(mWallMossProgram, frame, moss.reach);
+        SetMossUniforms(mWallMossProgram, frame);
+        DrawWallInstances(mWallMossProgram, frame, mWallMoss, kMossLeaves * kGrassBladeVerts);
+    }
+    if (!mWallVines.clumps.empty()) {
+        SetPlantUniforms(mWallVinesProgram, frame, vines.reach);
+        SetVineUniforms(mWallVinesProgram, frame);
+        DrawWallInstances(mWallVinesProgram, frame, mWallVines, kVineVerts);
+    }
+}
+
+void PostFxOGL::SetVineUniforms(Program& p, const PostFxFrame& frame) {
+    const PostFxSettings& s = frame.params->settings;
+    glUniform4f(p.Loc("uVineShape"), std::clamp(s.vineDensity, 0.0f, 1.0f), s.vineLength, s.vineWinding,
+                std::clamp(s.vineSplits, 0.0f, 1.0f));
+    glUniform4f(p.Loc("uVineLeaves"), s.vineLeafSize, std::max(s.vineLeafSpacing, 0.5f), s.vineBrightness, s.vineWind);
+    glUniform1f(p.Loc("uStalkWidth"), s.vineStalkWidth);
+}
+
+// The program's uniforms are set; its instances go to the bound buffer and draw a wall batch at a time
+void PostFxOGL::DrawWallInstances(Program& p, const PostFxFrame& frame, const WallInstances& instances,
+                                  int clumpVerts) {
+    glUniform1i(p.Loc("uClumpVerts"), clumpVerts);
+    glBufferData(GL_ARRAY_BUFFER, instances.clumps.size() * sizeof(int32_t), instances.clumps.data(), GL_STREAM_DRAW);
+    for (const WallDraw& draw : instances.draws) {
         BindGrowthMaps(p, frame.wallBatches[draw.batch].material);
         // No base instance before GL 4.2 and in GLES, so the instance data is pointed at instead
         glVertexAttribIPointer(0, 4, GL_INT, 4 * sizeof(int32_t), (void*)(draw.firstInstance * 4 * sizeof(int32_t)));
-        glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, kGrassClumpsPerInstance * kMossLeaves * kGrassBladeVerts,
-                              (GLsizei)draw.instances);
+        glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, kGrassClumpsPerInstance * clumpVerts, (GLsizei)draw.instances);
     }
 }
 
-// The instances that draw the clumps of each wall triangle within reach that shows: every clump, or every second or
-// fourth further off
-void PostFxOGL::FindWallClumps(const PostFxFrame& frame, float reach) {
-    mWallClumps.clear();
-    mWallDraws.clear();
+// The instances that draw the plant's clumps on each wall triangle within reach that shows, on walls whose growth maps
+// grow it: every clump, or for plants that thin out, every second or fourth further off
+void PostFxOGL::FindWallClumps(const PostFxFrame& frame, const WallPlant& plant, WallInstances& out) {
     for (size_t b = 0; b < frame.wallBatchCount; b++) {
         const PostFxGroundBatch& batch = frame.wallBatches[b];
-        const size_t firstInstance = mWallClumps.size() / 4;
-        for (size_t v = batch.firstVert; v + 2 < batch.firstVert + batch.vertCount; v += 3) {
-            AddWallClumps(frame, (int)(v / 3), reach);
+        if ((batch.material.wallPlants & plant.flag) == 0) {
+            continue;
         }
-        const size_t instances = mWallClumps.size() / 4 - firstInstance;
+        const size_t firstInstance = out.clumps.size() / 4;
+        for (size_t v = batch.firstVert; v + 2 < batch.firstVert + batch.vertCount; v += 3) {
+            AddWallClumps(frame, (int)(v / 3), plant, out);
+        }
+        const size_t instances = out.clumps.size() / 4 - firstInstance;
         if (instances > 0) {
-            mWallDraws.push_back({ b, firstInstance, instances });
+            out.draws.push_back({ b, firstInstance, instances });
         }
     }
 }
 
-void PostFxOGL::AddWallClumps(const PostFxFrame& frame, int tri, float reach) {
+void PostFxOGL::AddWallClumps(const PostFxFrame& frame, int tri, const WallPlant& plant, WallInstances& out) {
     const float* a = frame.wallVerts + (size_t)tri * 3 * kPostFxGroundVertexFloats;
     const float* b = a + kPostFxGroundVertexFloats;
     const float* c = b + kPostFxGroundVertexFloats;
-    const float tallest = MossTallest(frame.params->settings);
     PostFxBounds bounds;
     float distSq = 0.0f;
     for (int j = 0; j < 3; j++) {
-        bounds.min[j] = std::min({ a[j], b[j], c[j] }) - tallest;
-        bounds.max[j] = std::max({ a[j], b[j], c[j] }) + tallest;
+        bounds.min[j] = std::min({ a[j], b[j], c[j] }) - plant.pad;
+        bounds.max[j] = std::max({ a[j], b[j], c[j] }) + plant.pad;
         const float d = std::max({ bounds.min[j] - frame.eye[j], 0.0f, frame.eye[j] - bounds.max[j] });
         distSq += d * d;
     }
-    if (distSq > reach * reach || !PostFxBoxVisible(&frame.viewProj[0][0], bounds, true)) {
+    if (distSq > plant.reach * plant.reach || !PostFxBoxVisible(&frame.viewProj[0][0], bounds, true)) {
         return;
     }
     float ab[3], ac[3];
@@ -592,10 +639,10 @@ void PostFxOGL::AddWallClumps(const PostFxFrame& frame, int tri, float reach) {
     const float cross[3] = { ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2],
                              ab[0] * ac[1] - ab[1] * ac[0] };
     const float area = 0.5f * std::sqrt(cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]);
-    const int clumps = (int)std::ceil(area / kWallMossCellArea);
-    const int step = StrideAt(std::sqrt(distSq), reach);
+    const int clumps = (int)std::ceil(area / plant.cellArea);
+    const int step = plant.thin ? StrideAt(std::sqrt(distSq), plant.reach) : 1;
     for (int first = 0; first < clumps; first += kGrassClumpsPerInstance * step) {
-        mWallClumps.insert(mWallClumps.end(), { tri, first, clumps, step });
+        out.clumps.insert(out.clumps.end(), { tri, first, clumps, step });
     }
 }
 

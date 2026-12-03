@@ -49,6 +49,7 @@ const int KIND_LAWN = 0;
 const int KIND_TOWN_GRASS = 1;
 const int KIND_LOBES = LOBE_KIND;
 const int KIND_CUPS = CUP_KIND;
+const int KIND_VINES = VINE_KIND;
 // Poorer ground grows plants a little smaller, by up to this much
 const float POOR_GROUND_SHRINK = 0.3;
 
@@ -185,8 +186,9 @@ void main() {
 // Plants are triangle strips generated from the vertex id: leaves (blades of grass, leaflets of moss) each a strip
 // zigzagging up BLADE_ROWS rows to a point, joined into one strip by repeating each leaf's first and last vertex
 // (BLADE_VERTS in all). BLADE_ROWS, BLADE_VERTS, TILES_PER_DRAW, NO_GROUND, THIN_REACH, THIN_GROWTH, FAR_BLADES and
-// FEWER_BLADES come from the backend, as do LOBE_KIND and CUP_KIND, the lichens' codes in growth maps. Every plant's vertex shader starts with this: the view, the outputs the plants' fragment
-// shader takes, and the leaves' shared shape.
+// FEWER_BLADES come from the backend, as do the plants' codes in growth maps (LOBE_KIND, CUP_KIND, VINE_KIND) and the
+// vines' VINE_ROWS, VINE_MAIN_LEAVES and VINE_BRANCH_LEAVES. Every plant's vertex shader starts with this: the view,
+// the outputs the plants' fragment shader takes, the wind and the leaves' shared shape.
 static const char* kPlantVsBase = R"(
 uniform mat4 uViewProj;
 uniform vec3 uEye;
@@ -194,6 +196,7 @@ uniform float uFogMul;
 uniform float uFogOffset;
 uniform float uDensity;
 uniform float uReach;
+uniform float uTime;
 out vec3 vColor;
 out vec3 vNormal;
 out float vFog;
@@ -220,6 +223,14 @@ float ValueNoise(vec2 p) {
     float a = Hash4(i).x, b = Hash4(i + vec2(1.0, 0.0)).x;
     float c = Hash4(i + vec2(0.0, 1.0)).x, d = Hash4(i + vec2(1.0, 1.0)).x;
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// The wind where a plant grows, in slow gusts across the field and a faster flutter, along its direction over the ground
+vec3 Wind(vec3 base) {
+    vec2 windDir = normalize(vec2(1.0, 0.45));
+    float gust = sin(dot(base.xz, windDir) * 0.012 - uTime * 1.3) * 0.6 +
+                 sin(dot(base.xz, vec2(-0.021, 0.017)) + uTime * 3.1) * 0.25;
+    return vec3(windDir.x, 0.0, windDir.y) * gust;
 }
 
 void Collapse() {
@@ -430,7 +441,6 @@ vec3 GroundNormal(Ground ground) {
 
 // Blades of grass in clumps
 static const char* kGrassVsMain = R"(
-uniform float uTime;
 uniform float uHeight;
 uniform float uWidth;
 uniform int uBlades;
@@ -468,10 +478,7 @@ int BladeCount(float dist, bool large) {
 // How far a blade's tip is carried off upright: its own lean, the wind in slow gusts across the field and a faster
 // flutter, and the player pushing it aside
 vec3 Bend(vec3 base, vec3 outward, float lean) {
-    vec2 windDir = normalize(vec2(1.0, 0.45));
-    float gust = sin(dot(base.xz, windDir) * 0.012 - uTime * 1.3) * 0.6 +
-                 sin(dot(base.xz, vec2(-0.021, 0.017)) + uTime * 3.1) * 0.25;
-    vec3 bend = outward * lean + vec3(windDir.x, 0.0, windDir.y) * gust * uWind;
+    vec3 bend = outward * lean + Wind(base) * uWind;
     vec2 away = base.xz - uPlayerPos.xz;
     float push = (1.0 - smoothstep(PUSH_RANGE.x, PUSH_RANGE.y, length(away))) *
                  step(abs(base.y - uPlayerPos.y), PUSH_HEIGHT);
@@ -647,10 +654,11 @@ void main() {
 }
 )";
 
-// Lichen on walls whose growth maps grow it, scattered evenly over each triangle: an instance draws uInstanceClumps of
-// a triangle's clumps, starting from its first and taking every step'th (aClumps: triangle, first, count, step). The
-// triangles' corners come in uWallTris, three texels each: x y z u0, v0 u1 v1 and the lit shade, then the rest of it.
-static const char* kWallMossVsMain = R"(
+// Plants on walls whose growth maps grow them, spread evenly over each triangle: an instance draws uInstanceClumps of a
+// triangle's clumps (moss clumps, or vines), starting from its first and taking every step'th (aClumps: triangle,
+// first, count, step). The triangles' corners come in uWallTris, three texels each: x y z u0, v0 u1 v1 and the lit
+// shade, then the rest of it.
+static const char* kWallPlantsVs = R"(
 layout(location = 0) in ivec4 aClumps;
 uniform sampler2D uWallTris;
 uniform sampler2D uGrowth0;
@@ -670,6 +678,18 @@ struct Corner {
     vec3 shade;
 };
 
+// Where a clump grows on its triangle
+struct WallSpot {
+    vec3 root;
+    vec3 normal;
+    vec3 light; // The triangle's lit shade there, tinted
+    vec2 uv0;
+    vec2 uv1;
+    vec2 seed;
+    vec4 hash;
+    float top; // The highest the triangle reaches
+};
+
 vec4 WallTexel(int index) {
     int width = textureSize(uWallTris, 0).x;
     return texelFetch(uWallTris, ivec2(index % width, index / width), 0);
@@ -685,60 +705,249 @@ Corner CornerAt(int index) {
     return corner;
 }
 
-// A growth map texel's amounts of lobe lichen (x) and cup lichen (y)
-vec2 LichenAmounts(vec4 texel) {
-    return vec2(CombinedAmount(KindAmounts(texel, KIND_LOBES)), CombinedAmount(KindAmounts(texel, KIND_CUPS)));
-}
-
-// Mixed as the textures are. A texture without a map takes the other's.
-vec2 WallLichen(vec2 uv0, vec2 uv1) {
-    vec2 l0 = uHasGrowth.x > 0.5 ? LichenAmounts(textureLod(uGrowth0, uv0, 0.0)) : vec2(0.0);
-    vec2 l1 = uHasGrowth.y > 0.5 ? LichenAmounts(textureLod(uGrowth1, uv1, 0.0)) : vec2(0.0);
-    if (uHasGrowth.x > 0.5 && uHasGrowth.y > 0.5) {
-        return mix(l0, l1, uShare);
-    }
-    return uHasGrowth.x > 0.5 ? l0 : l1;
-}
-
-// Every clump grows out to the first share of the reach, every second to the second, every fourth to the reach
-int WallClumpLevel(int clump) {
-    return (clump & 3) == 0 ? 2 : ((clump & 1) == 0 ? 1 : 0);
-}
-
-void main() {
-    int clump = aClumps.y + (gl_VertexID / uClumpVerts) * aClumps.w;
+// This vertex's clump on its triangle, false past the triangle's last
+bool ThisWallSpot(out WallSpot spot, out int clump) {
+    clump = aClumps.y + (gl_VertexID / uClumpVerts) * aClumps.w;
     if (clump >= aClumps.z) {
-        Collapse();
-        return;
+        return false;
     }
     int tri = aClumps.x * 3;
     Corner a = CornerAt(tri), b = CornerAt(tri + 1), c = CornerAt(tri + 2);
-    // Seeded by where the triangle lies, so each keeps its lichen however the triangles captured change
+    // Seeded by where the triangle lies, so each keeps its plants however the triangles captured change
     vec2 triSeed = Hash4(a.pos.xz * 0.0137 + a.pos.y * 0.0071 + b.pos.xy * 0.0113).xy * 1000.0;
     vec2 at = fract(Hash4(triSeed).xy + float(clump) * R2_STEP);
     if (at.x + at.y > 1.0) {
         at = 1.0 - at;
     }
     vec3 w = vec3(1.0 - at.x - at.y, at);
-    vec3 root = a.pos * w.x + b.pos * w.y + c.pos * w.z;
-    vec2 seed = triSeed + float(clump) * vec2(1.618, 2.414);
-    vec4 hash = Hash4(seed);
-    vec2 lichen = WallLichen(a.uv0 * w.x + b.uv0 * w.y + c.uv0 * w.z, a.uv1 * w.x + b.uv1 * w.y + c.uv1 * w.z);
+    spot.root = a.pos * w.x + b.pos * w.y + c.pos * w.z;
+    // Front faces turn counter-clockwise
+    spot.normal = normalize(cross(b.pos - a.pos, c.pos - a.pos));
+    spot.light = (a.shade * w.x + b.shade * w.y + c.shade * w.z) * uTint;
+    spot.uv0 = a.uv0 * w.x + b.uv0 * w.y + c.uv0 * w.z;
+    spot.uv1 = a.uv1 * w.x + b.uv1 * w.y + c.uv1 * w.z;
+    spot.seed = triSeed + float(clump) * vec2(1.618, 2.414);
+    spot.hash = Hash4(spot.seed);
+    spot.top = max(a.pos.y, max(b.pos.y, c.pos.y));
+    return true;
+}
+
+// The amount of a kind its growth maps give a spot, mixed as the textures are. A texture without a map takes the
+// other's.
+float WallAmount(WallSpot spot, int kind) {
+    float m0 = uHasGrowth.x > 0.5 ? CombinedAmount(KindAmounts(textureLod(uGrowth0, spot.uv0, 0.0), kind)) : 0.0;
+    float m1 = uHasGrowth.y > 0.5 ? CombinedAmount(KindAmounts(textureLod(uGrowth1, spot.uv1, 0.0), kind)) : 0.0;
+    if (uHasGrowth.x > 0.5 && uHasGrowth.y > 0.5) {
+        return mix(m0, m1, uShare);
+    }
+    return uHasGrowth.x > 0.5 ? m0 : m1;
+}
+)";
+
+// Lichen on walls
+static const char* kWallMossVsMain = R"(
+// Every clump grows out to the first share of the reach, every second to the second, every fourth to the reach
+int WallClumpLevel(int clump) {
+    return (clump & 3) == 0 ? 2 : ((clump & 1) == 0 ? 1 : 0);
+}
+
+void main() {
+    WallSpot spot;
+    int clump;
+    if (!ThisWallSpot(spot, clump)) {
+        Collapse();
+        return;
+    }
+    vec2 lichen = vec2(WallAmount(spot, KIND_LOBES), WallAmount(spot, KIND_CUPS));
     // Each clump is one kind, rolled against their shares
-    int kind = hash.w * (lichen.x + lichen.y) < lichen.x ? PLANT_LOBES : PLANT_CUPS;
-    float reachFade = ThinScale(WallClumpLevel(clump), distance(root, uEye));
+    int kind = spot.hash.w * (lichen.x + lichen.y) < lichen.x ? PLANT_LOBES : PLANT_CUPS;
+    float reachFade = ThinScale(WallClumpLevel(clump), distance(spot.root, uEye));
     bool grows;
     float size;
     float amount = CombinedAmount(lichen);
-    MossGrowth(kind, amount, Fullness(amount), MossClumping(kind, root), hash.z, grows, size);
+    MossGrowth(kind, amount, Fullness(amount), MossClumping(kind, spot.root), spot.hash.z, grows, size);
     if (!grows || reachFade <= 0.0) {
         Collapse();
         return;
     }
-    // Front faces turn counter-clockwise
-    vec3 normal = normalize(cross(b.pos - a.pos, c.pos - a.pos));
-    vec3 light = (a.shade * w.x + b.shade * w.y + c.shade * w.z) * uTint;
-    MossPlant(kind, root, normal, light, seed, hash, (gl_VertexID % uClumpVerts) / BLADE_VERTS, size * reachFade);
+    MossPlant(kind, spot.root, spot.normal, spot.light, spot.seed, spot.hash, (gl_VertexID % uClumpVerts) / BLADE_VERTS,
+              size * reachFade);
+}
+)";
+
+// Vines climbing walls: a thin stalk winding up from where the growth map asks, splitting off a branch or two, with
+// broad leaves on short stems that stand off the wall and move in the wind. Each stalk is a flat strip along the wall,
+// VINE_ROWS rows from its root to its end; the leaves follow, BLADE_VERTS each. A vine stops where its triangle's top
+// is, so it stays on its face of the wall.
+static const char* kWallVinesVsMain = R"(
+uniform vec4 uVineShape;  // Chance a spot grows a vine, longest length, winding, chance of each split
+uniform vec4 uVineLeaves; // Leaf size, spacing between leaves, brightness, how far the wind moves them
+uniform float uStalkWidth;
+
+const int STALK_POINTS = 2 * (VINE_ROWS + 1);
+const int STALK_VERTS = STALK_POINTS + 2; // With the repeated ends
+const int STALKS = 3;                     // The main stalk and two branches
+// Leaves the main stalk grows at most, and each branch
+const int MAIN_LEAVES = VINE_MAIN_LEAVES;
+const int BRANCH_LEAVES = VINE_BRANCH_LEAVES;
+const float STALK_STANDOFF = 0.25;     // World units off the wall, clear of its depth
+const float WINDING_WAVELENGTH = 30.0; // World units climbed per wind side to side
+const vec3 STALK_TONE = vec3(92.0, 84.0, 52.0) / 255.0;
+const vec3 VINE_LEAF_TONES[2] = vec3[2](vec3(58.0, 96.0, 34.0) / 255.0, vec3(84.0, 122.0, 44.0) / 255.0);
+// A leaf: how far along it each row and its tip lie, and how wide it is there, as shares of its length. A short stem
+// out from the stalk, then a broad blade narrowing to a point.
+const float LEAF_ALONG[4] = float[4](0.0, 0.25, 0.6, 1.0);
+const float LEAF_WIDTH[4] = float[4](0.08, 1.05, 0.95, 0.0);
+
+struct Vine {
+    vec3 root;
+    vec3 up;   // Up the wall
+    vec3 side; // Across it
+    vec3 normal;
+    vec4 hash;
+    float rise; // How far it may climb before its triangle's top, in world units along the wall
+    float length[STALKS];
+    float splitAt[STALKS]; // How far up the main stalk each branch leaves it
+    float lean[STALKS];    // How far each stalk drifts sideways for each unit climbed
+};
+
+// Side to side as a stalk climbs: two waves, so its turns aren't even
+float Winding(float s, float phase) {
+    float w = s * 6.2832 / WINDING_WAVELENGTH + phase;
+    return uVineShape.z * 2.0 * (sin(w) + 0.45 * sin(w * 2.3 + phase * 1.7));
+}
+
+vec3 MainPoint(Vine v, float s) {
+    return v.root + v.up * s + v.side * (v.lean[0] * s + Winding(s, v.hash.x * 6.2832));
+}
+
+// A point along a stalk, s world units from its start
+vec3 StalkPoint(Vine v, int stalk, float s) {
+    if (stalk == 0) {
+        return MainPoint(v, s);
+    }
+    float phase = v.hash.y * 6.2832 + float(stalk) * 2.1;
+    vec3 start = MainPoint(v, v.splitAt[stalk]);
+    return start + v.up * s + v.side * (v.lean[stalk] * s + 0.6 * (Winding(s, phase) - Winding(0.0, phase)));
+}
+
+vec3 StalkTangent(Vine v, int stalk, float s) {
+    return normalize(StalkPoint(v, stalk, s + 0.5) - StalkPoint(v, stalk, s - 0.5));
+}
+
+bool GrowVine(WallSpot spot, float amount, float scale, out Vine v) {
+    v.root = spot.root;
+    v.normal = spot.normal;
+    v.hash = spot.hash;
+    vec3 up = vec3(0.0, 1.0, 0.0) - spot.normal * spot.normal.y;
+    // Ceilings have no way up
+    if (length(up) < 0.3) {
+        return false;
+    }
+    v.up = normalize(up);
+    v.side = cross(v.normal, v.up);
+    v.rise = (spot.top - spot.root.y) / max(v.up.y, 0.3);
+    float longest = uVineShape.y * Fullness(amount) * scale;
+    v.length[0] = min(longest * (0.55 + 0.45 * spot.hash.x), v.rise);
+    v.lean[0] = (spot.hash.y - 0.5) * 0.3;
+    for (int b = 1; b < STALKS; b++) {
+        vec4 h = Hash4(spot.seed * 0.71 + float(b) * 13.7);
+        v.splitAt[b] = v.length[0] * (0.2 + 0.45 * h.x);
+        bool splits = h.y < uVineShape.w;
+        v.length[b] = splits ? min(v.length[0] * (0.3 + 0.35 * h.z), v.rise - v.splitAt[b]) : 0.0;
+        v.lean[b] = (b == 1 ? -1.0 : 1.0) * (0.35 + 0.35 * h.w);
+    }
+    v.splitAt[0] = 0.0;
+    return v.length[0] > 1.0;
+}
+
+void VineStalk(Vine v, int stalk, int vertex, float scale, vec3 light) {
+    float len = v.length[stalk];
+    if (len <= 0.0) {
+        Collapse();
+        return;
+    }
+    int k = clamp(vertex - 1, 0, STALK_POINTS - 1);
+    float t = float(k / 2) / float(VINE_ROWS);
+    float side = float(k % 2) * 2.0 - 1.0;
+    float s = t * len;
+    vec3 tangent = StalkTangent(v, stalk, s);
+    vec3 across = normalize(cross(v.normal, tangent));
+    // Thinner toward its end; branches start thinner than the main stalk
+    float width = uStalkWidth * scale * mix(stalk == 0 ? 1.0 : 0.75, 0.45, t);
+    vec3 pos = StalkPoint(v, stalk, s) + across * side * width * 0.5 + v.normal * STALK_STANDOFF;
+    float shade = (1.0 - 0.3 * abs(side)) * uVineLeaves.z * 0.9;
+    Emit(pos, light * STALK_TONE * shade, LeafNormal(across, tangent, side, pos, v.normal, 0.3));
+}
+
+// Which stalk a leaf grows on and where along it: the main stalk's first, then each branch's
+void LeafPlace(Vine v, int leaf, out int stalk, out int index, out float spacing) {
+    stalk = leaf < MAIN_LEAVES ? 0 : 1 + (leaf - MAIN_LEAVES) / BRANCH_LEAVES;
+    index = leaf < MAIN_LEAVES ? leaf : (leaf - MAIN_LEAVES) % BRANCH_LEAVES;
+    // Spread further apart on stalks too long for their leaves at the set spacing
+    float most = float(stalk == 0 ? MAIN_LEAVES : BRANCH_LEAVES);
+    spacing = max(uVineLeaves.y, v.length[stalk] / most);
+}
+
+void VineLeaf(Vine v, int leaf, float scale, vec3 light) {
+    int stalk, index;
+    float spacing;
+    LeafPlace(v, leaf, stalk, index, spacing);
+    vec4 h = Hash4(v.hash.xy * 3.7 + float(leaf) * 5.31);
+    float len = v.length[stalk];
+    float s = (float(index) + 0.4 + 0.4 * h.x) * spacing;
+    if (len <= 0.0 || s > len) {
+        Collapse();
+        return;
+    }
+    vec2 vertex = LeafVertex();
+    int row = int(vertex.x * float(BLADE_ROWS) + 0.5);
+    float side = vertex.y;
+    vec3 node = StalkPoint(v, stalk, s) + v.normal * STALK_STANDOFF;
+    // Alternating sides up the stalk; smaller toward its end
+    float alt = (index % 2 == 0) == (h.y < 0.5) ? 1.0 : -1.0;
+    float size = uVineLeaves.x * scale * (0.75 + 0.5 * h.z) * mix(1.0, 0.6, s / len);
+    // The stem reaches out from the wall; the blade hangs from it, angled down and away from the stalk
+    vec3 stem = normalize(v.side * alt * (0.5 + 0.3 * h.w) + v.normal * 0.75 + v.up * 0.1);
+    vec3 blade = normalize(v.side * alt * (0.3 + 0.5 * h.x) - v.up * (0.5 + 0.3 * h.w) + v.normal * 0.3);
+    vec3 across = normalize(cross(v.normal, blade));
+    vec3 face = normalize(cross(blade, across));
+    face *= sign(dot(face, v.normal) + 1e-4);
+    float along = LEAF_ALONG[row];
+    vec3 stemEnd = node + stem * size * LEAF_ALONG[1];
+    vec3 pos = row == 0 ? node : stemEnd + blade * size * (along - LEAF_ALONG[1]);
+    float width = size * LEAF_WIDTH[row];
+    // Cupped: the blade's edges curl out from the wall
+    pos += across * side * width * 0.5 + face * abs(side) * width * 0.18;
+    // The wind carries the leaf by its stem, the blade furthest, and flutters it on its own; never into the wall
+    vec3 wind = Wind(node) * 0.6 + face * sin(uTime * 4.7 + h.x * 6.2832) * 0.3;
+    wind -= v.normal * min(dot(wind, v.normal), 0.0);
+    pos += wind * uVineLeaves.w * size * along;
+    float shade = mix(0.75, 1.1, along) * (0.9 + 0.2 * h.z) * uVineLeaves.z;
+    Emit(pos, light * VINE_LEAF_TONES[int(h.y < 0.5)] * shade, LeafNormal(across, blade, side, pos, face, 0.35));
+}
+
+void main() {
+    WallSpot spot;
+    int vineIndex;
+    if (!ThisWallSpot(spot, vineIndex)) {
+        Collapse();
+        return;
+    }
+    float amount = WallAmount(spot, KIND_VINES);
+    float dist = distance(spot.root, uEye);
+    float scale = 1.0 - smoothstep(uReach * 0.8, uReach, dist);
+    Vine v;
+    if (spot.hash.z >= uVineShape.x * amount || scale <= 0.0 || !GrowVine(spot, amount, 1.0, v)) {
+        Collapse();
+        return;
+    }
+    int vertex = gl_VertexID % uClumpVerts;
+    if (vertex < STALK_VERTS * STALKS) {
+        VineStalk(v, vertex / STALK_VERTS, vertex % STALK_VERTS, scale, spot.light);
+    } else {
+        VineLeaf(v, (vertex - STALK_VERTS * STALKS) / BLADE_VERTS, scale, spot.light);
+    }
 }
 )";
 

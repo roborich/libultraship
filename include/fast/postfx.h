@@ -159,6 +159,17 @@ typedef struct PostFxSettings {
     float cupSize;
     float cupBrightness;
     float unmappedCups;        // Share of the lichen on unmapped grass in scenes that grow it there that is cup lichen
+    uint8_t vines;             // Vines climbing walls where growth maps ask
+    float vineDistance;        // World units from the camera that they reach
+    float vineDensity;         // Share of the spots where growth maps ask for vines that root one, 0 to 1
+    float vineLength;          // World units the longest vines climb
+    float vineWinding;         // How far they wind side to side, relative to the default
+    float vineSplits;          // Chance each of a vine's two branches splits off, 0 to 1
+    float vineStalkWidth;      // World units across a stalk at its root
+    float vineLeafSize;        // World units a leaf reaches
+    float vineLeafSpacing;     // World units between leaves along a stalk
+    float vineBrightness;      // Their greens' brightness, relative to the default
+    float vineWind;            // How far the wind moves the leaves, 0 for still
     float cloudShadowStrength; // How much of the sun a cloud overhead keeps from the ground, 0 to 1
     float cloudSize;           // Size of the clouds, relative to the default
     float cloudTallness;       // How tall the dome's heaps rise, relative to the default

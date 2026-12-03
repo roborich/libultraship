@@ -287,9 +287,13 @@ class PostFxOGL final : public PostFxBackend {
     void DrawGrass(const FramebufferOGL& target, const PostFxFrame& frame);
     void BeginPlantPass(const FramebufferOGL& target, const PostFxFrame& frame);
     void SetPlantUniforms(Program& p, const PostFxFrame& frame, float reach);
-    void DrawWallMoss(const FramebufferOGL& target, const PostFxFrame& frame);
-    void FindWallClumps(const PostFxFrame& frame, float reach);
-    void AddWallClumps(const PostFxFrame& frame, int tri, float reach);
+    struct WallPlant;
+    struct WallInstances;
+    void DrawWallPlants(const FramebufferOGL& target, const PostFxFrame& frame);
+    void DrawWallInstances(Program& p, const PostFxFrame& frame, const WallInstances& instances, int clumpVerts);
+    static void FindWallClumps(const PostFxFrame& frame, const WallPlant& plant, WallInstances& out);
+    static void AddWallClumps(const PostFxFrame& frame, int tri, const WallPlant& plant, WallInstances& out);
+    void SetVineUniforms(Program& p, const PostFxFrame& frame);
     void EnsureWallBuffers();
     void UploadWallTriangles(const PostFxFrame& frame);
     void SetGroundPlantUniforms(Program& p, const PostFxFrame& frame, float reach);
@@ -334,6 +338,7 @@ class PostFxOGL final : public PostFxBackend {
     Program mGrassProgram;
     Program mGroundMossProgram;
     Program mWallMossProgram;
+    Program mWallVinesProgram;
     Program mFloorProgram;
     Program mSkyProgram;
     Program mSmoothLightingProgram;
@@ -341,7 +346,7 @@ class PostFxOGL final : public PostFxBackend {
     Program mTaaProgram;
     Program mFxaaProgram;
     Program mSharpenProgram;
-    std::array<Program*, 27> mPrograms;
+    std::array<Program*, 28> mPrograms;
 
     GLuint mVao = 0;
     Texture mNoise;
@@ -472,17 +477,29 @@ class PostFxOGL final : public PostFxBackend {
     std::vector<GrassTileGroup> mGrassTileGroups;
     // The tiles moss may grow in this frame, grouped by how many of their cells can show
     std::vector<GrassTileGroup> mMossTileGroups;
-    // Moss on walls: the wall triangles' corners as the shader reads them, and the instances that draw their clumps (a
-    // triangle, its first clump, how many it has and every how many are drawn), drawn a wall batch at a time
+    // Plants on walls: the wall triangles' corners as the shader reads them, and for moss and for vines the instances
+    // that draw their clumps (a triangle, its first clump, how many it has and every how many are drawn), drawn a wall
+    // batch at a time
     Texture mWallTris;
     std::vector<float> mWallTexels;
-    std::vector<int32_t> mWallClumps;
+    struct WallPlant {
+        uint8_t flag;   // The kPostFxWall plant
+        float cellArea; // A clump to about every this much of a triangle's area
+        float reach;
+        float pad; // How far its clumps reach out of their triangle's bounds
+        bool thin; // Whether clumps further off draw only every second or fourth
+    };
     struct WallDraw {
         size_t batch;
         size_t firstInstance;
         size_t instances;
     };
-    std::vector<WallDraw> mWallDraws;
+    struct WallInstances {
+        std::vector<int32_t> clumps;
+        std::vector<WallDraw> draws;
+    };
+    WallInstances mWallMoss;
+    WallInstances mWallVines;
     GLuint mWallVao = 0;
     GLuint mWallClumpVbo = 0;
 

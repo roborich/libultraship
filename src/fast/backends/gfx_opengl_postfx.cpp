@@ -43,7 +43,14 @@ const char* GroundMossVs() {
 
 const char* WallMossVs() {
     static const std::string source = std::string(PostFxShaders::kPlantVsBase) + PostFxShaders::kGrowthCodes +
-                                      PostFxShaders::kMossVs + PostFxShaders::kWallMossVsMain;
+                                      PostFxShaders::kMossVs + PostFxShaders::kWallPlantsVs +
+                                      PostFxShaders::kWallMossVsMain;
+    return source.c_str();
+}
+
+const char* WallVinesVs() {
+    static const std::string source = std::string(PostFxShaders::kPlantVsBase) + PostFxShaders::kGrowthCodes +
+                                      PostFxShaders::kWallPlantsVs + PostFxShaders::kWallVinesVsMain;
     return source.c_str();
 }
 
@@ -588,6 +595,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mGrassProgram{ "grass", GrassVs(), PostFxShaders::kGrassFs, 0, GrassShaderDefines() },
       mGroundMossProgram{ "ground_moss", GroundMossVs(), PostFxShaders::kGrassFs, 0, GrassShaderDefines() },
       mWallMossProgram{ "wall_moss", WallMossVs(), PostFxShaders::kGrassFs, 0, GrassShaderDefines() },
+      mWallVinesProgram{ "wall_vines", WallVinesVs(), PostFxShaders::kGrassFs, 0, GrassShaderDefines() },
       mFloorProgram{ "floor", PostFxShaders::kFloorVs, PostFxShaders::kFloorFs, 0 },
       mSkyProgram{ "sky", PostFxShaders::kFullscreenVs, PostFxShaders::kSkyFs, kCore | kClouds, SkyShaderDefines() },
       mSmoothLightingProgram{ "smooth_lighting", PostFxShaders::kFullscreenVs, PostFxShaders::kSmoothTermsFs,
@@ -617,6 +625,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                  &mGrassProgram,
                  &mGroundMossProgram,
                  &mWallMossProgram,
+                 &mWallVinesProgram,
                  &mFloorProgram,
                  &mSkyProgram,
                  &mSmoothLightingProgram,

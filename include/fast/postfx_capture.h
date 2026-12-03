@@ -47,8 +47,8 @@ class PostFxCapture {
     bool CapturingGround() const {
         return mCapturingGround;
     }
-    // Ground beyond the grass's reach isn't kept
-    bool GroundInReach(const float v1[3], const float v2[3], const float v3[3]) const;
+    // Ground beyond the grass's reach isn't kept, nor walls beyond the reach of the plants that grow on them
+    bool GroundInReach(const float v1[3], const float v2[3], const float v3[3], bool wall) const;
 
     void AddCaster(const float v1[3], const float v2[3], const float v3[3], bool billboard);
     void AddCutout(uint32_t textureId, bool billboard, const PostFxCutoutVertex tri[3]);
@@ -127,6 +127,7 @@ class PostFxCapture {
     size_t mBillboardMtxBytes = 0;
     const void* mGroundMtx = nullptr;
     float mGroundReach = 0.0f;
+    float mWallReach = 0.0f;
 
     CasterList mCasters;          // Solid casters; billboards join them when the capture ends
     CasterList mBillboardCasters; // Solid casters drawn with a camera-facing matrix

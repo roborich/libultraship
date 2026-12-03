@@ -61,22 +61,27 @@ struct PostFxGroundMaterial {
     bool overlay;         // Drawn over the ground below it, covering it by texture 0's alpha
     uint32_t growth[2];   // Each texture's growth map, 0 for none or not uploaded yet
     uint8_t wrap[2][2];   // Each texture's N64 wrap mode (cms, cmt), which its growth map wraps by
-    bool moss;            // Its growth maps grow moss somewhere
+    uint8_t wallPlants;   // The plants that grow on walls its growth maps grow somewhere (kPostFxWallMoss, ...)
 
     bool operator==(const PostFxGroundMaterial& o) const {
         return textures[0] == o.textures[0] && textures[1] == o.textures[1] && texture1Share == o.texture1Share &&
                tint[0] == o.tint[0] && tint[1] == o.tint[1] && tint[2] == o.tint[2] && overlay == o.overlay &&
                growth[0] == o.growth[0] && growth[1] == o.growth[1] && wrap[0][0] == o.wrap[0][0] &&
-               wrap[0][1] == o.wrap[0][1] && wrap[1][0] == o.wrap[1][0] && wrap[1][1] == o.wrap[1][1] && moss == o.moss;
+               wrap[0][1] == o.wrap[0][1] && wrap[1][0] == o.wrap[1][0] && wrap[1][1] == o.wrap[1][1] &&
+               wallPlants == o.wallPlants;
     }
     bool Grows() const {
         return growth[0] != 0 || growth[1] != 0;
     }
 };
 
-// The kind codes growth maps give the lichens, flat lobes and tiny cups on stalks
+// The kind codes growth maps give the lichens, flat lobes and tiny cups on stalks, and vines climbing walls
 constexpr uint8_t kPostFxLobeKind = 10;
 constexpr uint8_t kPostFxCupKind = 11;
+constexpr uint8_t kPostFxVineKind = 12;
+// The plants that grow on walls, as flags: moss (the lichens) and vines
+constexpr uint8_t kPostFxWallMoss = 1;
+constexpr uint8_t kPostFxWallVines = 2;
 
 // A run of ground triangles sharing a material
 struct PostFxGroundBatch {
@@ -120,7 +125,7 @@ struct PostFxFrame {
     size_t groundVertCount;
     const PostFxGroundBatch* groundBatches;
     size_t groundBatchCount;
-    // Surfaces that don't face up whose growth maps grow moss, laid out as the ground is
+    // Surfaces that don't face up whose growth maps grow moss or vines, laid out as the ground is
     const float* wallVerts;
     size_t wallVertCount;
     const PostFxGroundBatch* wallBatches;
@@ -220,13 +225,19 @@ inline float PostFxGroundMapHalfSize(const PostFxSettings& s) {
     return std::max({ s.grassDistance, s.mossDistance, 100.0f }) * 1.15f;
 }
 
+// How far around the camera walls are kept for the plants that grow on them, with the same margin
+inline float PostFxWallReach(const PostFxSettings& s) {
+    return std::max(s.moss ? s.mossDistance : 0.0f, s.vines ? s.vineDistance : 0.0f) * 1.15f;
+}
+
 inline bool PostFxGrowsGrass(const PostFxSettings& s) {
     return s.grass && s.grassDensity > 0.0f && s.grassHeight > 0.0f;
 }
 
-// Whether grass or moss may grow, which both need the scene's ground and floors
+// Whether grass, moss or vines may grow, which all need the scene's ground and floors
 inline bool PostFxWantsGrass(const PostFxParams& p) {
-    return (PostFxGrowsGrass(p.settings) || p.settings.moss) && p.groundMtx != nullptr && p.numFloorTris > 0;
+    return (PostFxGrowsGrass(p.settings) || p.settings.moss || p.settings.vines) && p.groundMtx != nullptr &&
+           p.numFloorTris > 0;
 }
 
 } // namespace Fast

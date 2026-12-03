@@ -127,21 +127,24 @@ std::shared_ptr<Fast::Texture> LoadedMap(const std::shared_future<std::shared_pt
     return map;
 }
 
-bool IsLichen(uint8_t kind) {
-    return kind == kPostFxLobeKind || kind == kPostFxCupKind;
+// Which of the plants that grow on walls a kind is
+uint8_t WallPlantOfKind(uint8_t kind) {
+    if (kind == kPostFxLobeKind || kind == kPostFxCupKind) {
+        return kPostFxWallMoss;
+    }
+    return kind == kPostFxVineKind ? kPostFxWallVines : 0;
 }
 
-// Whether a growth map grows lichen anywhere. Each texel holds two plants: an amount and a kind in red and green, and
-// again in blue and alpha.
-bool AnyLichen(const Fast::Texture& growth) {
+// The plants that grow on walls a growth map grows anywhere. Each texel holds two plants: an amount and a kind in red
+// and green, and again in blue and alpha.
+uint8_t WallPlantsIn(const Fast::Texture& growth) {
+    uint8_t plants = 0;
     size_t texels = (size_t)growth.Width * growth.Height;
     for (size_t i = 0; i < texels; i++) {
         const uint8_t* texel = growth.ImageData + i * kTexelBytes;
-        if ((IsLichen(texel[1]) && texel[0] > 0) || (IsLichen(texel[3]) && texel[2] > 0)) {
-            return true;
-        }
+        plants |= (texel[0] > 0 ? WallPlantOfKind(texel[1]) : 0) | (texel[2] > 0 ? WallPlantOfKind(texel[3]) : 0);
     }
-    return false;
+    return plants;
 }
 
 // How deep a normal map's heights reach, as a share of LabPBR's full depth: 0 when its alpha is all 255
@@ -404,8 +407,9 @@ const Fast::Texture* MaterialMapCache::FindGrowthMap(std::string_view texPath) {
         }
         entry.map = LoadedMap(entry.loading);
         entry.loading = {};
-        if (entry.map != nullptr && AnyLichen(*entry.map)) {
-            mMossMaps.insert(entry.map.get());
+        const uint8_t plants = entry.map != nullptr ? WallPlantsIn(*entry.map) : 0;
+        if (plants != 0) {
+            mWallPlants[entry.map.get()] = plants;
         }
     }
     return entry.map.get();
@@ -414,7 +418,7 @@ const Fast::Texture* MaterialMapCache::FindGrowthMap(std::string_view texPath) {
 void MaterialMapCache::Clear() {
     mEntries.clear();
     mGrowthMaps.clear();
-    mMossMaps.clear();
+    mWallPlants.clear();
 }
 
 } // namespace Fast

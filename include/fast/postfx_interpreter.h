@@ -124,7 +124,7 @@ class InterpreterPostFx {
   private:
     PostFxTriangle ClassifyTriangle(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3);
     bool IsPlantSurface(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3, bool& wall) const;
-    bool LoadedTexturesGrowMoss() const;
+    bool LoadedTexturesGrowOnWalls() const;
     void SelectMaterialMaps(const ColorCombiner* comb, MaterialDraw& draw, bool drawn);
     const MaterialMaps* DrawnMaps(const ColorCombiner* comb, int tex) const;
     void SelectMaterialLayer(const MaterialMaps& maps, int tex, MaterialDraw& draw, bool drawn);

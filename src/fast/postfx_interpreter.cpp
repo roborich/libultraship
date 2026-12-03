@@ -339,20 +339,20 @@ PostFxTriangle InterpreterPostFx::ClassifyTriangle(const LoadedVertex* v1, const
 }
 
 // Surfaces of the scene's rooms near enough to the camera for plants to reach: upward-facing ground, and walls whose
-// growth maps grow moss
+// growth maps grow moss or vines
 bool InterpreterPostFx::IsPlantSurface(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3,
                                        bool& wall) const {
     if (!(v1->ground && v2->ground && v3->ground)) {
         return false;
     }
     wall = UpFacing(v1, v2, v3) < kMinGroundUp;
-    return (!wall || LoadedTexturesGrowMoss()) && mCapture.GroundInReach(v1->world, v2->world, v3->world);
+    return (!wall || LoadedTexturesGrowOnWalls()) && mCapture.GroundInReach(v1->world, v2->world, v3->world, wall);
 }
 
-bool InterpreterPostFx::LoadedTexturesGrowMoss() const {
+bool InterpreterPostFx::LoadedTexturesGrowOnWalls() const {
     const RDP& rdp = *mGfx.mRdp;
-    return mMaterialMaps.GrowsMoss(rdp.loaded_texture[0].growth_map) ||
-           mMaterialMaps.GrowsMoss(rdp.loaded_texture[1].growth_map);
+    return (mMaterialMaps.WallPlants(rdp.loaded_texture[0].growth_map) |
+            mMaterialMaps.WallPlants(rdp.loaded_texture[1].growth_map)) != 0;
 }
 
 // The combiner reads texture 0, texture 1 or both. The one it reads alone is captured as texture 0.
@@ -360,7 +360,7 @@ void InterpreterPostFx::AddGround(const PostFxTriangle& tri, const bool usedText
     const RenderingState& state = mGfx.mRenderingState;
     uint32_t textures[2] = {};
     uint32_t growth[2] = {};
-    bool moss[2] = {};
+    uint8_t wallPlants[2] = {};
     uint8_t wrap[2][2] = {};
     for (int i = 0; i < 2; i++) {
         if (usedTextures[i] && state.mTextures[i] != nullptr) {
@@ -368,7 +368,7 @@ void InterpreterPostFx::AddGround(const PostFxTriangle& tri, const bool usedText
             const Fast::Texture* growthMap = mGfx.mRdp->loaded_texture[i].growth_map;
             textures[i] = texture.texture_id;
             growth[i] = GrowthTexture(growthMap);
-            moss[i] = growth[i] != 0 && mMaterialMaps.GrowsMoss(growthMap);
+            wallPlants[i] = growth[i] != 0 ? mMaterialMaps.WallPlants(growthMap) : 0;
             wrap[i][0] = texture.cms;
             wrap[i][1] = texture.cmt;
         }
@@ -376,7 +376,7 @@ void InterpreterPostFx::AddGround(const PostFxTriangle& tri, const bool usedText
     if (textures[0] == 0) {
         std::swap(textures[0], textures[1]);
         std::swap(growth[0], growth[1]);
-        std::swap(moss[0], moss[1]);
+        std::swap(wallPlants[0], wallPlants[1]);
         std::swap(wrap[0], wrap[1]);
         for (int i = 0; i < 3; i++) {
             std::swap(verts[i].uv[0], verts[i].uv[1]);
@@ -389,12 +389,12 @@ void InterpreterPostFx::AddGround(const PostFxTriangle& tri, const bool usedText
     // Texture 1 counts only where the combiner mixes it in
     for (int i = 0; i < 2; i++) {
         material.growth[i] = material.textures[i] != 0 ? growth[i] : 0;
-        material.moss = material.moss || (material.textures[i] != 0 && moss[i]);
+        material.wallPlants |= material.textures[i] != 0 ? wallPlants[i] : 0;
         std::copy(wrap[i], wrap[i] + 2, material.wrap[i]);
     }
     if (!tri.wall) {
         mCapture.AddGround(material, verts);
-    } else if (material.moss) {
+    } else if (material.wallPlants != 0) {
         mCapture.AddWall(material, verts);
     }
 }
