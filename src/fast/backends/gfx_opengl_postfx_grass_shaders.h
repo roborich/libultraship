@@ -797,8 +797,8 @@ void main() {
 // backend found; it chose fewer of the spots the higher above their floors they lie, so a painted wall is thick with
 // stems near the floor and fewer reach higher. A plant is a main stem and up to five branches, each a flat strip along
 // the wall of VINE_ROWS rows, curving through a few points that turn it this way and that; then its leaves,
-// IVY_LEAF_VERTS each: a short stem out from the stalk, then a three-lobed blade lying along the wall, folded a little
-// down its middle.
+// IVY_LEAF_VERTS each: a short stem out from the stalk, then a three-lobed blade lying along the wall, cupped a little
+// along its middle.
 static const char* kWallVinesVsMain = R"(
 uniform vec4 uVineStems;  // Winding, wandering, chance of each split, stalk width
 uniform vec2 uVineLeaves; // Leaf size, spacing between leaves
@@ -831,8 +831,8 @@ const vec2 LEAF_EDGE[5] = vec2[5](vec2(-0.1, 0.24), vec2(0.12, 0.52), vec2(0.36,
 const int HALF_POINTS = 2 * (LEAF_ROWS + 2);
 const int HALF_VERTS = HALF_POINTS + 2; // With the repeated ends
 const float PETIOLE = 0.35;             // The stem's length, as a share of the leaf's
-const float FOLD = 0.2;                 // How far back a half's edge lies, for each unit across
-// The two halves' shades: the one turned to the sky and the one turned from it, around the grass's own
+const float CUP = 0.2;                  // How far forward of its middle a half's edge lies, for each unit across
+// The two halves' shades, around the grass's own: the lower, which the cup turns to the sky, and the upper
 const vec2 HALF_SHADES = vec2(1.08, 0.8);
 // Lit as grass is: their normals lean this far toward straight up
 const float SKY_SHARE = 0.8;
@@ -1093,20 +1093,22 @@ void VineLeaf(int leaf, int vertex, float scale, vec3 light) {
         Collapse();
         return;
     }
-    SwingLeaf(l);
+    // Which half is upper is decided at rest, so the halves keep their shades as the leaf swings
     float halfSide = vertex < HALF_VERTS ? -1.0 : 1.0;
+    bool upper = dot(l.across * halfSide, vec3(0.0, 1.0, 0.0)) + 0.05 * halfSide > 0.0;
+    SwingLeaf(l);
     int k = clamp(vertex % HALF_VERTS - 1, 0, HALF_POINTS - 1);
     int row = k / 2;
     bool edge = k % 2 == 1;
     vec2 at = LeafPoint(row, edge, halfSide);
-    // Its halves differ a little, and their edges lie back from its middle
+    // Its halves differ a little, and their edges lie forward of its middle
     float width = mix(0.85, 1.1, halfSide < 0.0 ? l.hash.z : l.hash.w);
     vec3 pos = row == 0 ? l.node + l.across * at.y * l.size
-                        : l.base + (l.along * at.x + l.across * halfSide * at.y * width - l.face * at.y * FOLD) * l.size;
-    // Two tones: the half turned from the sky is shaded, and the blade darkens into its stem; its middle is lighter
-    vec3 halfNormal = normalize(l.face + l.across * halfSide * FOLD);
-    float sky = dot(l.across * halfSide, vec3(0.0, 1.0, 0.0)) + 0.05 * halfSide;
-    float shade = (sky < 0.0 ? HALF_SHADES.y : HALF_SHADES.x) * mix(0.85, 1.0, smoothstep(0.0, 0.45, at.x)) *
+                        : l.base + (l.along * at.x + l.across * halfSide * at.y * width + l.face * at.y * CUP) * l.size;
+    // Two tones: the upper half, which the cup turns from the sky, is shaded, and the blade darkens into its stem; its
+    // middle is lighter
+    vec3 halfNormal = normalize(l.face - l.across * halfSide * CUP);
+    float shade = (upper ? HALF_SHADES.y : HALF_SHADES.x) * mix(0.85, 1.0, smoothstep(0.0, 0.45, at.x)) *
                   (edge ? 1.0 : 1.06) * (0.92 + 0.16 * l.hash.z);
     vec3 tone = row < 2 ? STALK_TONE * 1.1 : TOWN_GRASS_TONES[int(l.hash.y < 0.5)];
     vec3 facing = halfNormal * sign(dot(halfNormal, uEye - pos) + 1e-4);
