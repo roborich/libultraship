@@ -22,7 +22,7 @@ constexpr float kNoGroundHeight = -30000.0f;
 constexpr float kNoGroundBelow = -2.0f * kGroundMapDepthRange;
 static_assert(kNoGroundHeight < kNoGroundBelow);
 // World units between clumps on the grid they grow on, and cells along a side of the tiles the grid is culled in
-constexpr float kGrassCell = 7.0f;
+constexpr float kGrassCell = 4.5f;
 constexpr int kGrassTileCells = 16;
 constexpr float kGrassTileSize = kGrassCell * kGrassTileCells;
 // Tiles one draw takes

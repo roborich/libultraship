@@ -203,6 +203,8 @@ const float POOR_GROUND_SHRINK = 0.3;
 // texels out
 const float NEAR_RINGS[2] = float[2](3.0, 7.0);
 const int NEAR_RING_TAPS = 8;
+// How far a blade's tip leans out, as a share of its length: standing up, as a lawn does
+const vec2 BLADE_LEAN = vec2(0.16, 0.45);
 // Town grass's blades, half one tone and half the other, lit as the ground under them is
 const vec3 TOWN_GRASS_TONES[2] = vec3[2](vec3(105.0, 129.0, 38.0) / 255.0, vec3(129.0, 137.0, 57.0) / 255.0);
 
@@ -405,7 +407,7 @@ void main() {
     float twist = (bladeHash.w - 0.5) * 1.6;
     vec3 across = normalize(vec3(-outward.z, 0.0, outward.x) * cos(twist) + vec3(0.0, sin(twist) * 0.3, 0.0));
     vec3 start = base + outward * clumpScale * 0.35 * sqrt(bladeHash.y);
-    vec3 bend = Bend(base, outward, 0.35 + 0.65 * bladeHash.z);
+    vec3 bend = Bend(base, outward, mix(BLADE_LEAN.x, BLADE_LEAN.y, bladeHash.z));
 
     float up = 1.0 - 0.45 * min(length(bend), 1.5) * t;
     vec3 pos = start + groundNormal * len * t * up + bend * len * t * t;
