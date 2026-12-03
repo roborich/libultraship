@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <string>
 
 namespace Fast {
@@ -57,16 +58,26 @@ static_assert(kGrassBladeRows == 3);
 // Moss on walls: a clump to about every cell's area of a triangle, scattered evenly over it. The triangles' corners go
 // to the shader in a float texture this many texels wide, three texels a corner.
 constexpr float kWallMossCellArea = (kGrassTileSize / kMossTileCells) * (kGrassTileSize / kMossTileCells);
-// Vines: a spot that may root one to about every cell's area of a triangle. Each is three stalks (the main one and two
-// branches) of kVineRows rows, then its leaves, every one a triangle strip.
-constexpr float kVineCellArea = 8.0f * 8.0f;
+// Vines: a spot that may root an ivy plant to about every cell's area of a triangle. Each is kVineStems stems (the main
+// one and its branches) of kVineRows rows, then its leaves, every one a triangle strip.
+constexpr float kVineCellArea = 16.0f * 16.0f;
+constexpr int kVineStems = 6;
 constexpr int kVineRows = 22;
-constexpr int kVineMainLeaves = 12;
-constexpr int kVineBranchLeaves = 4;
+constexpr int kVineMainLeaves = 20;
+constexpr int kVineBranchLeaves = 8;
 constexpr int kVineStalkVerts = 2 * (kVineRows + 1) + 2;
-constexpr int kVineVerts = 3 * kVineStalkVerts + (kVineMainLeaves + 2 * kVineBranchLeaves) * kGrassBladeVerts;
-// The shader finds its place in a leaf from the vertex id, so the leaves start on a whole leaf's worth of vertices
-static_assert(3 * kVineStalkVerts % kGrassBladeVerts == 0 && kVineVerts % kGrassBladeVerts == 0);
+// Where the floor under a plant's top is looked for: this far out from its wall. Plants whose tops are this high above
+// it or lower always grow (at full density), higher ones less often, so fewer stems climb higher. Walls must lean at
+// least this far out of level for them, as a share of their facing.
+constexpr float kVineFloorProbe = 6.0f;
+constexpr float kVineSureHeight = 15.0f;
+constexpr float kVineSteepest = 0.3f;
+// Plants spread over a triangle as evenly as an R2 sequence lays points, as the shader spreads moss
+constexpr float kR2Step[2] = { 0.7548776662f, 0.5698402910f };
+// An ivy leaf: two halves, each a strip from its middle to its edge over its stem's two rows and its blade's five
+constexpr int kIvyLeafVerts = 2 * (2 * (2 + 5) + 2);
+constexpr int kVineVerts =
+    kVineStems * kVineStalkVerts + (kVineMainLeaves + (kVineStems - 1) * kVineBranchLeaves) * kIvyLeafVerts;
 constexpr int kWallTrisWidth = 1024;
 constexpr int kWallCornerTexels = 3;
 static_assert(kPostFxGroundVertexFloats <= kWallCornerTexels * 4);
@@ -109,9 +120,86 @@ float MossTallest(const PostFxSettings& s) {
     return std::max(s.lobeSize, s.cupSize) * kMossTallestScale;
 }
 
-// How far vines reach out of their triangle's bounds: winding and branching off to the side, and their leaves
+// How far vines reach out of their triangle's bounds: down to the floor they root on, wandering off to the side, and
+// their leaves
 float VinePad(const PostFxSettings& s) {
-    return s.vineLength * 0.6f + s.vineLeafSize * 1.5f;
+    return s.vineHeight + s.vineLeafSize * 1.5f;
+}
+
+// A wall triangle as captured: its corners, its area and which way it faces
+struct WallTriangle {
+    const float* corners[3];
+    float area;
+    float normal[3];
+};
+
+WallTriangle WallTriangleOf(const PostFxFrame& frame, int tri) {
+    WallTriangle t;
+    for (int k = 0; k < 3; k++) {
+        t.corners[k] = frame.wallVerts + ((size_t)tri * 3 + k) * kPostFxGroundVertexFloats;
+    }
+    float ab[3], ac[3];
+    for (int j = 0; j < 3; j++) {
+        ab[j] = t.corners[1][j] - t.corners[0][j];
+        ac[j] = t.corners[2][j] - t.corners[0][j];
+    }
+    const float cross[3] = { ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2],
+                             ab[0] * ac[1] - ab[1] * ac[0] };
+    const float length = std::sqrt(cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]);
+    t.area = 0.5f * length;
+    for (int j = 0; j < 3; j++) {
+        t.normal[j] = length > 0.0f ? cross[j] / length : 0.0f;
+    }
+    return t;
+}
+
+// Whether the triangle's bounds, padded by how far its plants reach out of them, lie within reach and show in the
+// camera's view; and how far off they lie, squared
+bool WallTriangleShows(const PostFxFrame& frame, const WallTriangle& t, float reach, float pad, float& distSq) {
+    PostFxBounds bounds;
+    distSq = 0.0f;
+    for (int j = 0; j < 3; j++) {
+        bounds.min[j] = std::min({ t.corners[0][j], t.corners[1][j], t.corners[2][j] }) - pad;
+        bounds.max[j] = std::max({ t.corners[0][j], t.corners[1][j], t.corners[2][j] }) + pad;
+        const float d = std::max({ bounds.min[j] - frame.eye[j], 0.0f, frame.eye[j] - bounds.max[j] });
+        distSq += d * d;
+    }
+    return distSq <= reach * reach && PostFxBoxVisible(&frame.viewProj[0][0], bounds, true);
+}
+
+uint32_t HashBits(uint32_t h) {
+    h ^= h >> 16;
+    h *= 0x7FEB352Du;
+    h ^= h >> 15;
+    h *= 0x846CA68Bu;
+    h ^= h >> 16;
+    return h;
+}
+
+// A number from 0 up to 1 for a seed, a different one for each salt
+float HashUnit(uint32_t seed, uint32_t salt) {
+    return (float)(HashBits(seed ^ HashBits(salt + 0x68E31DA4u)) >> 8) * (1.0f / 16777216.0f);
+}
+
+int32_t FloatBits(float f) {
+    int32_t bits;
+    std::memcpy(&bits, &f, sizeof(bits));
+    return bits;
+}
+
+// Seeded by where the triangle lies, so each keeps its plants however the triangles captured change
+uint32_t TriangleSeed(const WallTriangle& t) {
+    uint32_t h = 0x811C9DC5u;
+    for (int k = 0; k < 3; k++) {
+        for (int j = 0; j < 3; j++) {
+            h = HashBits(h ^ (uint32_t)FloatBits(t.corners[k][j]));
+        }
+    }
+    return h;
+}
+
+float Fract(float x) {
+    return x - std::floor(x);
 }
 
 // The most blades a clump this far off grows, as the grass shader counts them
@@ -174,8 +262,9 @@ const char* GrassShaderDefines() {
         std::to_string(kGrassFewerBlades[1]) + ")\n#define THIN_GROWTH " + std::to_string(kGrassThinGrowth) +
         "\n#define LOBE_KIND " + std::to_string(kPostFxLobeKind) + "\n#define CUP_KIND " +
         std::to_string(kPostFxCupKind) + "\n#define VINE_KIND " + std::to_string(kPostFxVineKind) +
-        "\n#define VINE_ROWS " + std::to_string(kVineRows) + "\n#define VINE_MAIN_LEAVES " +
-        std::to_string(kVineMainLeaves) + "\n#define VINE_BRANCH_LEAVES " + std::to_string(kVineBranchLeaves) + "\n";
+        "\n#define VINE_ROWS " + std::to_string(kVineRows) + "\n#define VINE_STEMS " + std::to_string(kVineStems) +
+        "\n#define VINE_MAIN_LEAVES " + std::to_string(kVineMainLeaves) + "\n#define VINE_BRANCH_LEAVES " +
+        std::to_string(kVineBranchLeaves) + "\n#define IVY_LEAF_VERTS " + std::to_string(kIvyLeafVerts) + "\n";
     return defines.c_str();
 }
 
@@ -550,10 +639,12 @@ void PostFxOGL::DrawWallPlants(const FramebufferOGL& target, const PostFxFrame& 
         instances->draws.clear();
     }
     if (s.moss && Ready(mWallMossProgram)) {
-        FindWallClumps(frame, moss, mWallMoss);
+        FindWallInstances(frame, moss.flag, mWallMoss, [&](int tri) { AddWallClumps(frame, tri, moss, mWallMoss); });
     }
     if (s.vines && Ready(mWallVinesProgram)) {
-        FindWallClumps(frame, vines, mWallVines);
+        mFloorIndex.Update(*frame.params);
+        FindWallInstances(frame, vines.flag, mWallVines,
+                          [&](int tri) { AddVinePlants(frame, tri, vines, mWallVines); });
     }
     if (mWallMoss.clumps.empty() && mWallVines.clumps.empty()) {
         return;
@@ -567,47 +658,46 @@ void PostFxOGL::DrawWallPlants(const FramebufferOGL& target, const PostFxFrame& 
     if (!mWallMoss.clumps.empty()) {
         SetPlantUniforms(mWallMossProgram, frame, moss.reach);
         SetMossUniforms(mWallMossProgram, frame);
-        DrawWallInstances(mWallMossProgram, frame, mWallMoss, kMossLeaves * kGrassBladeVerts);
+        DrawWallInstances(mWallMossProgram, frame, mWallMoss, kMossLeaves * kGrassBladeVerts, kGrassClumpsPerInstance);
     }
     if (!mWallVines.clumps.empty()) {
         SetPlantUniforms(mWallVinesProgram, frame, vines.reach);
         SetVineUniforms(mWallVinesProgram, frame);
-        DrawWallInstances(mWallVinesProgram, frame, mWallVines, kVineVerts);
+        DrawWallInstances(mWallVinesProgram, frame, mWallVines, kVineVerts, 1);
     }
 }
 
 void PostFxOGL::SetVineUniforms(Program& p, const PostFxFrame& frame) {
     const PostFxSettings& s = frame.params->settings;
-    glUniform4f(p.Loc("uVineShape"), std::clamp(s.vineDensity, 0.0f, 1.0f), s.vineLength, s.vineWinding,
-                std::clamp(s.vineSplits, 0.0f, 1.0f));
+    glUniform4f(p.Loc("uVineStems"), s.vineWinding, std::clamp(s.vineWandering, 0.0f, 1.0f),
+                std::clamp(s.vineSplits, 0.0f, 1.0f), s.vineStalkWidth);
     glUniform4f(p.Loc("uVineLeaves"), s.vineLeafSize, std::max(s.vineLeafSpacing, 0.5f), s.vineBrightness, s.vineWind);
-    glUniform1f(p.Loc("uStalkWidth"), s.vineStalkWidth);
 }
 
 // The program's uniforms are set; its instances go to the bound buffer and draw a wall batch at a time
-void PostFxOGL::DrawWallInstances(Program& p, const PostFxFrame& frame, const WallInstances& instances,
-                                  int clumpVerts) {
+void PostFxOGL::DrawWallInstances(Program& p, const PostFxFrame& frame, const WallInstances& instances, int clumpVerts,
+                                  int clumpsPerInstance) {
     glUniform1i(p.Loc("uClumpVerts"), clumpVerts);
     glBufferData(GL_ARRAY_BUFFER, instances.clumps.size() * sizeof(int32_t), instances.clumps.data(), GL_STREAM_DRAW);
     for (const WallDraw& draw : instances.draws) {
         BindGrowthMaps(p, frame.wallBatches[draw.batch].material);
         // No base instance before GL 4.2 and in GLES, so the instance data is pointed at instead
         glVertexAttribIPointer(0, 4, GL_INT, 4 * sizeof(int32_t), (void*)(draw.firstInstance * 4 * sizeof(int32_t)));
-        glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, kGrassClumpsPerInstance * clumpVerts, (GLsizei)draw.instances);
+        glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, clumpsPerInstance * clumpVerts, (GLsizei)draw.instances);
     }
 }
 
-// The instances that draw the plant's clumps on each wall triangle within reach that shows, on walls whose growth maps
-// grow it: every clump, or for plants that thin out, every second or fourth further off
-void PostFxOGL::FindWallClumps(const PostFxFrame& frame, const WallPlant& plant, WallInstances& out) {
+// The instances that draw a plant on the wall batches whose growth maps grow it, each triangle's added by add
+template <typename AddTriangle>
+void PostFxOGL::FindWallInstances(const PostFxFrame& frame, uint8_t flag, WallInstances& out, AddTriangle add) {
     for (size_t b = 0; b < frame.wallBatchCount; b++) {
         const PostFxGroundBatch& batch = frame.wallBatches[b];
-        if ((batch.material.wallPlants & plant.flag) == 0) {
+        if ((batch.material.wallPlants & flag) == 0) {
             continue;
         }
         const size_t firstInstance = out.clumps.size() / 4;
         for (size_t v = batch.firstVert; v + 2 < batch.firstVert + batch.vertCount; v += 3) {
-            AddWallClumps(frame, (int)(v / 3), plant, out);
+            add((int)(v / 3));
         }
         const size_t instances = out.clumps.size() / 4 - firstInstance;
         if (instances > 0) {
@@ -616,33 +706,63 @@ void PostFxOGL::FindWallClumps(const PostFxFrame& frame, const WallPlant& plant,
     }
 }
 
+// A wall triangle's clumps within reach that show: every one, or for plants that thin out, every second or fourth
+// further off
 void PostFxOGL::AddWallClumps(const PostFxFrame& frame, int tri, const WallPlant& plant, WallInstances& out) {
-    const float* a = frame.wallVerts + (size_t)tri * 3 * kPostFxGroundVertexFloats;
-    const float* b = a + kPostFxGroundVertexFloats;
-    const float* c = b + kPostFxGroundVertexFloats;
-    PostFxBounds bounds;
-    float distSq = 0.0f;
-    for (int j = 0; j < 3; j++) {
-        bounds.min[j] = std::min({ a[j], b[j], c[j] }) - plant.pad;
-        bounds.max[j] = std::max({ a[j], b[j], c[j] }) + plant.pad;
-        const float d = std::max({ bounds.min[j] - frame.eye[j], 0.0f, frame.eye[j] - bounds.max[j] });
-        distSq += d * d;
-    }
-    if (distSq > plant.reach * plant.reach || !PostFxBoxVisible(&frame.viewProj[0][0], bounds, true)) {
+    const WallTriangle t = WallTriangleOf(frame, tri);
+    float distSq;
+    if (!WallTriangleShows(frame, t, plant.reach, plant.pad, distSq)) {
         return;
     }
-    float ab[3], ac[3];
-    for (int j = 0; j < 3; j++) {
-        ab[j] = b[j] - a[j];
-        ac[j] = c[j] - a[j];
-    }
-    const float cross[3] = { ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2],
-                             ab[0] * ac[1] - ab[1] * ac[0] };
-    const float area = 0.5f * std::sqrt(cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]);
-    const int clumps = (int)std::ceil(area / plant.cellArea);
+    const int clumps = (int)std::ceil(t.area / plant.cellArea);
     const int step = plant.thin ? StrideAt(std::sqrt(distSq), plant.reach) : 1;
     for (int first = 0; first < clumps; first += kGrassClumpsPerInstance * step) {
         out.clumps.insert(out.clumps.end(), { tri, first, clumps, step });
+    }
+}
+
+// Ivy on a wall triangle within reach that shows: of the spots spread over it, each is the top of a plant rooted on the
+// floor below, or the water over it (at the triangle's foot with neither). It grows by a chance that falls the higher
+// above its root it is, so fewer stems climb higher; the growth map's amount there is the shader's to roll against.
+void PostFxOGL::AddVinePlants(const PostFxFrame& frame, int tri, const WallPlant& plant, WallInstances& out) const {
+    const WallTriangle t = WallTriangleOf(frame, tri);
+    float distSq;
+    const float outward = std::sqrt(t.normal[0] * t.normal[0] + t.normal[2] * t.normal[2]);
+    // Ceilings have no way up
+    if (outward < kVineSteepest || !WallTriangleShows(frame, t, plant.reach, plant.pad, distSq)) {
+        return;
+    }
+    const PostFxSettings& s = frame.params->settings;
+    const float density = std::clamp(s.vineDensity, 0.0f, 1.0f);
+    const float bottom = std::min({ t.corners[0][1], t.corners[1][1], t.corners[2][1] });
+    const uint32_t seed = TriangleSeed(t);
+    const int spots = (int)std::ceil(t.area / plant.cellArea);
+    for (int k = 0; k < spots; k++) {
+        float at[2] = { Fract(HashUnit(seed, 0) + k * kR2Step[0]), Fract(HashUnit(seed, 1) + k * kR2Step[1]) };
+        if (at[0] + at[1] > 1.0f) {
+            at[0] = 1.0f - at[0];
+            at[1] = 1.0f - at[1];
+        }
+        float top[3];
+        for (int j = 0; j < 3; j++) {
+            top[j] = t.corners[0][j] * (1.0f - at[0] - at[1]) + t.corners[1][j] * at[0] + t.corners[2][j] * at[1];
+        }
+        const float dx = top[0] - frame.eye[0], dy = top[1] - frame.eye[1], dz = top[2] - frame.eye[2];
+        if (dx * dx + dy * dy + dz * dz > plant.reach * plant.reach) {
+            continue;
+        }
+        const float probe = kVineFloorProbe / outward;
+        float rootY;
+        if (!mFloorIndex.RootBelow(*frame.params, top[0] + t.normal[0] * probe, top[1], top[2] + t.normal[2] * probe,
+                                   rootY)) {
+            rootY = bottom;
+        }
+        const float height = std::max(top[1] - rootY, 2.0f);
+        const float chance = density * std::min(1.0f, kVineSureHeight / height);
+        if (height > s.vineHeight || HashUnit(seed + (uint32_t)k * 0x9E3779B9u, 2) >= chance) {
+            continue;
+        }
+        out.clumps.insert(out.clumps.end(), { tri, FloatBits(at[0]), FloatBits(at[1]), FloatBits(rootY) });
     }
 }
 

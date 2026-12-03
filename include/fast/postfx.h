@@ -162,9 +162,10 @@ typedef struct PostFxSettings {
     uint8_t vines;             // Vines climbing walls where growth maps ask
     float vineDistance;        // World units from the camera that they reach
     float vineDensity;         // Share of the spots where growth maps ask for vines that root one, 0 to 1
-    float vineLength;          // World units the longest vines climb
-    float vineWinding;         // How far they wind side to side, relative to the default
-    float vineSplits;          // Chance each of a vine's two branches splits off, 0 to 1
+    float vineHeight;          // World units above their floor that plants climb at most
+    float vineWinding;         // How much stems curve as they climb, relative to the default
+    float vineWandering;       // How far stems turn off straight up, 0 (straight) to 1 (nearly sideways)
+    float vineSplits;          // Chance each of a plant's branches splits off, 0 to 1
     float vineStalkWidth;      // World units across a stalk at its root
     float vineLeafSize;        // World units a leaf reaches
     float vineLeafSpacing;     // World units between leaves along a stalk

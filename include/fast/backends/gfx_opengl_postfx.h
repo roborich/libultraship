@@ -10,6 +10,7 @@
 
 #include "gfx_opengl.h"
 #include "../postfx_backend.h"
+#include "fast/postfx_floors.h"
 
 namespace Fast {
 
@@ -290,9 +291,12 @@ class PostFxOGL final : public PostFxBackend {
     struct WallPlant;
     struct WallInstances;
     void DrawWallPlants(const FramebufferOGL& target, const PostFxFrame& frame);
-    void DrawWallInstances(Program& p, const PostFxFrame& frame, const WallInstances& instances, int clumpVerts);
-    static void FindWallClumps(const PostFxFrame& frame, const WallPlant& plant, WallInstances& out);
+    void DrawWallInstances(Program& p, const PostFxFrame& frame, const WallInstances& instances, int clumpVerts,
+                           int clumpsPerInstance);
+    template <typename AddTriangle>
+    static void FindWallInstances(const PostFxFrame& frame, uint8_t flag, WallInstances& out, AddTriangle add);
     static void AddWallClumps(const PostFxFrame& frame, int tri, const WallPlant& plant, WallInstances& out);
+    void AddVinePlants(const PostFxFrame& frame, int tri, const WallPlant& plant, WallInstances& out) const;
     void SetVineUniforms(Program& p, const PostFxFrame& frame);
     void EnsureWallBuffers();
     void UploadWallTriangles(const PostFxFrame& frame);
@@ -477,9 +481,10 @@ class PostFxOGL final : public PostFxBackend {
     std::vector<GrassTileGroup> mGrassTileGroups;
     // The tiles moss may grow in this frame, grouped by how many of their cells can show
     std::vector<GrassTileGroup> mMossTileGroups;
-    // Plants on walls: the wall triangles' corners as the shader reads them, and for moss and for vines the instances
-    // that draw their clumps (a triangle, its first clump, how many it has and every how many are drawn), drawn a wall
-    // batch at a time
+    // Plants on walls: the wall triangles' corners as the shader reads them, and the instances that draw them a wall
+    // batch at a time. Moss instances draw a triangle's clumps (the triangle, its first clump, how many it has and
+    // every how many are drawn); vine instances one plant each (the triangle, where on it the plant's top is, and the
+    // height it roots at below, as float bits), chosen here from the floors under them.
     Texture mWallTris;
     std::vector<float> mWallTexels;
     struct WallPlant {
@@ -500,6 +505,7 @@ class PostFxOGL final : public PostFxBackend {
     };
     WallInstances mWallMoss;
     WallInstances mWallVines;
+    PostFxFloorIndex mFloorIndex;
     GLuint mWallVao = 0;
     GLuint mWallClumpVbo = 0;
 
