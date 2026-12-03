@@ -74,8 +74,9 @@ struct PostFxGroundMaterial {
     }
 };
 
-// The kind code growth maps give moss
-constexpr uint8_t kPostFxMossKind = 10;
+// The kind codes growth maps give the lichens, flat lobes and tiny cups on stalks
+constexpr uint8_t kPostFxLobeKind = 10;
+constexpr uint8_t kPostFxCupKind = 11;
 
 // A run of ground triangles sharing a material
 struct PostFxGroundBatch {
@@ -213,15 +214,19 @@ inline float PostFxDistanceSqXZ(float minX, float minZ, float maxX, float maxZ, 
     return dx * dx + dz * dz;
 }
 
-// How far around the camera the ground is mapped for grass: its reach, with a margin for the camera to move by
-// before the next frame's grass reads the map
+// How far around the camera the ground is mapped for grass and moss: the further one's reach, with a margin for the
+// camera to move by before the next frame's plants read the map
 inline float PostFxGroundMapHalfSize(const PostFxSettings& s) {
-    return std::max(s.grassDistance, 100.0f) * 1.15f;
+    return std::max({ s.grassDistance, s.mossDistance, 100.0f }) * 1.15f;
 }
 
+inline bool PostFxGrowsGrass(const PostFxSettings& s) {
+    return s.grass && s.grassDensity > 0.0f && s.grassHeight > 0.0f;
+}
+
+// Whether grass or moss may grow, which both need the scene's ground and floors
 inline bool PostFxWantsGrass(const PostFxParams& p) {
-    return p.settings.grass && p.settings.grassDensity > 0.0f && p.settings.grassHeight > 0.0f &&
-           p.groundMtx != nullptr && p.numFloorTris > 0;
+    return (PostFxGrowsGrass(p.settings) || p.settings.moss) && p.groundMtx != nullptr && p.numFloorTris > 0;
 }
 
 } // namespace Fast

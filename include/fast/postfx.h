@@ -135,19 +135,30 @@ typedef struct PostFxSettings {
     float mistHeight; // World units over which the mist thins out above the ground
     float haloStrength;
     float normalMapStrength;
-    float specularStrength;    // Highlights and reflections from material maps
-    float parallaxDepth;       // Surface depth that normal map heights span, relative to the default
-    float grassDensity;        // Share of grassy ground that grows a clump, 0 to 1
-    float grassHeight;         // World units a full-grown blade stands
-    float grassWidth;          // Blade width, relative to the default
-    float grassBlades;         // Blades in a full clump, 1 to 8
-    float grassTaper;          // How soon blades narrow toward their tip, relative to the default
-    float grassSizeVariation;  // How much clumps' size follows patches of noise over the ground, 0 to 1
-    float grassPatchSize;      // World units across the noise's patches
-    float grassLargeClumps;    // Percent of the grid's cells that grow a large clump of their own
-    float grassLargeSize;      // How much larger large clumps grow
-    float grassWind;           // How far the wind sways the blades, 0 for still
-    float grassDistance;       // World units from the camera that grass reaches
+    float specularStrength;   // Highlights and reflections from material maps
+    float parallaxDepth;      // Surface depth that normal map heights span, relative to the default
+    float grassDensity;       // Share of grassy ground that grows a clump, 0 to 1
+    float grassHeight;        // World units a full-grown blade stands
+    float grassWidth;         // Blade width, relative to the default
+    float grassBlades;        // Blades in a full clump, 1 to 8
+    float grassTaper;         // How soon blades narrow toward their tip, relative to the default
+    float grassSizeVariation; // How much clumps' size follows patches of noise over the ground, 0 to 1
+    float grassPatchSize;     // World units across the noise's patches
+    float grassLargeClumps;   // Percent of the grid's cells that grow a large clump of their own
+    float grassLargeSize;     // How much larger large clumps grow
+    float grassWind;          // How far the wind sways the blades, 0 for still
+    float grassDistance;      // World units from the camera that grass reaches
+    uint8_t moss;             // Lichen growing where growth maps ask, and on grass in scenes that grow it instead
+    float mossDistance;       // World units from the camera that it reaches
+    float mossClumpSize;      // World units across the clumps it grows in
+    float mossClumpiness;     // How much it keeps to its clumps, 0 for spread evenly
+    float lobeCoverage;       // Share of the ground lobe lichen may grow on that grows a clump, 0 to 1
+    float lobeSize;           // World units a clump's lobes reach out
+    float lobeBrightness;     // Its greens' brightness, relative to the default
+    float cupCoverage;        // As for lobe lichen, for cup lichen
+    float cupSize;
+    float cupBrightness;
+    float unmappedCups;        // Share of the lichen on unmapped grass in scenes that grow it there that is cup lichen
     float cloudShadowStrength; // How much of the sun a cloud overhead keeps from the ground, 0 to 1
     float cloudSize;           // Size of the clouds, relative to the default
     float cloudTallness;       // How tall the dome's heaps rise, relative to the default

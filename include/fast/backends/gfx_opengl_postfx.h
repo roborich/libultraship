@@ -293,6 +293,8 @@ class PostFxOGL final : public PostFxBackend {
     void EnsureWallBuffers();
     void UploadWallTriangles(const PostFxFrame& frame);
     void SetGroundPlantUniforms(Program& p, const PostFxFrame& frame, float reach);
+    void SetMossUniforms(Program& p, const PostFxFrame& frame);
+    void SetGroundMossUniforms(Program& p, const PostFxFrame& frame);
     void SetGrassUniforms(Program& p, const PostFxFrame& frame);
     struct GrassTileGroup;
     void DrawTileGroups(Program& p, const std::vector<GrassTileGroup>& groups, int tileCells, float cell);
@@ -300,6 +302,7 @@ class PostFxOGL final : public PostFxBackend {
     void DrawGrassTiles(Program& p, const std::vector<float>& tiles, int tileCells, int clumpVerts);
     static std::vector<float>& GroupFor(std::vector<GrassTileGroup>& groups, int stride, int blades);
     static void ClearTileGroups(std::vector<GrassTileGroup>& groups);
+    static bool AnyTiles(const std::vector<GrassTileGroup>& groups);
 
     GLuint RunWorldPass(const PostFxFrame& frame, const PostFxWorldPlan& plan, GLuint source, GLuint fog, Target& dest);
     GLuint RunDof(const PostFxFrame& frame, GLuint source, Target& dest);

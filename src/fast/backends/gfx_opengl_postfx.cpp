@@ -36,14 +36,14 @@ const char* GrassVs() {
 
 const char* GroundMossVs() {
     static const std::string source = std::string(PostFxShaders::kPlantVsBase) + PostFxShaders::kGrowthCodes +
-                                      PostFxShaders::kGroundPlantsVs + PostFxShaders::kMossLeafletVs +
+                                      PostFxShaders::kGroundPlantsVs + PostFxShaders::kMossVs +
                                       PostFxShaders::kGroundMossVsMain;
     return source.c_str();
 }
 
 const char* WallMossVs() {
     static const std::string source = std::string(PostFxShaders::kPlantVsBase) + PostFxShaders::kGrowthCodes +
-                                      PostFxShaders::kMossLeafletVs + PostFxShaders::kWallMossVsMain;
+                                      PostFxShaders::kMossVs + PostFxShaders::kWallMossVsMain;
     return source.c_str();
 }
 
