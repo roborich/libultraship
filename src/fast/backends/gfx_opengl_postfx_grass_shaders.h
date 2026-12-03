@@ -820,7 +820,8 @@ const int SEGMENTS = 8;
 const float TURN = 0.6;
 // Radians off straight up a stem may turn: nearly sideways, never down
 const float STEEPEST = 1.45;
-const vec3 STALK_TONE = vec3(92.0, 84.0, 52.0) / 255.0;
+// The leaves' darker green with a tenth of bark's brown
+const vec3 STALK_TONE = vec3(104.0, 125.0, 39.0) / 255.0;
 // An ivy leaf's outline, as shares of its length: down its middle from where its stem joins to its tip (x), and the
 // edge beside each of those points (along, across). The base curls back past the stem, a side lobe reaches out, then
 // the edge narrows in and runs to the pointed tip.
@@ -834,8 +835,9 @@ const float PETIOLE = 0.35;             // The stem's length, as a share of the 
 const float CUP = 0.2;                  // How far forward of its middle a half's edge lies, for each unit across
 // The two halves' shades, around the grass's own: the lower, which the cup turns to the sky, and the upper
 const vec2 HALF_SHADES = vec2(1.08, 0.8);
-// Lit as grass is: their normals lean this far toward straight up
-const float SKY_SHARE = 0.8;
+// Leaves are lit as the wall they lie on is: their normals lean this far toward its. Turned up as grass's are, the shadow
+// map's lookup, which allows less for error the more squarely a surface faces the sun, finds them behind the wall.
+const float WALL_SHARE = 0.8;
 // Grown leaves are much the same size. Only the newest, within this many leaf sizes of a stem's end, are smaller,
 // down to this share of the rest's at its very end.
 const float NEW_GROWTH = 1.5;
@@ -1110,9 +1112,9 @@ void VineLeaf(int leaf, int vertex, float scale, vec3 light) {
     vec3 halfNormal = normalize(l.face - l.across * halfSide * CUP);
     float shade = (upper ? HALF_SHADES.y : HALF_SHADES.x) * mix(0.85, 1.0, smoothstep(0.0, 0.45, at.x)) *
                   (edge ? 1.0 : 1.06) * (0.92 + 0.16 * l.hash.z);
-    vec3 tone = row < 2 ? STALK_TONE * 1.1 : TOWN_GRASS_TONES[int(l.hash.y < 0.5)];
+    vec3 tone = row < 2 ? STALK_TONE : TOWN_GRASS_TONES[int(l.hash.y < 0.5)];
     vec3 facing = halfNormal * sign(dot(halfNormal, uEye - pos) + 1e-4);
-    vec3 normal = normalize(mix(facing, vec3(0.0, 1.0, 0.0), SKY_SHARE));
+    vec3 normal = normalize(mix(facing, plant.normal, WALL_SHARE));
     Emit(pos, light * tone * shade, normal);
 }
 
