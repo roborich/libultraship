@@ -130,7 +130,7 @@ void PostFxOGL::DrawPostFxGrass(int fbId, const PostFxFrame& frame) {
 }
 
 bool PostFxOGL::EnsureGroundTargets() {
-    EnsureTarget(mGroundMap, kGroundMapSize, kGroundMapSize, { GL_RGBA8, GL_RGBA16F }, true);
+    EnsureTarget(mGroundMap, kGroundMapSize, kGroundMapSize, { GL_RGBA8, GL_RGBA16F, GL_RGBA8 }, true);
     EnsureTarget(mFloorMap, kGroundMapSize, kGroundMapSize, { GL_RG16F }, false);
     if (!mGroundMap.complete || !mFloorMap.complete) {
         return false;
@@ -209,6 +209,7 @@ void PostFxOGL::DrawSolidGround(const PostFxFrame& frame) {
     const GLfloat noGround[4] = { kNoGroundHeight, 0.0f, 0.0f, 0.0f };
     glClearBufferfv(GL_COLOR, 0, noColor);
     glClearBufferfv(GL_COLOR, 1, noGround);
+    glClearBufferfv(GL_COLOR, 2, noColor);
     glDepthMask(GL_TRUE);
     glClear(GL_DEPTH_BUFFER_BIT);
 
@@ -227,9 +228,8 @@ void PostFxOGL::DrawSolidGround(const PostFxFrame& frame) {
     DrawGroundBatches(frame, false);
 }
 
-// Overlays cover the ground's color, grass and growth but leave its height and whether it has a growth map, and lie on
-// the ground they cover. GLES has no
-// per-target write masks, so each target takes them in a pass of its own.
+// Overlays cover the ground's color, grass, growth and kinds but leave its height and whether it has a growth map, and
+// lie on the ground they cover. GLES has no per-target write masks, so each target takes them in a pass of its own.
 void PostFxOGL::DrawGroundOverlays(const PostFxFrame& frame) {
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
@@ -237,16 +237,20 @@ void PostFxOGL::DrawGroundOverlays(const PostFxFrame& frame) {
     glDepthFunc(GL_LEQUAL);
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(-1.0f, -8.0f);
-    const GLenum colorOnly[2] = { GL_COLOR_ATTACHMENT0, GL_NONE };
-    glDrawBuffers(2, colorOnly);
+    const GLenum colorOnly[3] = { GL_COLOR_ATTACHMENT0, GL_NONE, GL_NONE };
+    glDrawBuffers(3, colorOnly);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
     DrawGroundBatches(frame, true);
-    const GLenum dataOnly[2] = { GL_NONE, GL_COLOR_ATTACHMENT1 };
-    glDrawBuffers(2, dataOnly);
+    const GLenum dataOnly[3] = { GL_NONE, GL_COLOR_ATTACHMENT1, GL_NONE };
+    glDrawBuffers(3, dataOnly);
     glColorMask(GL_FALSE, GL_TRUE, GL_TRUE, GL_FALSE);
     DrawGroundBatches(frame, true);
-    const GLenum both[2] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
-    glDrawBuffers(2, both);
+    const GLenum kindsOnly[3] = { GL_NONE, GL_NONE, GL_COLOR_ATTACHMENT2 };
+    glDrawBuffers(3, kindsOnly);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+    DrawGroundBatches(frame, true);
+    const GLenum all[3] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 };
+    glDrawBuffers(3, all);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 }
 
@@ -342,6 +346,7 @@ void PostFxOGL::DrawGrass(const FramebufferOGL& target, const PostFxFrame& frame
     SetGrassUniforms(mGrassProgram, frame);
     BindTexture(kUnitGroundColor, mGroundMap.colors[0].id);
     BindTexture(kUnitGroundData, mGroundMap.colors[1].id);
+    BindTexture(kUnitGroundKinds, mGroundMap.colors[2].id);
     glBindVertexArray(mVao);
     DrawGrassTiles(mGrassProgram);
 }

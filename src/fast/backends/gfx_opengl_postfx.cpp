@@ -75,6 +75,7 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uGroundTex1", kUnitGroundTex1 },
     { "uGroundColor", kUnitGroundColor },
     { "uGroundData", kUnitGroundData },
+    { "uGroundKinds", kUnitGroundKinds },
     { "uFloors", kUnitFloors },
     { "uGrowth0", kUnitGrowth0 },
     { "uGrowth1", kUnitGrowth1 },

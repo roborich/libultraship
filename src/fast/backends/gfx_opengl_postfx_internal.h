@@ -74,6 +74,7 @@ enum PostFxTextureUnit {
     kUnitGrowth1 = kUnitBounce,
     kUnitGroundColor = kUnitScene,
     kUnitGroundData = kUnitDepth,
+    kUnitGroundKinds = kUnitLight,
     // The temporal passes' own textures, on units their programs read nothing else from
     kUnitTerm0 = kUnitLight,
     kUnitTerm1 = kUnitBounce,

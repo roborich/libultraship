@@ -65,11 +65,13 @@ void main() {
 
 // Color: the lit ground's color, weighted by how grassy (rgb), and how much of the texel this surface covers (a).
 // Data: height (r), how grassy (g), the share of clumps a growth map grows (b), and on solid ground whether its
-// growth map says where grass grows (a). Overlays blend their color, g and b over what is below them, so a dirt path
-// drawn over a grass floor clears the grass under it.
+// growth map says where grass grows (a). Kinds: the share of the grass that is town grass (r), and how much of the
+// texel this surface covers (a). Overlays blend their color, g and b and kinds over what is below them, so a dirt
+// path drawn over a grass floor clears the grass under it.
 // Without a growth map, the ground must lie on a grass floor, and its green texels are the grass. With one, any floor
 // will do and the map says where grass grows; the ground's color is weighted by how green it is, a little even where
-// it isn't, so that bare ground's own color is kept and the green around it outweighs it.
+// it isn't, so that bare ground's own color is kept and the green around it outweighs it. Town grass has colors of
+// its own, so its color is only the ground's light.
 static const char* kGroundMapFs = R"(
 in vec2 vUv0;
 in vec2 vUv1;
@@ -87,33 +89,39 @@ uniform float uOverlay;
 uniform sampler2D uFloors;
 layout(location = 0) out vec4 oColor;
 layout(location = 1) out vec4 oData;
+layout(location = 2) out vec4 oKinds;
 
 // How far the drawn ground may lie from the floor under it, which the game's collision only roughly follows
 const float FLOOR_MATCH = 30.0;
-// The kind code a growth map gives lawn grass
+// The kind codes a growth map gives grass: lawn takes the ground's color, town grass has two tones of its own
 const int KIND_LAWN = 0;
+const int KIND_TOWN_GRASS = 1;
 
 // On a floor the game calls grass, its green texels are the grass; dirt paths drawn over it lean red
 float Grassiness(vec3 c) {
     return smoothstep(-0.005, 0.04, c.g - max(c.r, c.b));
 }
 
-// A growth map texel holds two plants, each an amount and a kind: red and green, blue and alpha
-float LawnAmount(vec4 texel) {
+// A growth map texel holds two plants, each an amount and a kind: red and green, blue and alpha. The grass's amount
+// (x) and the share of it that is town grass (y).
+vec2 GrassGrowth(vec4 texel) {
     ivec2 kinds = ivec2(texel.ga * 255.0 + 0.5);
-    float first = kinds.x == KIND_LAWN ? texel.r : 0.0;
-    float second = kinds.y == KIND_LAWN ? texel.b : 0.0;
-    return 1.0 - (1.0 - first) * (1.0 - second);
+    vec2 amounts = texel.rb;
+    vec2 lawn = vec2(kinds.x == KIND_LAWN ? amounts.x : 0.0, kinds.y == KIND_LAWN ? amounts.y : 0.0);
+    vec2 town = vec2(kinds.x == KIND_TOWN_GRASS ? amounts.x : 0.0, kinds.y == KIND_TOWN_GRASS ? amounts.y : 0.0);
+    vec2 grass = lawn + town;
+    float total = grass.x + grass.y;
+    return vec2(1.0 - (1.0 - grass.x) * (1.0 - grass.y), total > 0.0 ? (town.x + town.y) / total : 0.0);
 }
 
 // Mixed as the textures are. A texture without a map takes the other's.
-float GrowthAmount() {
-    float a0 = uHasGrowth.x > 0.5 ? LawnAmount(texture(uGrowth0, vUv0)) : 0.0;
-    float a1 = uHasGrowth.y > 0.5 ? LawnAmount(texture(uGrowth1, vUv1)) : 0.0;
+vec2 Growth() {
+    vec2 g0 = uHasGrowth.x > 0.5 ? GrassGrowth(texture(uGrowth0, vUv0)) : vec2(0.0);
+    vec2 g1 = uHasGrowth.y > 0.5 ? GrassGrowth(texture(uGrowth1, vUv1)) : vec2(0.0);
     if (uHasGrowth.x > 0.5 && uHasGrowth.y > 0.5) {
-        return mix(a0, a1, uShare);
+        return mix(g0, g1, uShare);
     }
-    return uHasGrowth.x > 0.5 ? a0 : a1;
+    return uHasGrowth.x > 0.5 ? g0 : g1;
 }
 
 void main() {
@@ -127,12 +135,16 @@ void main() {
     vec3 albedo = mix(t0.rgb, t1.rgb, uShare) * uTint;
     bool overlay = uOverlay > 0.5;
     float cover = overlay ? t0.a : 1.0;
+    vec2 growth = grows ? Growth() : vec2(0.0);
+    float town = growth.y;
     float grass = Grassiness(albedo);
-    float weight = (grows ? mix(GROWTH_COLOR_FLOOR, 1.0, grass) : grass) * cover;
-    float amount = grows ? GrowthAmount() * cover : 0.0;
-    oColor = vec4(albedo * vShade * weight, cover);
+    float weight = (grows ? mix(mix(GROWTH_COLOR_FLOOR, 1.0, grass), 1.0, town) : grass) * cover;
+    // Town grass keeps only the light: the tint the textures are multiplied by, and the shade
+    vec3 surface = mix(albedo, uTint, town);
+    oColor = vec4(surface * vShade * weight, cover);
     // An overlay's alpha is what it blends by; its own isn't kept
-    oData = vec4(vHeight, weight, amount, overlay ? cover : (grows ? 1.0 : 0.0));
+    oData = vec4(vHeight, weight, growth.x * cover, overlay ? cover : (grows ? 1.0 : 0.0));
+    oKinds = vec4(town * cover, 0.0, 0.0, cover);
 }
 )";
 
@@ -148,6 +160,7 @@ uniform float uFogMul;
 uniform float uFogOffset;
 uniform sampler2D uGroundColor;
 uniform sampler2D uGroundData;
+uniform sampler2D uGroundKinds;
 uniform vec3 uMapCenter;
 uniform float uMapHalfSize;
 uniform vec2 uTiles[TILES_PER_DRAW];
@@ -188,6 +201,8 @@ const float POOR_GROUND_SHRINK = 0.3;
 // texels out
 const float NEAR_RINGS[2] = float[2](3.0, 7.0);
 const int NEAR_RING_TAPS = 8;
+// Town grass's blades, half one tone and half the other, lit as the ground under them is
+const vec3 TOWN_GRASS_TONES[2] = vec3[2](vec3(105.0, 129.0, 38.0) / 255.0, vec3(129.0, 137.0, 57.0) / 255.0);
 
 struct Clump {
     vec2 cellKey;
@@ -343,8 +358,9 @@ void main() {
     }
     vec3 base = vec3(clump.root.x, uMapCenter.y + data.r, clump.root.y);
     vec3 groundNormal = GroundNormal(texel);
-    // Weighted by how grassy, so dividing it out leaves the grass's own color
+    // Weighted by how grassy, so dividing it out leaves the grass's own color, or town grass's light
     vec3 groundColor = GroundColor(texel, grass, growthMapped);
+    bool town = Hash4(clump.cellKey + 53.1).x < texelFetch(uGroundKinds, texel, 0).r;
 
     // This vertex's row up the blade (t, root to tip) and its side across it, 0 at the point
     int k = clamp(gl_VertexID % BLADE_VERTS - 1, 0, BLADE_POINTS - 1);
@@ -372,7 +388,8 @@ void main() {
 
     float shade = mix(0.78, 1.15, t) * (0.9 + 0.2 * bladeHash.x);
     vec3 tipTint = mix(vec3(1.0), vec3(1.12, 1.06, 0.72), t * t * bladeHash.z);
-    vColor = groundColor * shade * tipTint;
+    vec3 color = town ? groundColor * TOWN_GRASS_TONES[int(Hash4(bladeHash.xy * 31.7).x < 0.5)] : groundColor;
+    vColor = color * shade * tipTint;
 
     vec4 clip = uViewProj * vec4(pos, 1.0);
     vFog = clamp((clip.z / clip.w * uFogMul + uFogOffset) / 255.0, 0.0, 1.0);
