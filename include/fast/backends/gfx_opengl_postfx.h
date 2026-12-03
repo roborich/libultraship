@@ -298,8 +298,7 @@ class PostFxOGL final : public PostFxBackend {
         float at[2];
         float root[3];
         float height;
-        bool draws;       // Within reach on screen
-        bool kept = true; // Clear of taller plants
+        bool draws; // Within reach on screen
     };
     void DrawWallPlants(const FramebufferOGL& target, const PostFxFrame& frame);
     void DrawWallInstances(Program& p, const PostFxFrame& frame, const WallInstances& instances, int clumpVerts,
@@ -310,8 +309,13 @@ class PostFxOGL final : public PostFxBackend {
     void FindVineSpots(const PostFxFrame& frame, const WallPlant& plant, std::vector<VineSpot>& out) const;
     void AddVineSpots(const PostFxFrame& frame, size_t batch, int tri, const WallPlant& plant,
                       std::vector<VineSpot>& out) const;
-    static void SpaceVines(std::vector<VineSpot>& spots, float spacing);
+    static WallPlant VinePlant(const PostFxSettings& s);
+    static void AddVinePlant(const VineSpot& spot, std::vector<int32_t>& out);
     static void AddVineInstances(const std::vector<VineSpot>& spots, WallInstances& out);
+    bool KeepLeavesApart(const PostFxFrame& frame);
+    void ClaimLeafRoom(const PostFxFrame& frame);
+    void MarkKeptLeaves(const PostFxFrame& frame);
+    void SetLeafRoomUniforms(Program& p, const PostFxFrame& frame);
     void SetVineUniforms(Program& p, const PostFxFrame& frame);
     static void SetWallLightUniforms(Program& p, const PostFxFrame& frame);
     void EnsureWallBuffers();
@@ -359,6 +363,8 @@ class PostFxOGL final : public PostFxBackend {
     Program mGroundMossProgram;
     Program mWallMossProgram;
     Program mWallVinesProgram;
+    Program mLeafClaimsProgram;
+    Program mLeafKeepProgram;
     Program mFloorProgram;
     Program mSkyProgram;
     Program mSmoothLightingProgram;
@@ -366,7 +372,7 @@ class PostFxOGL final : public PostFxBackend {
     Program mTaaProgram;
     Program mFxaaProgram;
     Program mSharpenProgram;
-    std::array<Program*, 28> mPrograms;
+    std::array<Program*, 30> mPrograms;
 
     GLuint mVao = 0;
     Texture mNoise;
@@ -468,6 +474,9 @@ class PostFxOGL final : public PostFxBackend {
     Target mGroundMap;
     // The scene's grass floors from straight above: their height, under the ground map's center
     Target mFloorMap;
+    Target mLeafClaims;     // Where the leaves near enough to grow claim room, the strongest in each cell
+    Target mLeafKeep;       // Whether the leaf holding each claim map texel keeps its room
+    float mLeafRoom = 0.0f; // The room the maps were made for, 0 where there are none
     bool mGroundMapValid = false;
     uint32_t mGroundMapFloorsVersion = 0; // The grass floors the map was drawn with
     float mGroundMapCenter[3] = {};
@@ -522,6 +531,7 @@ class PostFxOGL final : public PostFxBackend {
     WallInstances mWallMoss;
     WallInstances mWallVines;
     std::vector<VineSpot> mVineSpots;
+    std::vector<int32_t> mVineClaims; // Every plant within reach, on screen or not, whose leaves claim room
     PostFxFloorIndex mFloorIndex;
     GLuint mWallVao = 0;
     GLuint mWallClumpVbo = 0;

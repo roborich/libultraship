@@ -48,9 +48,24 @@ const char* WallMossVs() {
     return source.c_str();
 }
 
+// Vines' shared code, then what a pass does with each plant
+std::string WallVinesVsWith(const char* main) {
+    return std::string(PostFxShaders::kPlantVsBase) + PostFxShaders::kGrowthCodes + PostFxShaders::kWallPlantsVs +
+           PostFxShaders::kWallVinesVsMain + PostFxShaders::kLeafRoomVs + main;
+}
+
 const char* WallVinesVs() {
-    static const std::string source = std::string(PostFxShaders::kPlantVsBase) + PostFxShaders::kGrowthCodes +
-                                      PostFxShaders::kWallPlantsVs + PostFxShaders::kWallVinesVsMain;
+    static const std::string source = WallVinesVsWith(PostFxShaders::kVineDrawMain);
+    return source.c_str();
+}
+
+const char* LeafClaimsVs() {
+    static const std::string source = WallVinesVsWith(PostFxShaders::kLeafClaimsVsMain);
+    return source.c_str();
+}
+
+const char* LeafKeepVs() {
+    static const std::string source = WallVinesVsWith(PostFxShaders::kLeafKeepVsMain);
     return source.c_str();
 }
 
@@ -110,6 +125,8 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uGroundData", kUnitGroundData },
     { "uGroundKinds", kUnitGroundKinds },
     { "uWallTris", kUnitWallTris },
+    { "uLeafClaims", kUnitLeafClaims },
+    { "uLeafKeep", kUnitLeafKeep },
     { "uFloors", kUnitFloors },
     { "uGrowth0", kUnitGrowth0 },
     { "uGrowth1", kUnitGrowth1 },
@@ -355,6 +372,8 @@ TextureFormat UploadFormat(GLenum internalFormat) {
             return { GL_RGB, GL_UNSIGNED_BYTE };
         case GL_R8:
             return { GL_RED, GL_UNSIGNED_BYTE };
+        case GL_RGBA32UI:
+            return { GL_RGBA_INTEGER, GL_UNSIGNED_INT };
         case GL_DEPTH24_STENCIL8:
             return { GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8 };
         case GL_DEPTH_COMPONENT24:
@@ -369,6 +388,10 @@ void CreateTexture(GLuint& id, GLenum internalFormat, int width, int height, GLi
         glGenTextures(1, &id);
     }
     TextureFormat upload = UploadFormat(internalFormat);
+    // Integer textures can't be filtered
+    if (upload.format == GL_RGBA_INTEGER) {
+        filter = GL_NEAREST;
+    }
     glBindTexture(GL_TEXTURE_2D, id);
     glTexImage2D(GL_TEXTURE_2D, 0, internalFormat, width, height, 0, upload.format, upload.type, nullptr);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
@@ -597,6 +620,8 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mGroundMossProgram{ "ground_moss", GroundMossVs(), PostFxShaders::kGrassFs, 0, GrassShaderDefines() },
       mWallMossProgram{ "wall_moss", WallMossVs(), PostFxShaders::kGrassFs, 0, GrassShaderDefines() },
       mWallVinesProgram{ "wall_vines", WallVinesVs(), PostFxShaders::kGrassFs, 0, GrassShaderDefines() },
+      mLeafClaimsProgram{ "leaf_claims", LeafClaimsVs(), PostFxShaders::kLeafClaimsFs, 0, GrassShaderDefines() },
+      mLeafKeepProgram{ "leaf_keep", LeafKeepVs(), PostFxShaders::kLeafKeepFs, 0, GrassShaderDefines() },
       mFloorProgram{ "floor", PostFxShaders::kFloorVs, PostFxShaders::kFloorFs, 0 },
       mSkyProgram{ "sky", PostFxShaders::kFullscreenVs, PostFxShaders::kSkyFs, kCore | kClouds, SkyShaderDefines() },
       mSmoothLightingProgram{ "smooth_lighting", PostFxShaders::kFullscreenVs, PostFxShaders::kSmoothTermsFs,
@@ -627,6 +652,8 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                  &mGroundMossProgram,
                  &mWallMossProgram,
                  &mWallVinesProgram,
+                 &mLeafClaimsProgram,
+                 &mLeafKeepProgram,
                  &mFloorProgram,
                  &mSkyProgram,
                  &mSmoothLightingProgram,
@@ -1110,7 +1137,7 @@ void PostFxOGL::ReleaseIdleTargets() {
         }
     };
     for (Target* t : { &mOpaqueScene, &mWorldScene, &mLighting, &mLit, &mFog, &mPingA, &mPingB, &mGroundMap, &mFloorMap,
-                       &mOpaqueCopy, &mGraded, &mAntiAliased }) {
+                       &mLeafClaims, &mLeafKeep, &mOpaqueCopy, &mGraded, &mAntiAliased }) {
         release(*t);
     }
     for (Target& t : mBloomChain) {

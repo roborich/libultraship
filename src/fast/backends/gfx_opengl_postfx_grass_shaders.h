@@ -826,6 +826,7 @@ const int STEM_PARENT[STEMS] = int[STEMS](0, 0, 0, 0, 1, 2);
 // Leaves the main stem grows at most, and each branch
 const int MAIN_LEAVES = VINE_MAIN_LEAVES;
 const int BRANCH_LEAVES = VINE_BRANCH_LEAVES;
+const int LEAVES = MAIN_LEAVES + (STEMS - 1) * BRANCH_LEAVES;
 const float STALK_STANDOFF = 0.25; // World units off the wall, clear of its depth
 // A stem curves through points about this far apart along it, at most SEGMENTS of them past its start, each turning
 // it off its way by up to the winding in radians
@@ -1041,6 +1042,8 @@ struct Leaf {
     vec3 across;
     vec3 face;
     float size;
+    float grown; // 0 for the newest at a stem's very end, 1 once grown
+    int stem;
     vec4 hash;
 };
 
@@ -1050,6 +1053,7 @@ bool PlaceLeaf(int leaf, float scale, out Leaf l) {
     int stem, index;
     float spacing;
     LeafPlace(leaf, stem, index, spacing);
+    l.stem = stem;
     l.hash = Hash4(plant.hash.xy * 3.7 + float(leaf) * 5.31);
     float len = plant.length[stem];
     // A branch's first leaf grows a spacing out from where it splits, clear of its parent's leaves there
@@ -1061,8 +1065,8 @@ bool PlaceLeaf(int leaf, float scale, out Leaf l) {
     vec2 dir;
     l.node = WallPoint(CurvePoint(s, dir)) + plant.normal * STALK_STANDOFF;
     float alt = (index % 2 == 0) == (l.hash.y < 0.5) ? 1.0 : -1.0;
-    float growing = smoothstep(0.0, NEW_GROWTH * uVineLeaves.x, len - s);
-    l.size = uVineLeaves.x * scale * (0.9 + 0.1 * l.hash.z) * mix(NEWEST_LEAF, 1.0, growing);
+    l.grown = smoothstep(0.0, NEW_GROWTH * uVineLeaves.x, len - s);
+    l.size = uVineLeaves.x * scale * (0.9 + 0.1 * l.hash.z) * mix(NEWEST_LEAF, 1.0, l.grown);
     vec2 outward = vec2(dir.y, -dir.x) * alt;
     vec3 stemDir = normalize(WallDir(normalize(outward + dir * 0.3)) + plant.normal * 0.35);
     l.base = l.node + stemDir * l.size * PETIOLE + plant.normal * l.hash.w * 0.15 * l.size;
@@ -1123,9 +1127,22 @@ void SwingLeaf(inout Leaf l) {
     l.face = Turn(l.face, axis, sine, cosine);
 }
 
+// This instance's plant, and how large it grows this far off; false where none grows
+bool GrowThisPlant(out WallSpot spot, out float scale) {
+    Corner a, b, c;
+    TriangleCorners(aClumps.x, a, b, c);
+    vec2 at = intBitsToFloat(aClumps.yz);
+    spot = SpotOn(a, b, c, at, TriangleSeed(a, b) + at * 97.0);
+    scale = 1.0 - smoothstep(uReach * 0.8, uReach, distance(spot.root, uEye));
+    return scale > 0.0 && GrowPlant(spot, intBitsToFloat(aClumps.w), scale);
+}
+)";
+
+// Draws each plant: its stalks, then its leaves
+static const char* kVineDrawMain = R"(
 void VineLeaf(int leaf, int vertex, float scale, vec3 light) {
     Leaf l;
-    if (!PlaceLeaf(leaf, scale, l)) {
+    if (!PlaceLeaf(leaf, scale, l) || !LeafKept(l, scale)) {
         Collapse();
         return;
     }
@@ -1153,12 +1170,9 @@ void VineLeaf(int leaf, int vertex, float scale, vec3 light) {
 }
 
 void main() {
-    Corner a, b, c;
-    TriangleCorners(aClumps.x, a, b, c);
-    vec2 at = intBitsToFloat(aClumps.yz);
-    WallSpot spot = SpotOn(a, b, c, at, TriangleSeed(a, b) + at * 97.0);
-    float scale = 1.0 - smoothstep(uReach * 0.8, uReach, distance(spot.root, uEye));
-    if (scale <= 0.0 || !GrowPlant(spot, intBitsToFloat(aClumps.w), scale)) {
+    WallSpot spot;
+    float scale;
+    if (!GrowThisPlant(spot, scale)) {
         Collapse();
         return;
     }
@@ -1169,6 +1183,166 @@ void main() {
         int leafVertex = vertex - STALK_VERTS * STEMS;
         VineLeaf(leafVertex / IVY_LEAF_VERTS, leafVertex % IVY_LEAF_VERTS, scale, spot.light);
     }
+}
+)";
+
+// Leaves keep room from other stems' leaves, so a thick patch of ivy doesn't pile them up. At the end of each world,
+// for the next to draw by, every leaf within reach at rest claims a cell of a grid over the world, the strongest claim
+// in each cell keeping it. The cells are small enough that any two leaves in one crowd each other, so the rest give
+// way. Then each cell's leaf looks over the cells around it, and is marked to give way to a stronger claim from
+// another stem within its room. Grown leaves claim before the newest at their stems' ends, the rest by chance. A claim
+// holds where its leaf's middle is, and whose: its strength, its plant and its stem. Leaves claim at full size, so
+// their claims are the same however far off the camera is.
+static const char* kLeafRoomVs = R"(
+// World units apart the middles of different stems' leaves keep, 0 to let them overlap
+uniform float uLeafRoom;
+uniform highp usampler2D uLeafClaims;
+uniform sampler2D uLeafKeep;
+
+// Where a leaf's middle lies at rest, at full size
+vec3 LeafMiddle(Leaf l, float scale) {
+    return l.node + (l.base - l.node + l.along * (0.45 * l.size)) / scale;
+}
+
+// Its plant and stem, never 0, which is no claim
+uint LeafOwner(Leaf l) {
+    uvec2 seed = floatBitsToUint(plant.seed);
+    uint key = (seed.x * 2654435761u) ^ (seed.y * 2246822519u);
+    return ((key >> 19) << 3) | uint(l.stem + 1);
+}
+
+// Its claim's strength and owner together, strength in the top 16 bits
+uint LeafClaim(Leaf l) {
+    float strength = 0.5 * l.grown + 0.5 * Hash4(l.hash.zw * 7.3 + 0.7).x;
+    return (uint(clamp(strength, 0.0, 1.0) * 65535.0) << 16) | LeafOwner(l);
+}
+
+bool SameOwner(uint a, uint b) {
+    return (a & 0xffffu) == (b & 0xffffu);
+}
+
+// Whether a claim is the leaf's own: its own claim, or one where it lies, in case another pass's hashes came out a
+// little differently
+bool OwnClaim(uvec4 held, vec3 middle, uint claim) {
+    return held.w == claim || (held.w != 0u && distance(uintBitsToFloat(held.xyz), middle) < 0.01);
+}
+
+// Cells as wide as a cube whose corners lie the room apart
+ivec3 ClaimCell(vec3 pos) {
+    return ivec3(floor(pos / (uLeafRoom * 0.5773)));
+}
+
+// Grid cells share the claim map's texels by a hash: cells far apart may meet in one, which their claims' places tell
+ivec2 ClaimTexel(ivec3 cell) {
+    uvec3 c = uvec3(cell);
+    uint h = (c.x * 73856093u) ^ (c.y * 19349663u) ^ (c.z * 83492791u);
+    h ^= h >> 16;
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    h &= uint(LEAF_CLAIMS_SIZE * LEAF_CLAIMS_SIZE - 1);
+    return ivec2(h % uint(LEAF_CLAIMS_SIZE), h / uint(LEAF_CLAIMS_SIZE));
+}
+
+// Whether a leaf at rest has room: the claim in its cell is its own and kept, or another's too far off to be its
+// cell's (from a cell sharing the texel), or its own stem's, which leaves aren't kept apart from
+bool LeafKept(Leaf l, float scale) {
+    if (uLeafRoom <= 0.0) {
+        return true;
+    }
+    vec3 middle = LeafMiddle(l, scale);
+    ivec2 texel = ClaimTexel(ClaimCell(middle));
+    uvec4 held = texelFetch(uLeafClaims, texel, 0);
+    uint claim = LeafClaim(l);
+    if (OwnClaim(held, middle, claim)) {
+        return texelFetch(uLeafKeep, texel, 0).r > 0.5;
+    }
+    return held.w == 0u || SameOwner(held.w, claim) || distance(uintBitsToFloat(held.xyz), middle) >= uLeafRoom;
+}
+
+// The point drawing into a texel of the claim map
+vec4 ClaimPoint(ivec2 texel, float depth) {
+    return vec4((vec2(texel) + 0.5) / float(LEAF_CLAIMS_SIZE) * 2.0 - 1.0, depth, 1.0);
+}
+
+// This point's leaf at rest, one point for each of the plant's leaves, and how large its plant grows; false where it
+// has none
+bool ThisRestingLeaf(out Leaf l, out float scale) {
+    gl_PointSize = 1.0;
+    WallSpot spot;
+    return GrowThisPlant(spot, scale) && PlaceLeaf(gl_VertexID, scale, l);
+}
+)";
+
+static const char* kLeafClaimsVsMain = R"(
+flat out highp uvec4 vClaim;
+void main() {
+    Leaf l;
+    float scale;
+    if (!ThisRestingLeaf(l, scale)) {
+        Collapse();
+        return;
+    }
+    vec3 middle = LeafMiddle(l, scale);
+    uint claim = LeafClaim(l);
+    vClaim = uvec4(floatBitsToUint(middle), claim);
+    // The strongest claim is the nearest
+    float strength = float(claim >> 16) / 65535.0;
+    gl_Position = ClaimPoint(ClaimTexel(ClaimCell(middle)), 0.999 - 1.998 * strength);
+}
+)";
+
+static const char* kLeafClaimsFs = R"(
+flat in highp uvec4 vClaim;
+layout(location = 0) out highp uvec4 oClaim;
+void main() {
+    oClaim = vClaim;
+}
+)";
+
+// Each cell's leaf, marked 0 in its texel of the keep map where a stronger claim from another stem lies within its room
+static const char* kLeafKeepVsMain = R"(
+flat out float vKeep;
+
+bool Crowded(vec3 middle, uint claim) {
+    ivec3 cell = ClaimCell(middle);
+    for (int z = -2; z <= 2; z++) {
+        for (int y = -2; y <= 2; y++) {
+            for (int x = -2; x <= 2; x++) {
+                uvec4 other = texelFetch(uLeafClaims, ClaimTexel(cell + ivec3(x, y, z)), 0);
+                if (other.w > claim && !SameOwner(other.w, claim) &&
+                    distance(uintBitsToFloat(other.xyz), middle) < uLeafRoom) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+void main() {
+    Leaf l;
+    float scale;
+    if (!ThisRestingLeaf(l, scale)) {
+        Collapse();
+        return;
+    }
+    vec3 middle = LeafMiddle(l, scale);
+    uint claim = LeafClaim(l);
+    ivec2 texel = ClaimTexel(ClaimCell(middle));
+    if (!OwnClaim(texelFetch(uLeafClaims, texel, 0), middle, claim)) {
+        Collapse();
+        return;
+    }
+    vKeep = Crowded(middle, claim) ? 0.0 : 1.0;
+    gl_Position = ClaimPoint(texel, 0.0);
+}
+)";
+
+static const char* kLeafKeepFs = R"(
+flat in float vKeep;
+layout(location = 0) out vec4 oKeep;
+void main() {
+    oKeep = vec4(vKeep);
 }
 )";
 
