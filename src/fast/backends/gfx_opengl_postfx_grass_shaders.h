@@ -1,6 +1,7 @@
 #pragma once
 
-// GLSL for post-fx grass: a top-down map of the ground the world drew, and the blades grown from it
+// GLSL for post-fx plants: a top-down map of the ground the world drew, and the grass and moss grown from it; moss and
+// vines on walls, and the maps that keep vine leaves apart
 
 namespace Fast::PostFxShaders {
 
@@ -101,12 +102,11 @@ void main() {
 // Color: the lit ground's color, weighted by how grassy (rgb), and how much of the texel this surface covers (a).
 // Data: height (r), how grassy (g), the share of clumps a growth map grows (b), and on solid ground whether its
 // growth map says where plants grow (a). Kinds: the shares of the plants that are town grass (r), lobe lichen (g) and
-// cup lichen (b), and
-// how much of the texel this surface covers (a). Overlays blend their color, g and b and kinds over what is below them,
-// so a dirt path drawn over a grass floor clears the grass under it. Without a growth map, the ground must lie on a
-// grass floor, and its green texels are the grass. With one, any floor will do and the map says where grass grows; the
-// ground's color is weighted by how green it is, a little even where it isn't, so that bare ground's own color is kept
-// and the green around it outweighs it. Town grass and moss have colors of their own, so theirs is only the ground's
+// cup lichen (b), and how much of the texel this surface covers (a). Overlays blend their color, g and b and kinds
+// over what is below them, so a dirt path drawn over a grass floor clears the grass under it. Without a growth map,
+// the ground must lie on a grass floor, and its green texels are the grass. With one, any floor will do and the map
+// says where grass grows; the ground's color is weighted by how green it is, a little even where it isn't, so that
+// bare ground's own color is kept and the green around it outweighs it. Town grass and moss have colors of their own, so theirs is only the ground's
 // light. Some scenes grow moss instead of grass where there is no growth map (uUnmappedMoss).
 static const char* kGroundMapFs = R"(
 in vec2 vUv0;
@@ -187,7 +187,8 @@ void main() {
 // zigzagging up BLADE_ROWS rows to a point, joined into one strip by repeating each leaf's first and last vertex
 // (BLADE_VERTS in all). BLADE_ROWS, BLADE_VERTS, TILES_PER_DRAW, NO_GROUND, THIN_REACH, THIN_GROWTH, FAR_BLADES and
 // FEWER_BLADES come from the backend, as do the plants' codes in growth maps (LOBE_KIND, CUP_KIND, VINE_KIND) and the
-// vines' VINE_ROWS, VINE_STEMS, VINE_MAIN_LEAVES, VINE_BRANCH_LEAVES and IVY_LEAF_VERTS. Every plant's vertex shader
+// vines' VINE_ROWS, VINE_STEMS, VINE_MAIN_LEAVES, VINE_BRANCH_LEAVES, IVY_LEAF_VERTS and LEAF_CLAIMS_SIZE, and the
+// walls' WALL_TRIS_WIDTH. Every plant's vertex shader
 // starts with this: the view, the outputs the plants' fragment shader takes, the wind and the leaves' shared shape.
 static const char* kPlantVsBase = R"(
 uniform mat4 uViewProj;
@@ -281,9 +282,8 @@ float ThinScale(int level, float dist) {
 )";
 
 // Plants on the ground map: on ground with a growth map, its amount is the share of clumps that grow. Clumps lie on a
-// grid of cells fixed in the world, uClumpVerts / BLADE_VERTS leaves a clump and
-// uInstanceClumps clumps an instance, over tiles of uTileCells by uTileCells cells, every uCellStride'th cell of the
-// grid.
+// grid of cells fixed in the world, uClumpVerts / BLADE_VERTS leaves a clump and uInstanceClumps clumps an instance,
+// over tiles of uTileCells by uTileCells cells, every uCellStride'th cell of the grid.
 static const char* kGroundPlantsVs = R"(
 uniform sampler2D uGroundColor;
 uniform sampler2D uGroundData;
@@ -698,8 +698,7 @@ struct WallSpot {
 };
 
 vec4 WallTexel(int index) {
-    int width = textureSize(uWallTris, 0).x;
-    return texelFetch(uWallTris, ivec2(index % width, index / width), 0);
+    return texelFetch(uWallTris, ivec2(index % WALL_TRIS_WIDTH, index / WALL_TRIS_WIDTH), 0);
 }
 
 Corner CornerAt(int index) {
@@ -1097,7 +1096,6 @@ vec3 Turn(vec3 v, vec3 axis, float sine, float cosine) {
     return v * cosine + cross(axis, v) * sine + axis * dot(axis, v) * (1.0 - cosine);
 }
 
-// The wind turns the whole blade on its stem, where they meet, without bending it
 // Kept off the wall: the further the wind turns a blade toward it, the more it eases off, approaching the angle at
 // which its tip would touch a flat wall without reaching it. Its stem holds it off the wall that far.
 vec3 OffWall(Leaf l, vec3 tip) {
@@ -1113,6 +1111,7 @@ vec3 OffWall(Leaf l, vec3 tip) {
     return along * sqrt(1.0 - eased * eased) + plant.normal * eased;
 }
 
+// The wind turns the whole blade on its stem, where they meet, without bending it
 void SwingLeaf(inout Leaf l) {
     vec3 tip = OffWall(l, normalize(l.along + LeafPull(l) * LEAF_SWING));
     vec3 axis = cross(l.along, tip);
@@ -1127,12 +1126,17 @@ void SwingLeaf(inout Leaf l) {
     l.face = Turn(l.face, axis, sine, cosine);
 }
 
-// This instance's plant, and how large it grows this far off; false where none grows
-bool GrowThisPlant(out WallSpot spot, out float scale) {
+// The spot this instance's plant tops out at
+WallSpot ThisPlantSpot() {
     Corner a, b, c;
     TriangleCorners(aClumps.x, a, b, c);
     vec2 at = intBitsToFloat(aClumps.yz);
-    spot = SpotOn(a, b, c, at, TriangleSeed(a, b) + at * 97.0);
+    return SpotOn(a, b, c, at, TriangleSeed(a, b) + at * 97.0);
+}
+
+// This instance's plant, and how large it grows this far off; false where none grows
+bool GrowThisPlant(out WallSpot spot, out float scale) {
+    spot = ThisPlantSpot();
     scale = 1.0 - smoothstep(uReach * 0.8, uReach, distance(spot.root, uEye));
     return scale > 0.0 && GrowPlant(spot, intBitsToFloat(aClumps.w), scale);
 }
@@ -1264,12 +1268,11 @@ vec4 ClaimPoint(ivec2 texel, float depth) {
     return vec4((vec2(texel) + 0.5) / float(LEAF_CLAIMS_SIZE) * 2.0 - 1.0, depth, 1.0);
 }
 
-// This point's leaf at rest, one point for each of the plant's leaves, and how large its plant grows; false where it
-// has none
-bool ThisRestingLeaf(out Leaf l, out float scale) {
+// This point's leaf at rest and full size, one point for each of the plant's leaves; false where it has none. The
+// backend passes only the plants within reach, so the claims don't change as the camera moves.
+bool ThisRestingLeaf(out Leaf l) {
     gl_PointSize = 1.0;
-    WallSpot spot;
-    return GrowThisPlant(spot, scale) && PlaceLeaf(gl_VertexID, scale, l);
+    return GrowPlant(ThisPlantSpot(), intBitsToFloat(aClumps.w), 1.0) && PlaceLeaf(gl_VertexID, 1.0, l);
 }
 )";
 
@@ -1277,12 +1280,11 @@ static const char* kLeafClaimsVsMain = R"(
 flat out highp uvec4 vClaim;
 void main() {
     Leaf l;
-    float scale;
-    if (!ThisRestingLeaf(l, scale)) {
+    if (!ThisRestingLeaf(l)) {
         Collapse();
         return;
     }
-    vec3 middle = LeafMiddle(l, scale);
+    vec3 middle = LeafMiddle(l, 1.0);
     uint claim = LeafClaim(l);
     vClaim = uvec4(floatBitsToUint(middle), claim);
     // The strongest claim is the nearest
@@ -1321,12 +1323,11 @@ bool Crowded(vec3 middle, uint claim) {
 
 void main() {
     Leaf l;
-    float scale;
-    if (!ThisRestingLeaf(l, scale)) {
+    if (!ThisRestingLeaf(l)) {
         Collapse();
         return;
     }
-    vec3 middle = LeafMiddle(l, scale);
+    vec3 middle = LeafMiddle(l, 1.0);
     uint claim = LeafClaim(l);
     ivec2 texel = ClaimTexel(ClaimCell(middle));
     if (!OwnClaim(texelFetch(uLeafClaims, texel, 0), middle, claim)) {
@@ -1347,7 +1348,7 @@ void main() {
 )";
 
 // Every plant writes the G-buffer like the game's opaque surfaces: no material maps, and the leaf's own normal, marked
-// as grass
+// as grass's or, on walls, as a wall plant's
 static const char* kGrassFs = R"(
 in vec3 vColor;
 in vec3 vNormal;

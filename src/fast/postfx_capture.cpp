@@ -180,9 +180,9 @@ void PostFxCapture::BeginWorld(const PostFxParams& params, PostFxCaps caps, cons
 
     mGround.Clear();
     mWalls.Clear();
-    mCapturingGround = caps.effects && caps.gbuffer && PostFxWantsGrass(params);
+    mCapturingGround = caps.effects && caps.gbuffer && PostFxWantsPlants(params);
     mGroundMtx = params.groundMtx;
-    // The map the ground is drawn into reaches a little past the grass
+    // The map the ground is drawn into reaches a little past the plants; 0 where none grow there
     mGroundReach = PostFxGroundMapHalfSize(params.settings);
     mWallReach = PostFxWallReach(params.settings);
 
@@ -216,9 +216,12 @@ void PostFxCapture::EndWorld() {
     mCapturingGround = false;
 }
 
-// Measured across the ground, from the eye straight above or below it
+// Measured across the ground, from the eye straight above or below it. None is in reach where nothing grows.
 bool PostFxCapture::GroundInReach(const float v1[3], const float v2[3], const float v3[3], bool wall) const {
     const float reach = wall ? mWallReach : mGroundReach;
+    if (reach <= 0.0f) {
+        return false;
+    }
     float minX = std::min({ v1[0], v2[0], v3[0] }), maxX = std::max({ v1[0], v2[0], v3[0] });
     float minZ = std::min({ v1[2], v2[2], v3[2] }), maxZ = std::max({ v1[2], v2[2], v3[2] });
     return PostFxDistanceSqXZ(minX, minZ, maxX, maxZ, mEye) <= reach * reach;

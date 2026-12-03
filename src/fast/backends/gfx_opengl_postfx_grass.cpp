@@ -56,8 +56,7 @@ constexpr float kMossTallestScale = 2.0f;
 static_assert((kMossTileCells / kGrassMaxStride) * (kMossTileCells / kGrassMaxStride) % kGrassClumpsPerInstance == 0);
 // The lichens' shapes have a width for each row
 static_assert(kGrassBladeRows == 3);
-// Moss on walls: a clump to about every cell's area of a triangle, scattered evenly over it. The triangles' corners go
-// to the shader in a float texture this many texels wide, three texels a corner.
+// Moss on walls: a clump to about every cell's area of a triangle, scattered evenly over it
 constexpr float kWallMossCellArea = (kGrassTileSize / kMossTileCells) * (kGrassTileSize / kMossTileCells);
 // Vines: a spot that may root an ivy plant to about every cell's area of a triangle. Each is kVineStems stems (the main
 // one and its branches) of kVineRows rows, then its leaves, every one a triangle strip.
@@ -81,11 +80,10 @@ constexpr int kVineLeaves = kVineMainLeaves + (kVineStems - 1) * kVineBranchLeav
 constexpr int kVineVerts = kVineStems * kVineStalkVerts + kVineLeaves * kIvyLeafVerts;
 // The leaf claim map's texels a side, a power of two
 constexpr int kLeafClaimsSize = 512;
+// The wall triangles' corners go to the shader in a float texture this many texels wide, three texels a corner
 constexpr int kWallTrisWidth = 1024;
 constexpr int kWallCornerTexels = 3;
 static_assert(kPostFxGroundVertexFloats <= kWallCornerTexels * 4);
-// Floats per floor corner: x, y, z, and whether the floor is grass
-constexpr int kFloorVertexFloats = 4;
 // Bare ground with a growth map weighs this much in the color of the grass on it, against 1 for green ground. Enough
 // for 8 bits to keep its own color.
 constexpr float kGrowthColorFloor = 0.15f;
@@ -156,8 +154,6 @@ WallTriangle WallTriangleOf(const PostFxFrame& frame, int tri) {
     return t;
 }
 
-// Whether the triangle's bounds, padded by how far its plants reach out of them, lie within reach and show in the
-// camera's view; and how far off they lie, squared
 // Whether the triangle, its bounds widened by pad, lies within reach of the eye, and how far off squared
 bool WallTriangleNear(const PostFxFrame& frame, const WallTriangle& t, float reach, float pad, PostFxBounds& bounds,
                       float& distSq) {
@@ -171,6 +167,7 @@ bool WallTriangleNear(const PostFxFrame& frame, const WallTriangle& t, float rea
     return distSq <= reach * reach;
 }
 
+// ...and shows in the camera's view
 bool WallTriangleShows(const PostFxFrame& frame, const WallTriangle& t, float reach, float pad, float& distSq) {
     PostFxBounds bounds;
     return WallTriangleNear(frame, t, reach, pad, bounds, distSq) &&
@@ -261,14 +258,21 @@ bool MayGrowGrass(const PostFxGroundMaterial& material, const PostFxParams& para
     return material.Grows() || !params.unmappedMoss;
 }
 
-bool AnyGroundGrows(const PostFxFrame& frame) {
+template <typename Pred> bool AnyGroundBatch(const PostFxFrame& frame, Pred pred) {
     return std::any_of(frame.groundBatches, frame.groundBatches + frame.groundBatchCount,
-                       [](const PostFxGroundBatch& batch) { return batch.material.Grows(); });
+                       [&](const PostFxGroundBatch& batch) { return pred(batch.material); });
 }
 
 // Grass grows on grass floors, and on any floor where a growth map says so
 bool AnyGrassMayGrow(const PostFxFrame& frame) {
-    return frame.params->numGrassFloorTris > 0 || AnyGroundGrows(frame);
+    return PostFxGrowsGrass(frame.params->settings) &&
+           (frame.params->numGrassFloorTris > 0 ||
+            AnyGroundBatch(frame, [](const PostFxGroundMaterial& m) { return m.Grows(); }));
+}
+
+bool AnyMossMayGrow(const PostFxFrame& frame) {
+    return frame.params->settings.moss &&
+           AnyGroundBatch(frame, [&](const PostFxGroundMaterial& m) { return MayGrowMoss(m, *frame.params); });
 }
 
 // A growth map wraps as its texture does
@@ -281,6 +285,11 @@ void SetGrowthWrap(GLuint texture, const uint8_t wrap[2]) {
 // World units apart the middles of different stems' leaves keep, 0 where they may overlap
 float LeafRoom(const PostFxSettings& s) {
     return std::max(s.vineLeafRoom, 0.0f) * s.vineLeafSize;
+}
+
+// The vine settings where leaves grow at rest, which the leaf maps are made with
+std::array<float, 6> LeafRoomSettings(const PostFxSettings& s) {
+    return { s.vineWinding, s.vineWandering, s.vineSplits, s.vineLeafSize, s.vineLeafSpacing, LeafRoom(s) };
 }
 
 // Whether vines grow on the frame's walls with their leaves kept apart
@@ -306,7 +315,8 @@ const char* GrassShaderDefines() {
         "\n#define VINE_ROWS " + std::to_string(kVineRows) + "\n#define VINE_STEMS " + std::to_string(kVineStems) +
         "\n#define VINE_MAIN_LEAVES " + std::to_string(kVineMainLeaves) + "\n#define VINE_BRANCH_LEAVES " +
         std::to_string(kVineBranchLeaves) + "\n#define IVY_LEAF_VERTS " + std::to_string(kIvyLeafVerts) +
-        "\n#define LEAF_CLAIMS_SIZE " + std::to_string(kLeafClaimsSize) + "\n";
+        "\n#define LEAF_CLAIMS_SIZE " + std::to_string(kLeafClaimsSize) + "\n#define WALL_TRIS_WIDTH " +
+        std::to_string(kWallTrisWidth) + "\n";
     return defines.c_str();
 }
 
@@ -320,7 +330,7 @@ void PostFxOGL::PreparePostFxGrass(const PostFxFrame& frame) {
     if (frame.params == nullptr) {
         return;
     }
-    const bool ground = frame.groundVertCount > 0 && AnyGrassMayGrow(frame);
+    const bool ground = frame.groundVertCount > 0 && (AnyGrassMayGrow(frame) || AnyMossMayGrow(frame));
     const bool leaves = WantsLeafRoom(frame);
     if (!ground && !leaves) {
         return;
@@ -340,7 +350,7 @@ void PostFxOGL::PreparePostFxGrass(const PostFxFrame& frame) {
     RestoreState(saved);
 }
 
-// Plants grown from the ground map, and moss on walls, which needs none
+// Plants grown from the ground map, and plants on walls, which need none
 void PostFxOGL::DrawPostFxGrass(int fbId, const PostFxFrame& frame) {
     FramebufferOGL* target = Framebuffer(fbId);
     if (target == nullptr || frame.params == nullptr) {
@@ -380,7 +390,8 @@ bool PostFxOGL::EnsureGroundTargets() {
     glBindVertexArray(mFloorVao);
     glBindBuffer(GL_ARRAY_BUFFER, mFloorVbo);
     glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, kFloorVertexFloats, GL_FLOAT, GL_FALSE, kFloorVertexFloats * sizeof(float), nullptr);
+    glVertexAttribPointer(0, kPostFxFloorVertexFloats, GL_FLOAT, GL_FALSE, kPostFxFloorVertexFloats * sizeof(float),
+                          nullptr);
 
     glGenVertexArrays(1, &mGroundVao);
     glGenBuffers(1, &mGroundVbo);
@@ -420,7 +431,7 @@ void PostFxOGL::DrawFloors(const PostFxParams& params) {
     glClearBufferfv(GL_COLOR, 0, noFloor);
     glBindBuffer(GL_ARRAY_BUFFER, mFloorVbo);
     if (mFloorsUploaded != params.floorsVersion) {
-        glBufferData(GL_ARRAY_BUFFER, (size_t)params.numFloorTris * 3 * kFloorVertexFloats * sizeof(float),
+        glBufferData(GL_ARRAY_BUFFER, (size_t)params.numFloorTris * 3 * kPostFxFloorVertexFloats * sizeof(float),
                      params.floorTris, GL_STATIC_DRAW);
         mFloorsUploaded = params.floorsVersion;
     }
@@ -682,7 +693,6 @@ void PostFxOGL::SetGroundMossUniforms(Program& p, const PostFxFrame& frame) {
 }
 
 // Moss and vines on the walls within their reach that show in the camera's view
-
 void PostFxOGL::DrawWallPlants(const FramebufferOGL& target, const PostFxFrame& frame) {
     const PostFxSettings& s = frame.params->settings;
     const WallPlant moss = { kPostFxWallMoss, kWallMossCellArea, MossReach(s), MossTallest(s), true };
@@ -695,8 +705,7 @@ void PostFxOGL::DrawWallPlants(const FramebufferOGL& target, const PostFxFrame& 
         FindWallInstances(frame, moss.flag, mWallMoss, [&](int tri) { AddWallClumps(frame, tri, moss, mWallMoss); });
     }
     if (s.vines && Ready(mWallVinesProgram)) {
-        mFloorIndex.Update(*frame.params);
-        FindVineSpots(frame, vines, mVineSpots);
+        UpdateVineSpots(frame);
         AddVineInstances(mVineSpots, mWallVines);
     }
     if (mWallMoss.clumps.empty() && mWallVines.clumps.empty()) {
@@ -801,6 +810,16 @@ void PostFxOGL::AddVinePlant(const VineSpot& spot, std::vector<int32_t>& out) {
     out.insert(out.end(), { spot.tri, FloatBits(spot.at[0]), FloatBits(spot.at[1]), FloatBits(spot.root[1]) });
 }
 
+// The frame's vine spots, found again unless this world's plants found them on the same walls
+void PostFxOGL::UpdateVineSpots(const PostFxFrame& frame) {
+    if (mVineSpotsSeen.Matches(frame)) {
+        return;
+    }
+    mFloorIndex.Update(*frame.params);
+    FindVineSpots(frame, VinePlant(frame.params->settings), mVineSpots);
+    mVineSpotsSeen = { frame.world, frame.wallVertCount, true };
+}
+
 // The spots on the wall batches whose growth maps grow vines that may grow a plant, in the batches' order
 void PostFxOGL::FindVineSpots(const PostFxFrame& frame, const WallPlant& plant, std::vector<VineSpot>& out) const {
     out.clear();
@@ -817,8 +836,8 @@ void PostFxOGL::FindVineSpots(const PostFxFrame& frame, const WallPlant& plant, 
 
 // Ivy on a wall triangle within reach: of the spots spread over it, each is the top of a plant rooted on the floor
 // below, or the water over it (at the triangle's foot with neither). It grows by a chance of the growth map's amount
-// there that falls the higher above its root it is, so fewer stems climb higher. Triangles off screen add theirs too,
-// so their leaves claim room, and which leaves grow doesn't change as the view turns.
+// there that falls the higher above its root it is, so fewer stems climb higher, and only within reach. Triangles off
+// screen add theirs too, so their leaves claim room, and which leaves grow doesn't change as the view turns.
 void PostFxOGL::AddVineSpots(const PostFxFrame& frame, size_t batch, int tri, const WallPlant& plant,
                              std::vector<VineSpot>& out) const {
     const WallTriangle t = WallTriangleOf(frame, tri);
@@ -866,10 +885,13 @@ void PostFxOGL::AddVineSpots(const PostFxFrame& frame, size_t batch, int tri, co
             continue;
         }
         const float dx = top[0] - frame.eye[0], dy = top[1] - frame.eye[1], dz = top[2] - frame.eye[2];
+        if (dx * dx + dy * dy + dz * dz >= plant.reach * plant.reach) {
+            continue;
+        }
         spot.root[0] = top[0];
         spot.root[1] = rootY;
         spot.root[2] = top[2];
-        spot.draws = shows && dx * dx + dy * dy + dz * dz <= plant.reach * plant.reach;
+        spot.draws = shows;
         out.push_back(spot);
     }
 }
@@ -890,22 +912,40 @@ void PostFxOGL::AddVineInstances(const std::vector<VineSpot>& spots, WallInstanc
 
 // Leaves keep room from other stems' leaves: every leaf of the plants within reach, on screen or not, claims room in
 // the claim map, then each cell's leaf is marked in the keep map where a stronger claim from another stem crowds it.
-// The vines the next world draws read both. False where they couldn't be made.
+// The vines the next world draws read both. They are made again only when the plants or their settings change. False
+// where there are none.
 bool PostFxOGL::KeepLeavesApart(const PostFxFrame& frame) {
     if (!Ready(mLeafClaimsProgram) || !Ready(mLeafKeepProgram)) {
         return false;
     }
-    mFloorIndex.Update(*frame.params);
-    FindVineSpots(frame, VinePlant(frame.params->settings), mVineSpots);
+    UpdateVineSpots(frame);
     mVineClaims.clear();
     for (const VineSpot& spot : mVineSpots) {
         AddVinePlant(spot, mVineClaims);
     }
+    if (mVineClaims.empty()) {
+        return false;
+    }
+    const std::array<float, 6> settings = LeafRoomSettings(frame.params->settings);
+    const bool kept = mLeafClaims.fbo != 0 && mLeafKeep.fbo != 0;
     EnsureTarget(mLeafClaims, kLeafClaimsSize, kLeafClaimsSize, { GL_RGBA32UI }, true);
     EnsureTarget(mLeafKeep, kLeafClaimsSize, kLeafClaimsSize, { GL_R8 }, false);
     if (!mLeafClaims.complete || !mLeafKeep.complete) {
         return false;
     }
+    if (!kept || !LeafMapsCurrent(settings)) {
+        MakeLeafMaps(frame);
+        mClaimedVines = mVineClaims;
+        mClaimedSettings = settings;
+    }
+    return true;
+}
+
+bool PostFxOGL::LeafMapsCurrent(const std::array<float, 6>& settings) const {
+    return mClaimedSettings == settings && mClaimedVines == mVineClaims;
+}
+
+void PostFxOGL::MakeLeafMaps(const PostFxFrame& frame) {
     EnsureWallBuffers();
     UploadWallTriangles(frame);
     glBindVertexArray(mWallVao);
@@ -920,7 +960,6 @@ bool PostFxOGL::KeepLeavesApart(const PostFxFrame& frame) {
     BindTexture(kUnitLeafKeep, 0);
     ClaimLeafRoom(frame);
     MarkKeptLeaves(frame);
-    return true;
 }
 
 // The vine uniforms and the wall triangles both passes read
@@ -974,8 +1013,13 @@ void PostFxOGL::EnsureWallBuffers() {
     glVertexAttribDivisor(0, 1);
 }
 
-// Each corner in three texels, as the shader reads them: x y z u0, v0 u1 v1 and the shade's red, its green and blue
+// Each corner in three texels, as the shader reads them: x y z u0, v0 u1 v1 and the shade's red, its green and blue.
+// Uploaded again unless this world's plants uploaded the same walls.
 void PostFxOGL::UploadWallTriangles(const PostFxFrame& frame) {
+    if (mWallTrisSeen.Matches(frame)) {
+        return;
+    }
+    mWallTrisSeen = { frame.world, frame.wallVertCount, true };
     const size_t texels = frame.wallVertCount * kWallCornerTexels;
     const int rows = (int)((texels + kWallTrisWidth - 1) / kWallTrisWidth);
     mWallTexels.assign((size_t)rows * kWallTrisWidth * 4, 0.0f);

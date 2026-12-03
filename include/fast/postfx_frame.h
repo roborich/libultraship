@@ -109,6 +109,7 @@ struct PostFxGroundVertex {
 struct PostFxFrame {
     int stage;
     const PostFxParams* params;
+    uint32_t world;          // Counts the worlds drawn, so a backend can tell this world's stages from another's
     float viewProj[4][4];    // World -> clip as rasterized (aspect, y-flip and jitter applied)
     float clipToWorld[4][4]; // Inverse of viewProj
     float eye[3];
@@ -224,24 +225,36 @@ inline float PostFxDistanceSqXZ(float minX, float minZ, float maxX, float maxZ, 
     return dx * dx + dz * dz;
 }
 
-// How far around the camera the ground is mapped for grass and moss: the further one's reach, with a margin for the
-// camera to move by before the next frame's plants read the map
-inline float PostFxGroundMapHalfSize(const PostFxSettings& s) {
-    return std::max({ s.grassDistance, s.mossDistance, 100.0f }) * 1.15f;
-}
-
-// How far around the camera walls are kept for the plants that grow on them, with the same margin
-inline float PostFxWallReach(const PostFxSettings& s) {
-    return std::max(s.moss ? s.mossDistance : 0.0f, s.vines ? s.vineDistance : 0.0f) * 1.15f;
-}
-
 inline bool PostFxGrowsGrass(const PostFxSettings& s) {
     return s.grass && s.grassDensity > 0.0f && s.grassHeight > 0.0f;
 }
 
-// Whether grass, moss or vines may grow, which all need the scene's ground and floors
-inline bool PostFxWantsGrass(const PostFxParams& p) {
-    return (PostFxGrowsGrass(p.settings) || p.settings.moss || p.settings.vines) && p.groundMtx != nullptr &&
+// Grass and moss grow from a map of the ground; moss and vines grow on walls
+inline bool PostFxWantsGroundPlants(const PostFxSettings& s) {
+    return PostFxGrowsGrass(s) || s.moss;
+}
+
+inline bool PostFxWantsWallPlants(const PostFxSettings& s) {
+    return s.moss || s.vines;
+}
+
+// How far around the camera the ground is mapped for grass and moss: the further reach of those that grow, with a
+// margin for the camera to move by before the next frame's plants read the map. 0 with neither.
+inline float PostFxGroundMapHalfSize(const PostFxSettings& s) {
+    if (!PostFxWantsGroundPlants(s)) {
+        return 0.0f;
+    }
+    return std::max({ PostFxGrowsGrass(s) ? s.grassDistance : 0.0f, s.moss ? s.mossDistance : 0.0f, 100.0f }) * 1.15f;
+}
+
+// How far around the camera walls are kept for the plants that grow on them, with the same margin. 0 with neither.
+inline float PostFxWallReach(const PostFxSettings& s) {
+    return std::max(s.moss ? s.mossDistance : 0.0f, s.vines ? s.vineDistance : 0.0f) * 1.15f;
+}
+
+// Whether grass, moss or vines may grow, which all need the scene's floors
+inline bool PostFxWantsPlants(const PostFxParams& p) {
+    return (PostFxWantsGroundPlants(p.settings) || PostFxWantsWallPlants(p.settings)) && p.groundMtx != nullptr &&
            p.numFloorTris > 0;
 }
 

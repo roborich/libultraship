@@ -197,7 +197,7 @@ void InterpreterPostFx::EndWorld(const PostFxParams* params) {
 // The ground this world drew, mapped for the next world's grass, which only grows from the world just before it
 void InterpreterPostFx::MapGround(const PostFxFrame* frame) {
     UploadPendingGrowthMaps();
-    mGroundMapped = frame != nullptr && PostFxWantsGrass(*frame->params);
+    mGroundMapped = frame != nullptr && PostFxWantsPlants(*frame->params);
     if (mGroundMapped) {
         mBackend->PreparePostFxGrass(*frame);
     }
@@ -205,7 +205,7 @@ void InterpreterPostFx::MapGround(const PostFxFrame* frame) {
 
 void InterpreterPostFx::DrawGrass(const PostFxParams* params) {
     PostFxFrame frame{};
-    if (mGroundMapped && PostFxWantsGrass(*params) && BuildFrame(POSTFX_STAGE_OPAQUE_END, params, frame)) {
+    if (mGroundMapped && PostFxWantsPlants(*params) && BuildFrame(POSTFX_STAGE_OPAQUE_END, params, frame)) {
         mBackend->DrawPostFxGrass(GameFb(), frame);
     }
     mGroundMapped = false;
@@ -282,6 +282,7 @@ bool InterpreterPostFx::BuildFrame(int stage, const PostFxParams* params, PostFx
     }
     frame.stage = stage;
     frame.params = params;
+    frame.world = mWorldCount;
 
     float projection[4][4], viewing[4][4], viewProj[4][4];
     mGfx.LoadMatrix((const int32_t*)params->projectionMtx, projection);
@@ -346,7 +347,7 @@ bool InterpreterPostFx::IsPlantSurface(const LoadedVertex* v1, const LoadedVerte
         return false;
     }
     wall = UpFacing(v1, v2, v3) < kMinGroundUp;
-    return (!wall || LoadedTexturesGrowOnWalls()) && mCapture.GroundInReach(v1->world, v2->world, v3->world, wall);
+    return mCapture.GroundInReach(v1->world, v2->world, v3->world, wall) && (!wall || LoadedTexturesGrowOnWalls());
 }
 
 bool InterpreterPostFx::LoadedTexturesGrowOnWalls() const {

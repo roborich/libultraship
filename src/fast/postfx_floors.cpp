@@ -7,7 +7,6 @@ namespace Fast {
 
 namespace {
 
-constexpr int kFloorFloats = 4; // x, y, z, and whether it is grass, a corner
 // Cells across the ground at least this wide, and at most this many along a side
 constexpr float kMinCellSize = 64.0f;
 constexpr int kMaxCells = 512;
@@ -46,7 +45,7 @@ void PostFxFloorIndex::Update(const PostFxParams& params) {
     mMin[0] = mMin[1] = 1e30f;
     for (int f = 0; f < floors; f++) {
         for (int k = 0; k < 3; k++) {
-            const float* in = params.floorTris + ((size_t)f * 3 + k) * kFloorFloats;
+            const float* in = params.floorTris + ((size_t)f * 3 + k) * kPostFxFloorVertexFloats;
             std::copy(in, in + 3, mCorners.begin() + (size_t)f * 9 + k * 3);
             mMin[0] = std::min(mMin[0], in[0]);
             mMin[1] = std::min(mMin[1], in[2]);

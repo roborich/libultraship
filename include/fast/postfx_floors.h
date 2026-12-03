@@ -7,6 +7,9 @@
 
 namespace Fast {
 
+// Floats per floor corner in PostFxParams::floorTris: x, y, z, and whether the floor is grass
+constexpr int kPostFxFloorVertexFloats = 4;
+
 // The scene's floors, sorted into cells across the ground so the floors around a point are quick to find. Plants on
 // walls root on them.
 class PostFxFloorIndex {

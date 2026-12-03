@@ -298,7 +298,7 @@ class PostFxOGL final : public PostFxBackend {
         float at[2];
         float root[3];
         float height;
-        bool draws; // Within reach on screen
+        bool draws; // On screen (every spot is within reach)
     };
     void DrawWallPlants(const FramebufferOGL& target, const PostFxFrame& frame);
     void DrawWallInstances(Program& p, const PostFxFrame& frame, const WallInstances& instances, int clumpVerts,
@@ -306,6 +306,7 @@ class PostFxOGL final : public PostFxBackend {
     template <typename AddTriangle>
     static void FindWallInstances(const PostFxFrame& frame, uint8_t flag, WallInstances& out, AddTriangle add);
     static void AddWallClumps(const PostFxFrame& frame, int tri, const WallPlant& plant, WallInstances& out);
+    void UpdateVineSpots(const PostFxFrame& frame);
     void FindVineSpots(const PostFxFrame& frame, const WallPlant& plant, std::vector<VineSpot>& out) const;
     void AddVineSpots(const PostFxFrame& frame, size_t batch, int tri, const WallPlant& plant,
                       std::vector<VineSpot>& out) const;
@@ -313,6 +314,8 @@ class PostFxOGL final : public PostFxBackend {
     static void AddVinePlant(const VineSpot& spot, std::vector<int32_t>& out);
     static void AddVineInstances(const std::vector<VineSpot>& spots, WallInstances& out);
     bool KeepLeavesApart(const PostFxFrame& frame);
+    bool LeafMapsCurrent(const std::array<float, 6>& settings) const;
+    void MakeLeafMaps(const PostFxFrame& frame);
     void ClaimLeafRoom(const PostFxFrame& frame);
     void MarkKeptLeaves(const PostFxFrame& frame);
     void SetLeafRoomUniforms(Program& p, const PostFxFrame& frame);
@@ -532,6 +535,22 @@ class PostFxOGL final : public PostFxBackend {
     WallInstances mWallVines;
     std::vector<VineSpot> mVineSpots;
     std::vector<int32_t> mVineClaims; // Every plant within reach, on screen or not, whose leaves claim room
+    // What the leaf maps were last made from, so they are made again only when it changes
+    std::vector<int32_t> mClaimedVines;
+    std::array<float, 6> mClaimedSettings = {};
+    // The world and walls the vine spots were found for, and the wall triangles uploaded from. The world's end reuses
+    // them when no walls were captured after its plants drew.
+    struct WallsSeen {
+        uint32_t world = 0;
+        size_t verts = 0;
+        bool valid = false;
+
+        bool Matches(const PostFxFrame& frame) const {
+            return valid && world == frame.world && verts == frame.wallVertCount;
+        }
+    };
+    WallsSeen mVineSpotsSeen;
+    WallsSeen mWallTrisSeen;
     PostFxFloorIndex mFloorIndex;
     GLuint mWallVao = 0;
     GLuint mWallClumpVbo = 0;
