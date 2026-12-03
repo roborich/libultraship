@@ -227,6 +227,8 @@ float ValueNoise(vec2 p) {
 
 // The way the wind blows over the ground
 const vec3 WIND_DIR = vec3(0.912, 0.0, 0.410);
+// Town grass's blades, half one tone and half the other, lit as the ground under them is; vine leaves take them too
+const vec3 TOWN_GRASS_TONES[2] = vec3[2](vec3(105.0, 129.0, 38.0) / 255.0, vec3(129.0, 137.0, 57.0) / 255.0);
 
 // The wind where a plant grows, in slow gusts across the field and a faster flutter, along its direction over the ground
 vec3 Wind(vec3 base) {
@@ -460,8 +462,6 @@ const float PUSH_HEIGHT = 40.0;
 const float PUSH_STRENGTH = 1.2;
 // How far a blade's tip leans out, as a share of its length: standing up, as a lawn does
 const vec2 BLADE_LEAN = vec2(0.16, 0.45);
-// Town grass's blades, half one tone and half the other, lit as the ground under them is
-const vec3 TOWN_GRASS_TONES[2] = vec3[2](vec3(105.0, 129.0, 38.0) / 255.0, vec3(129.0, 137.0, 57.0) / 255.0);
 
 // Patches of taller and shorter grass: broad noise with finer noise over it, around 1
 float PatchScale(vec2 xz) {
@@ -801,7 +801,7 @@ void main() {
 // down its middle.
 static const char* kWallVinesVsMain = R"(
 uniform vec4 uVineStems;  // Winding, wandering, chance of each split, stalk width
-uniform vec4 uVineLeaves; // Leaf size, spacing between leaves, brightness, how far the wind moves them
+uniform vec3 uVineLeaves; // Leaf size, spacing between leaves, how far the wind moves them
 
 const int STALK_POINTS = 2 * (VINE_ROWS + 1);
 const int STALK_VERTS = STALK_POINTS + 2; // With the repeated ends
@@ -820,7 +820,6 @@ const float TURN = 0.6;
 // Radians off straight up a stem may turn: nearly sideways, never down
 const float STEEPEST = 1.45;
 const vec3 STALK_TONE = vec3(92.0, 84.0, 52.0) / 255.0;
-const vec3 VINE_LEAF_TONES[2] = vec3[2](vec3(86.0, 124.0, 56.0) / 255.0, vec3(110.0, 146.0, 64.0) / 255.0);
 // An ivy leaf's outline, as shares of its length: down its middle from where its stem joins to its tip (x), and the
 // edge beside each of those points (along, across). The base curls back past the stem, a side lobe reaches out, then
 // the edge narrows in and runs to the pointed tip.
@@ -832,19 +831,17 @@ const int HALF_POINTS = 2 * (LEAF_ROWS + 2);
 const int HALF_VERTS = HALF_POINTS + 2; // With the repeated ends
 const float PETIOLE = 0.35;             // The stem's length, as a share of the leaf's
 const float FOLD = 0.2;                 // How far back a half's edge lies, for each unit across
-const float SHADED_HALF = 0.72;         // The half turned from the sky
-// Leaves grow to much the same size; only the last few toward a stem's end, the newest, are smaller, down to this
-// share of the rest's at its very end
+// The two halves' shades: the one turned to the sky and the one turned from it, around the grass's own
+const vec2 HALF_SHADES = vec2(1.08, 0.8);
+// Lit as grass is: their normals lean this far toward straight up
+const float SKY_SHARE = 0.8;
+// Grown leaves are much the same size. Only the newest, within this many leaf sizes of a stem's end, are smaller,
+// down to this share of the rest's at its very end.
+const float NEW_GROWTH = 1.5;
 const float NEWEST_LEAF = 0.35;
-const float NEW_LEAVES = 2.5; // How many leaf spacings back from a stem's end leaves are still growing
-// Wind comes in gusts that sweep along its way. Each pulls a leaf from where it rests and lets go, and the leaf springs
-// back, swinging past a little and settling. Seconds between gusts, the shortest and longest a gust pulls, world units
-// a second gusts sweep across, then the leaf's spring: radians a second it swings at, and how fast that dies away.
-const float GUST_PERIOD = 3.0;
-const vec2 GUST_LENGTH = vec2(0.6, 1.4);
-const float GUST_SPEED = 150.0;
-const float SPRING_RATE = 9.0;
-const float SPRING_DAMPING = 3.2;
+// Leaves are springy: the wind the grass bends with pulls each one its way, and it bounces between there and where it
+// rests rather than staying pulled, this many times a second
+const float BOUNCE_RATE = 1.6;
 
 // The plant this vertex draws part of
 struct Plant {
@@ -988,7 +985,7 @@ void VineStalk(int stem, int vertex, vec3 light) {
     vec3 tangent = WallDir(dir);
     vec3 across = normalize(cross(plant.normal, tangent));
     vec3 pos = center + across * side * StemWidth(stem, s) * 0.5 + plant.normal * STALK_STANDOFF;
-    float shade = (1.0 - 0.3 * abs(side)) * uVineLeaves.z * 0.9;
+    float shade = (1.0 - 0.3 * abs(side)) * 0.9;
     Emit(pos, light * STALK_TONE * shade, LeafNormal(across, tangent, side, pos, plant.normal, 0.3));
 }
 
@@ -1039,8 +1036,8 @@ bool PlaceLeaf(int leaf, float scale, out Leaf l) {
     vec2 dir;
     l.node = WallPoint(CurvePoint(s, dir)) + plant.normal * STALK_STANDOFF;
     float alt = (index % 2 == 0) == (l.hash.y < 0.5) ? 1.0 : -1.0;
-    float growing = smoothstep(0.0, NEW_LEAVES * spacing, len - s);
-    l.size = uVineLeaves.x * scale * (0.93 + 0.14 * l.hash.z) * mix(NEWEST_LEAF, 1.0, growing);
+    float growing = smoothstep(0.0, NEW_GROWTH * uVineLeaves.x, len - s);
+    l.size = uVineLeaves.x * scale * (0.9 + 0.1 * l.hash.z) * mix(NEWEST_LEAF, 1.0, growing);
     vec2 outward = vec2(dir.y, -dir.x) * alt;
     vec3 stemDir = normalize(WallDir(normalize(outward + dir * 0.3)) + plant.normal * 0.35);
     l.base = l.node + stemDir * l.size * PETIOLE + plant.normal * l.hash.w * 0.15 * l.size;
@@ -1052,26 +1049,13 @@ bool PlaceLeaf(int leaf, float scale, out Leaf l) {
     return true;
 }
 
-// How far along a pull a spring has gone t seconds after it began: past all of it, then back, settling on it
-float SpringStep(float t, float rate) {
-    if (t <= 0.0) {
-        return 0.0;
-    }
-    return 1.0 - exp(-SPRING_DAMPING * t) * (cos(rate * t) + SPRING_DAMPING / rate * sin(rate * t));
-}
-
-// How far the gusts have a leaf pulled from rest, about 1 at most. Each gust is its own strength and length, reaches
-// each leaf a little apart from the next, and each leaf springs at its own rate; a faint flutter keeps it from ever
-// being quite still.
-float LeafGust(Leaf l) {
+// Where the wind has a leaf now, from where it rests: it bounces between there and where the wind pulls it, along the
+// wind and a little off the wall, each leaf at its own rate and time
+vec3 LeafWind(Leaf l) {
     vec4 h = Hash4(l.hash.xy * 9.7 + 1.3);
-    float time = uTime - dot(l.node.xz, WIND_DIR.xz) / GUST_SPEED + h.x * 0.3 + plant.hash.w * 0.6;
-    float cycle = floor(time / GUST_PERIOD);
-    float t = time - cycle * GUST_PERIOD;
-    vec4 gust = Hash4(vec2(cycle, 17.3));
-    float rate = SPRING_RATE * (0.85 + 0.3 * h.y);
-    float pull = SpringStep(t, rate) - SpringStep(t - mix(GUST_LENGTH.x, GUST_LENGTH.y, gust.y), rate);
-    return pull * (0.25 + 0.4 * gust.x) + sin(uTime * 3.3 + h.z * 6.2832) * 0.04;
+    vec3 pull = Wind(l.node) * 0.8;
+    float bounce = 0.5 - 0.5 * cos((uTime * BOUNCE_RATE * (0.8 + 0.4 * h.x) + h.y) * 6.2832);
+    return (pull + l.face * length(pull) * (0.4 + 0.4 * l.hash.w)) * bounce;
 }
 
 void VineLeaf(int leaf, int vertex, float scale, vec3 light) {
@@ -1089,17 +1073,18 @@ void VineLeaf(int leaf, int vertex, float scale, vec3 light) {
     float width = mix(0.85, 1.1, halfSide < 0.0 ? l.hash.z : l.hash.w);
     vec3 pos = row == 0 ? l.node + l.across * at.y * l.size
                         : l.base + (l.along * at.x + l.across * halfSide * at.y * width - l.face * at.y * FOLD) * l.size;
-    // Gusts swing the blade on its stem along the wind and lift it off the wall, its tip furthest; never into the wall
-    vec3 wind = (WIND_DIR + l.face * (0.4 + 0.4 * l.hash.w)) * LeafGust(l);
+    // The wind swings the blade on its stem, its tip furthest; never into the wall
+    vec3 wind = LeafWind(l);
     wind -= plant.normal * min(dot(wind, plant.normal), 0.0);
-    pos += wind * uVineLeaves.w * l.size * max(at.x, 0.0);
+    pos += wind * uVineLeaves.z * l.size * max(at.x, 0.0);
     // Two tones: the half turned from the sky is shaded, and the blade darkens into its stem; its middle is lighter
     vec3 halfNormal = normalize(l.face + l.across * halfSide * FOLD);
     float sky = dot(l.across * halfSide, vec3(0.0, 1.0, 0.0)) + 0.05 * halfSide;
-    float shade = (sky < 0.0 ? SHADED_HALF : 1.0) * mix(0.7, 1.0, smoothstep(0.0, 0.45, at.x)) * (edge ? 1.0 : 1.1);
-    shade *= (0.88 + 0.24 * l.hash.z) * uVineLeaves.z;
-    vec3 tone = row < 2 ? STALK_TONE * 1.1 : VINE_LEAF_TONES[int(l.hash.y < 0.5)];
-    vec3 normal = normalize(mix(halfNormal * sign(dot(halfNormal, uEye - pos) + 1e-4), plant.normal, 0.3));
+    float shade = (sky < 0.0 ? HALF_SHADES.y : HALF_SHADES.x) * mix(0.85, 1.0, smoothstep(0.0, 0.45, at.x)) *
+                  (edge ? 1.0 : 1.06) * (0.92 + 0.16 * l.hash.z);
+    vec3 tone = row < 2 ? STALK_TONE * 1.1 : TOWN_GRASS_TONES[int(l.hash.y < 0.5)];
+    vec3 facing = halfNormal * sign(dot(halfNormal, uEye - pos) + 1e-4);
+    vec3 normal = normalize(mix(facing, vec3(0.0, 1.0, 0.0), SKY_SHARE));
     Emit(pos, light * tone * shade, normal);
 }
 

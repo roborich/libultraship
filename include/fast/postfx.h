@@ -169,7 +169,6 @@ typedef struct PostFxSettings {
     float vineStalkWidth;      // World units across a stalk at its root
     float vineLeafSize;        // World units a leaf reaches
     float vineLeafSpacing;     // World units between leaves along a stalk
-    float vineBrightness;      // Their greens' brightness, relative to the default
     float vineWind;            // How far the wind moves the leaves, 0 for still
     float cloudShadowStrength; // How much of the sun a cloud overhead keeps from the ground, 0 to 1
     float cloudSize;           // Size of the clouds, relative to the default
