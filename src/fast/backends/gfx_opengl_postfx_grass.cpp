@@ -658,11 +658,13 @@ void PostFxOGL::DrawWallPlants(const FramebufferOGL& target, const PostFxFrame& 
     if (!mWallMoss.clumps.empty()) {
         SetPlantUniforms(mWallMossProgram, frame, moss.reach);
         SetMossUniforms(mWallMossProgram, frame);
+        SetWallLightUniforms(mWallMossProgram, frame);
         DrawWallInstances(mWallMossProgram, frame, mWallMoss, kMossLeaves * kGrassBladeVerts, kGrassClumpsPerInstance);
     }
     if (!mWallVines.clumps.empty()) {
         SetPlantUniforms(mWallVinesProgram, frame, vines.reach);
         SetVineUniforms(mWallVinesProgram, frame);
+        SetWallLightUniforms(mWallVinesProgram, frame);
         DrawWallInstances(mWallVinesProgram, frame, mWallVines, kVineVerts, 1);
     }
 }
@@ -674,6 +676,10 @@ void PostFxOGL::SetVineUniforms(Program& p, const PostFxFrame& frame) {
     glUniform2f(p.Loc("uVineLeaves"), s.vineLeafSize, std::max(s.vineLeafSpacing, 0.5f));
     glUniform3f(p.Loc("uVineSway"), s.vineWind, std::clamp(s.vineStiffness, 0.0f, 1.0f),
                 std::clamp(s.vineBounce, 0.0f, 1.0f));
+}
+
+// Plants on walls are lit as the grass is where the game lights their wall, and shadowed as their wall is
+void PostFxOGL::SetWallLightUniforms(Program& p, const PostFxFrame& frame) {
     glUniform3fv(p.Loc("uAmbientColor"), 1, frame.params->ambientColor);
     glUniform3fv(p.Loc("uLightColor"), 1, frame.params->lightColor);
     glUniform3fv(p.Loc("uLightDir"), 1, frame.params->lightDir);

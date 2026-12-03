@@ -298,6 +298,7 @@ class PostFxOGL final : public PostFxBackend {
     static void AddWallClumps(const PostFxFrame& frame, int tri, const WallPlant& plant, WallInstances& out);
     void AddVinePlants(const PostFxFrame& frame, int tri, const WallPlant& plant, WallInstances& out) const;
     void SetVineUniforms(Program& p, const PostFxFrame& frame);
+    static void SetWallLightUniforms(Program& p, const PostFxFrame& frame);
     void EnsureWallBuffers();
     void UploadWallTriangles(const PostFxFrame& frame);
     void SetGroundPlantUniforms(Program& p, const PostFxFrame& frame, float reach);

@@ -670,6 +670,11 @@ uniform vec2 uHasGrowth; // Texture 0's and 1's
 uniform float uShare;
 uniform vec3 uTint;
 uniform int uClumpVerts;
+// The game's ambient light and its light from the sun or moon, and whether this wall's shade is the game's lighting
+uniform vec3 uAmbientColor;
+uniform vec3 uLightColor;
+uniform vec3 uLightDir;
+uniform float uWallLit;
 
 // Spread over the triangle as evenly as an R2 sequence lays points
 const vec2 R2_STEP = vec2(0.7548776662, 0.5698402910);
@@ -685,7 +690,7 @@ struct Corner {
 struct WallSpot {
     vec3 root;
     vec3 normal;
-    vec3 light; // The triangle's lit shade there, tinted
+    vec3 light; // The light plants there take, tinted
     vec2 uv0;
     vec2 uv1;
     vec2 seed;
@@ -712,6 +717,15 @@ vec2 TriangleSeed(Corner a, Corner b) {
     return Hash4(a.pos.xz * 0.0137 + a.pos.y * 0.0071 + b.pos.xy * 0.0113).xy * 1000.0;
 }
 
+// The light plants on a wall take. A wall the game lights has a shade turned toward or away from its sun as the hours
+// go, darker than its texture looks once the post-fx sun lights it, so its plants take the light the game gives a
+// floor, as grass does: its ambient, and its sun or moon from above. Baked shade they take as it is. The post-fx sun
+// shadows them as it does their wall.
+vec3 WallLight(vec3 shade) {
+    vec3 light = uWallLit > 0.5 ? min(uAmbientColor + uLightColor * max(uLightDir.y, 0.0), vec3(1.0)) : shade;
+    return light * uTint;
+}
+
 // The spot at a share of the way along the triangle's second and third sides
 WallSpot SpotOn(Corner a, Corner b, Corner c, vec2 at, vec2 seed) {
     WallSpot spot;
@@ -719,7 +733,7 @@ WallSpot SpotOn(Corner a, Corner b, Corner c, vec2 at, vec2 seed) {
     spot.root = a.pos * w.x + b.pos * w.y + c.pos * w.z;
     // Front faces turn counter-clockwise
     spot.normal = normalize(cross(b.pos - a.pos, c.pos - a.pos));
-    spot.light = (a.shade * w.x + b.shade * w.y + c.shade * w.z) * uTint;
+    spot.light = WallLight(a.shade * w.x + b.shade * w.y + c.shade * w.z);
     spot.uv0 = a.uv0 * w.x + b.uv0 * w.y + c.uv0 * w.z;
     spot.uv1 = a.uv1 * w.x + b.uv1 * w.y + c.uv1 * w.z;
     spot.seed = seed;
@@ -803,11 +817,6 @@ static const char* kWallVinesVsMain = R"(
 uniform vec4 uVineStems;  // Winding, wandering, chance of each split, stalk width
 uniform vec2 uVineLeaves; // Leaf size, spacing between leaves
 uniform vec3 uVineSway;   // How far the wind moves leaves, how stiff they are, and how much they bounce
-// The game's ambient light and its light from the sun or moon, and whether this wall's shade is the game's lighting
-uniform vec3 uAmbientColor;
-uniform vec3 uLightColor;
-uniform vec3 uLightDir;
-uniform float uWallLit;
 
 const int STALK_POINTS = 2 * (VINE_ROWS + 1);
 const int STALK_VERTS = STALK_POINTS + 2; // With the repeated ends
@@ -853,6 +862,12 @@ const float NEWEST_LEAF = 0.35;
 const vec2 BOUNCE_RATE = vec2(0.6, 3.0);
 // Radians a leaf turns on its stem for each leaf length the wind pulls its tip, about
 const float LEAF_SWING = 1.0;
+// Tangents of the angle a leaf's blade tilts out from the wall at rest, the least and most, about 5 and 10 degrees
+const vec2 REST_TILT = vec2(0.09, 0.18);
+// World units a leaf's tip keeps clear of a flat wall when the wind turns it in, and the sine of the turn over which
+// it eases to a stop there
+const float WALL_CLEARANCE = 0.3;
+const float WALL_EASE = 0.08;
 
 // The plant this vertex draws part of
 struct Plant {
@@ -1053,7 +1068,7 @@ bool PlaceLeaf(int leaf, float scale, out Leaf l) {
     vec3 stemDir = normalize(WallDir(normalize(outward + dir * 0.3)) + plant.normal * 0.35);
     l.base = l.node + stemDir * l.size * PETIOLE + plant.normal * l.hash.w * 0.15 * l.size;
     float turn = alt * (0.25 + 1.2 * l.hash.x);
-    l.along = normalize(WallDir(vec2(sin(turn), -cos(turn))) + plant.normal * (0.2 + 0.15 * l.hash.w));
+    l.along = normalize(WallDir(vec2(sin(turn), -cos(turn))) + plant.normal * mix(REST_TILT.x, REST_TILT.y, l.hash.w));
     l.across = normalize(cross(plant.normal, l.along));
     l.face = normalize(cross(l.along, l.across));
     l.face *= sign(dot(l.face, plant.normal) + 1e-4);
@@ -1071,8 +1086,7 @@ vec3 LeafPull(Leaf l) {
     float bounce = 0.5 - 0.5 * cos((uTime * rate + h.y) * 6.2832);
     vec3 springy = WIND_DIR * (0.7 + 0.35 * dot(sway, WIND_DIR)) * bounce;
     vec3 pull = mix(sway, springy, uVineSway.z) * uVineSway.x;
-    pull += l.face * length(pull) * (0.4 + 0.4 * l.hash.w);
-    return pull - plant.normal * min(dot(pull, plant.normal), 0.0);
+    return pull + l.face * length(pull) * (0.4 + 0.4 * l.hash.w);
 }
 
 // v turned about a unit axis by the angle whose sine and cosine are given
@@ -1081,8 +1095,23 @@ vec3 Turn(vec3 v, vec3 axis, float sine, float cosine) {
 }
 
 // The wind turns the whole blade on its stem, where they meet, without bending it
+// Kept off the wall: the further the wind turns a blade toward it, the more it eases off, approaching the angle at
+// which its tip would touch a flat wall without reaching it. Its stem holds it off the wall that far.
+vec3 OffWall(Leaf l, vec3 tip) {
+    float clearance = max(dot(l.base - plant.root, plant.normal) - WALL_CLEARANCE, 0.0);
+    float least = -min(clearance / l.size, 1.0);
+    float lean = dot(tip, plant.normal);
+    float room = lean - least;
+    if (room >= WALL_EASE) {
+        return tip;
+    }
+    float eased = least + WALL_EASE * exp(room / WALL_EASE - 1.0);
+    vec3 along = normalize(tip - plant.normal * lean + 1e-5);
+    return along * sqrt(1.0 - eased * eased) + plant.normal * eased;
+}
+
 void SwingLeaf(inout Leaf l) {
-    vec3 tip = normalize(l.along + LeafPull(l) * LEAF_SWING);
+    vec3 tip = OffWall(l, normalize(l.along + LeafPull(l) * LEAF_SWING));
     vec3 axis = cross(l.along, tip);
     float sine = length(axis);
     if (sine < 1e-5) {
@@ -1124,16 +1153,6 @@ void VineLeaf(int leaf, int vertex, float scale, vec3 light) {
     Emit(pos, light * tone * shade, normal);
 }
 
-// The light vines take. A wall the game lights has a shade turned toward or away from its sun as the hours go, darker
-// than its texture looks once the post-fx sun lights it, so its vines take the light the game gives a floor, as grass
-// does: its ambient, and its sun or moon from above. Baked shade they take as it is.
-vec3 VineLight(WallSpot spot) {
-    if (uWallLit < 0.5) {
-        return spot.light;
-    }
-    return min(uAmbientColor + uLightColor * max(uLightDir.y, 0.0), vec3(1.0)) * uTint;
-}
-
 void main() {
     Corner a, b, c;
     TriangleCorners(aClumps.x, a, b, c);
@@ -1146,12 +1165,11 @@ void main() {
         return;
     }
     int vertex = gl_VertexID % uClumpVerts;
-    vec3 light = VineLight(spot);
     if (vertex < STALK_VERTS * STEMS) {
-        VineStalk(vertex / STALK_VERTS, vertex % STALK_VERTS, light);
+        VineStalk(vertex / STALK_VERTS, vertex % STALK_VERTS, spot.light);
     } else {
         int leafVertex = vertex - STALK_VERTS * STEMS;
-        VineLeaf(leafVertex / IVY_LEAF_VERTS, leafVertex % IVY_LEAF_VERTS, scale, light);
+        VineLeaf(leafVertex / IVY_LEAF_VERTS, leafVertex % IVY_LEAF_VERTS, scale, spot.light);
     }
 }
 )";
