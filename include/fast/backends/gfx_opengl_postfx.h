@@ -312,6 +312,14 @@ class PostFxOGL final : public PostFxBackend {
         float height;
         bool draws; // On screen (every spot is within reach)
     };
+    // A spot on a wall triangle that roots a plant wherever the camera is: where on the triangle, its top, and the
+    // height it roots at below
+    struct VineCandidate {
+        float at[2];
+        float top[3];
+        float rootY;
+        float height;
+    };
     void DrawWallPlants(const FramebufferOGL& target, const PostFxFrame& frame);
     void DrawWallInstances(Program& p, const PostFxFrame& frame, const WallInstances& instances, int clumpVerts,
                            int clumpsPerInstance);
@@ -319,9 +327,12 @@ class PostFxOGL final : public PostFxBackend {
     static void FindWallInstances(const PostFxFrame& frame, uint8_t flag, WallInstances& out, AddTriangle add);
     static void AddWallClumps(const PostFxFrame& frame, int tri, const WallPlant& plant, WallInstances& out);
     void UpdateVineSpots(const PostFxFrame& frame);
-    void FindVineSpots(const PostFxFrame& frame, const WallPlant& plant, std::vector<VineSpot>& out) const;
+    void FindVineSpots(const PostFxFrame& frame, const WallPlant& plant, std::vector<VineSpot>& out);
     void AddVineSpots(const PostFxFrame& frame, size_t batch, int tri, const WallPlant& plant,
-                      std::vector<VineSpot>& out) const;
+                      std::vector<VineSpot>& out);
+    void ValidateVineCandidates(const PostFxFrame& frame);
+    const std::vector<VineCandidate>& VineCandidatesOf(const PostFxFrame& frame, size_t batch, int tri, uint64_t key);
+    void FindVineCandidates(const PostFxFrame& frame, size_t batch, int tri, std::vector<VineCandidate>& out) const;
     static WallPlant VinePlant(const PostFxSettings& s);
     static void AddVinePlant(const VineSpot& spot, std::vector<int32_t>& out);
     static void AddVineInstances(const std::vector<VineSpot>& spots, WallInstances& out);
@@ -537,6 +548,16 @@ class PostFxOGL final : public PostFxBackend {
     WallInstances mWallMoss;
     WallInstances mWallVines;
     std::vector<VineSpot> mVineSpots;
+    // Each wall triangle's vine candidates, which only change with the floors, the water and the settings that place
+    // them: their floor lookups and growth map reads are made once, and each frame only checks their reach
+    struct VineCandidateCache {
+        std::unordered_map<uint64_t, std::vector<VineCandidate>> triangles;
+        uint32_t floorsVersion = 0;
+        uint64_t water = 0;
+        float density = 0.0f;
+        float height = 0.0f;
+        bool valid = false;
+    } mVineCandidates;
     std::vector<int32_t> mVineClaims; // Every plant within reach, on screen or not, whose leaves claim room
     // What the leaf maps were last made from, so they are made again only when it changes
     std::vector<int32_t> mClaimedVines;
