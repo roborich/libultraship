@@ -1052,15 +1052,18 @@ bool PlaceLeaf(int leaf, float scale, out Leaf l) {
     return true;
 }
 
-// How far the wind has a leaf's tip pulled from where it rests, in leaf lengths: along the wind and a little off the
-// wall, never into it. The grass's wind sways both ways; leaves are always pulled along its way, harder as it gusts
-// that way, so they never fall still. Each bounces between rest and that pull at its own rate and time.
+// How far the wind has a leaf's tip pulled from where it rests, in leaf lengths, a little off the wall as well and never
+// into it. Without bounce a leaf sways with the grass's wind, both ways past rest as the grass does. With it, the wind
+// always pulls leaves along its way, harder as the grass's gusts that way, and each bounces between rest and that pull
+// at its own rate and time.
 vec3 LeafPull(Leaf l) {
     vec4 h = Hash4(l.hash.xy * 9.7 + 1.3);
-    float strength = 0.7 + 0.35 * dot(Wind(l.node), WIND_DIR);
+    vec3 sway = Wind(l.node);
     float rate = mix(BOUNCE_RATE.x, BOUNCE_RATE.y, uVineSway.y) * (0.8 + 0.4 * h.x);
     float bounce = 0.5 - 0.5 * cos((uTime * rate + h.y) * 6.2832);
-    vec3 pull = (WIND_DIR + l.face * (0.4 + 0.4 * l.hash.w)) * strength * mix(1.0, bounce, uVineSway.z) * uVineSway.x;
+    vec3 springy = WIND_DIR * (0.7 + 0.35 * dot(sway, WIND_DIR)) * bounce;
+    vec3 pull = mix(sway, springy, uVineSway.z) * uVineSway.x;
+    pull += l.face * length(pull) * (0.4 + 0.4 * l.hash.w);
     return pull - plant.normal * min(dot(pull, plant.normal), 0.0);
 }
 
