@@ -270,7 +270,7 @@ class PostFxOGL final : public PostFxBackend {
     void FinishImage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxWorldPlan& plan, GLuint source,
                      GLuint bloom);
     void RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan);
-    // Grass, in gfx_opengl_postfx_grass.cpp
+    // Grass and moss grown from the ground map, in gfx_opengl_postfx_grass.cpp
     bool EnsureGroundTargets();
     bool RenderGroundMap(const PostFxFrame& frame);
     void DrawFloors(const PostFxParams& params);
@@ -288,6 +288,18 @@ class PostFxOGL final : public PostFxBackend {
     void DrawGrass(const FramebufferOGL& target, const PostFxFrame& frame);
     void BeginPlantPass(const FramebufferOGL& target, const PostFxFrame& frame);
     void SetPlantUniforms(Program& p, const PostFxFrame& frame, float reach);
+    void SetGroundPlantUniforms(Program& p, const PostFxFrame& frame, float reach);
+    void SetMossUniforms(Program& p, const PostFxFrame& frame);
+    void SetGroundMossUniforms(Program& p, const PostFxFrame& frame);
+    void SetGrassUniforms(Program& p, const PostFxFrame& frame);
+    struct GrassTileGroup;
+    void DrawTileGroups(Program& p, const std::vector<GrassTileGroup>& groups, int tileCells, float cell);
+    void DrawLargeClumps(Program& p, const PostFxSettings& s);
+    void DrawGrassTiles(Program& p, const std::vector<float>& tiles, int tileCells, int clumpVerts);
+    static std::vector<float>& GroupFor(std::vector<GrassTileGroup>& groups, int stride, int blades);
+    static void ClearTileGroups(std::vector<GrassTileGroup>& groups);
+    static bool AnyTiles(const std::vector<GrassTileGroup>& groups);
+    // Plants on walls, in gfx_opengl_postfx_walls.cpp
     struct WallPlant;
     struct WallInstances;
     // A place a vine may grow: the top of its stem on a wall triangle, as shares of the way along its second and third
@@ -313,7 +325,9 @@ class PostFxOGL final : public PostFxBackend {
     static WallPlant VinePlant(const PostFxSettings& s);
     static void AddVinePlant(const VineSpot& spot, std::vector<int32_t>& out);
     static void AddVineInstances(const std::vector<VineSpot>& spots, WallInstances& out);
-    bool KeepLeavesApart(const PostFxFrame& frame);
+    static bool WantsLeafRoom(const PostFxFrame& frame);
+    void KeepLeavesApart(const PostFxFrame& frame);
+    bool MakeLeafMapsIfChanged(const PostFxFrame& frame);
     bool LeafMapsCurrent(const std::array<float, 6>& settings) const;
     void MakeLeafMaps(const PostFxFrame& frame);
     void ClaimLeafRoom(const PostFxFrame& frame);
@@ -323,17 +337,6 @@ class PostFxOGL final : public PostFxBackend {
     static void SetWallLightUniforms(Program& p, const PostFxFrame& frame);
     void EnsureWallBuffers();
     void UploadWallTriangles(const PostFxFrame& frame);
-    void SetGroundPlantUniforms(Program& p, const PostFxFrame& frame, float reach);
-    void SetMossUniforms(Program& p, const PostFxFrame& frame);
-    void SetGroundMossUniforms(Program& p, const PostFxFrame& frame);
-    void SetGrassUniforms(Program& p, const PostFxFrame& frame);
-    struct GrassTileGroup;
-    void DrawTileGroups(Program& p, const std::vector<GrassTileGroup>& groups, int tileCells, float cell);
-    void DrawLargeClumps(Program& p, const PostFxSettings& s);
-    void DrawGrassTiles(Program& p, const std::vector<float>& tiles, int tileCells, int clumpVerts);
-    static std::vector<float>& GroupFor(std::vector<GrassTileGroup>& groups, int stride, int blades);
-    static void ClearTileGroups(std::vector<GrassTileGroup>& groups);
-    static bool AnyTiles(const std::vector<GrassTileGroup>& groups);
 
     GLuint RunWorldPass(const PostFxFrame& frame, const PostFxWorldPlan& plan, GLuint source, GLuint fog, Target& dest);
     GLuint RunDof(const PostFxFrame& frame, GLuint source, Target& dest);

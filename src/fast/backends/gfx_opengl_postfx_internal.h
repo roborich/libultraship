@@ -96,8 +96,10 @@ enum PostFxTextureUnit {
 // Sets how far the bound texture's filtering stretches along a squeezed axis, up to what the driver supports
 void PostFxSetAnisotropy(float wanted);
 
-// The clump layout and constants the grass shader is compiled with, from the backend's
+// The clump layout and constants the plants' shaders are compiled with, from the backend's
 const char* GrassShaderDefines();
+// ...and the vines' layout, for the shaders of plants on walls
+const char* WallShaderDefines();
 // The layout and constants the window shaders are compiled with
 const char* WindowShaderDefines();
 

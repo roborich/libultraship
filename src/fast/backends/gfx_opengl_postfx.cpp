@@ -4,6 +4,7 @@
 #include "gfx_opengl_postfx_devtools.h"
 #include "gfx_opengl_postfx_shaders.h"
 #include "gfx_opengl_postfx_grass_shaders.h"
+#include "gfx_opengl_postfx_walls_shaders.h"
 #include "gfx_opengl_postfx_sky_shaders.h"
 #include "gfx_opengl_postfx_windows_shaders.h"
 #include "gfx_opengl_postfx_aa_shaders.h"
@@ -618,10 +619,10 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mGroundMapProgram{ "ground_map", PostFxShaders::kGroundMapVs, GroundMapFs(), 0, GrassShaderDefines() },
       mGrassProgram{ "grass", GrassVs(), PostFxShaders::kGrassFs, 0, GrassShaderDefines() },
       mGroundMossProgram{ "ground_moss", GroundMossVs(), PostFxShaders::kGrassFs, 0, GrassShaderDefines() },
-      mWallMossProgram{ "wall_moss", WallMossVs(), PostFxShaders::kGrassFs, 0, GrassShaderDefines() },
-      mWallVinesProgram{ "wall_vines", WallVinesVs(), PostFxShaders::kGrassFs, 0, GrassShaderDefines() },
-      mLeafClaimsProgram{ "leaf_claims", LeafClaimsVs(), PostFxShaders::kLeafClaimsFs, 0, GrassShaderDefines() },
-      mLeafKeepProgram{ "leaf_keep", LeafKeepVs(), PostFxShaders::kLeafKeepFs, 0, GrassShaderDefines() },
+      mWallMossProgram{ "wall_moss", WallMossVs(), PostFxShaders::kGrassFs, 0, WallShaderDefines() },
+      mWallVinesProgram{ "wall_vines", WallVinesVs(), PostFxShaders::kGrassFs, 0, WallShaderDefines() },
+      mLeafClaimsProgram{ "leaf_claims", LeafClaimsVs(), PostFxShaders::kLeafClaimsFs, 0, WallShaderDefines() },
+      mLeafKeepProgram{ "leaf_keep", LeafKeepVs(), PostFxShaders::kLeafKeepFs, 0, WallShaderDefines() },
       mFloorProgram{ "floor", PostFxShaders::kFloorVs, PostFxShaders::kFloorFs, 0 },
       mSkyProgram{ "sky", PostFxShaders::kFullscreenVs, PostFxShaders::kSkyFs, kCore | kClouds, SkyShaderDefines() },
       mSmoothLightingProgram{ "smooth_lighting", PostFxShaders::kFullscreenVs, PostFxShaders::kSmoothTermsFs,
