@@ -46,6 +46,24 @@ static_assert((kGrassTileCells / kGrassMaxStride) * (kGrassTileCells / kGrassMax
 // get there
 constexpr int kGrassFarBlades = 3;
 constexpr float kGrassFewerBlades[2] = { 0.25f, 0.8f };
+// Moss grows on a finer grid in the same tiles, a few broad leaflets a clump, and only out to this share of the
+// grass's reach: further off its leaflets are too small to make out
+constexpr int kMossTileCells = 32;
+constexpr int kMossLeaflets = 4;
+constexpr float kMossReach = 0.3f;
+// World units a moss clump's leaflets reach out, and the most it can stand off the ground, grown to fill in as finer
+// levels thin out
+constexpr float kMossSize = 1.9f;
+constexpr float kMossTallest = kMossSize * 2.0f;
+static_assert((kMossTileCells / kGrassMaxStride) * (kMossTileCells / kGrassMaxStride) % kGrassClumpsPerInstance == 0);
+// The moss shader's leaflet profile has a width for each row
+static_assert(kGrassBladeRows == 3);
+// Moss on walls: a clump to about every cell's area of a triangle, scattered evenly over it. The triangles' corners go
+// to the shader in a float texture this many texels wide, three texels a corner.
+constexpr float kWallMossCellArea = (kGrassTileSize / kMossTileCells) * (kGrassTileSize / kMossTileCells);
+constexpr int kWallTrisWidth = 1024;
+constexpr int kWallCornerTexels = 3;
+static_assert(kPostFxGroundVertexFloats <= kWallCornerTexels * 4);
 // Floats per floor corner: x, y, z, and whether the floor is grass
 constexpr int kFloorVertexFloats = 4;
 // Bare ground with a growth map weighs this much in the color of the grass on it, against 1 for green ground. Enough
@@ -77,6 +95,10 @@ float SmoothStep(float edge0, float edge1, float x) {
     return t * t * (3.0f - 2.0f * t);
 }
 
+float MossReach(const PostFxSettings& s) {
+    return s.grassDistance * kMossReach;
+}
+
 // The most blades a clump this far off grows, as the grass shader counts them
 int BladesAt(float dist, const PostFxSettings& s) {
     float nearBlades = (float)std::clamp((int)std::lround(s.grassBlades), 1, kGrassBlades);
@@ -93,6 +115,16 @@ int StrideAt(float dist, float reach) {
         stride *= 2;
     }
     return stride;
+}
+
+// Moss may grow on ground whose growth maps grow it, and on unmapped ground in scenes whose grass is moss
+bool MayGrowMoss(const PostFxGroundMaterial& material, const PostFxParams& params) {
+    return material.moss || (!material.Grows() && params.unmappedMoss);
+}
+
+// Grass may grow anywhere else, and on growth maps' other plants
+bool MayGrowGrass(const PostFxGroundMaterial& material, const PostFxParams& params) {
+    return material.Grows() || !params.unmappedMoss;
 }
 
 bool AnyGroundGrows(const PostFxFrame& frame) {
@@ -124,7 +156,9 @@ const char* GrassShaderDefines() {
         std::to_string(kGrassThinReach[0]) + ", " + std::to_string(kGrassThinReach[1]) + ", " +
         std::to_string(kGrassThinReach[2]) + ")\n#define FAR_BLADES " + std::to_string(kGrassFarBlades) +
         ".0\n#define FEWER_BLADES vec2(" + std::to_string(kGrassFewerBlades[0]) + ", " +
-        std::to_string(kGrassFewerBlades[1]) + ")\n#define THIN_GROWTH " + std::to_string(kGrassThinGrowth) + "\n";
+        std::to_string(kGrassFewerBlades[1]) + ")\n#define THIN_GROWTH " + std::to_string(kGrassThinGrowth) +
+        "\n#define MOSS_KIND " + std::to_string(kPostFxMossKind) + "\n#define MOSS_SIZE " + std::to_string(kMossSize) +
+        "\n";
     return defines.c_str();
 }
 
@@ -148,18 +182,26 @@ void PostFxOGL::PreparePostFxGrass(const PostFxFrame& frame) {
     RestoreState(saved);
 }
 
+// Plants grown from the ground map, and moss on walls, which needs none
 void PostFxOGL::DrawPostFxGrass(int fbId, const PostFxFrame& frame) {
     FramebufferOGL* target = Framebuffer(fbId);
-    if (target == nullptr || frame.params == nullptr || !mGroundMapValid ||
-        mGroundMapFloorsVersion != frame.params->floorsVersion) {
+    if (target == nullptr || frame.params == nullptr) {
+        return;
+    }
+    const bool ground = mGroundMapValid && mGroundMapFloorsVersion == frame.params->floorsVersion;
+    const bool walls = frame.wallBatchCount > 0;
+    if (!ground && !walls) {
         return;
     }
     mTime = Seconds();
     SavedState saved = SaveState();
     mDevTools->BeginPass(PostFxDevTools::kGrassPass);
     EnsureQuad();
-    if (Ready(mGrassProgram)) {
+    if (ground && Ready(mGrassProgram)) {
         DrawGrass(*target, frame);
+    }
+    if (walls && Ready(mWallMossProgram)) {
+        DrawWallMoss(*target, frame);
     }
     mDevTools->EndPass(PostFxDevTools::kGrassPass);
     RestoreState(saved);
@@ -290,6 +332,19 @@ void PostFxOGL::DrawGroundOverlays(const PostFxFrame& frame) {
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 }
 
+// A material's growth maps, wrapping as its textures do, and how its textures mix and are tinted
+void PostFxOGL::BindGrowthMaps(Program& p, const PostFxGroundMaterial& m) {
+    for (int t = 0; t < 2; t++) {
+        BindTexture(t == 0 ? kUnitGrowth0 : kUnitGrowth1, m.growth[t]);
+        if (m.growth[t] != 0) {
+            SetGrowthWrap(m.growth[t], m.wrap[t]);
+        }
+    }
+    glUniform2f(p.Loc("uHasGrowth"), m.growth[0] != 0 ? 1.0f : 0.0f, m.growth[1] != 0 ? 1.0f : 0.0f);
+    glUniform1f(p.Loc("uShare"), m.texture1Share);
+    glUniform3fv(p.Loc("uTint"), 1, m.tint);
+}
+
 void PostFxOGL::DrawGroundBatches(const PostFxFrame& frame, bool overlays) {
     Program& p = mGroundMapProgram;
     for (size_t i = 0; i < frame.groundBatchCount; i++) {
@@ -300,83 +355,129 @@ void PostFxOGL::DrawGroundBatches(const PostFxFrame& frame, bool overlays) {
         }
         BindTexture(kUnitGroundTex0, m.textures[0]);
         BindTexture(kUnitGroundTex1, m.textures[1]);
-        for (int t = 0; t < 2; t++) {
-            BindTexture(t == 0 ? kUnitGrowth0 : kUnitGrowth1, m.growth[t]);
-            if (m.growth[t] != 0) {
-                SetGrowthWrap(m.growth[t], m.wrap[t]);
-            }
-        }
+        BindGrowthMaps(p, m);
         glUniform1f(p.Loc("uHasTex1"), m.textures[1] != 0 ? 1.0f : 0.0f);
-        glUniform2f(p.Loc("uHasGrowth"), m.growth[0] != 0 ? 1.0f : 0.0f, m.growth[1] != 0 ? 1.0f : 0.0f);
-        glUniform1f(p.Loc("uShare"), m.texture1Share);
-        glUniform3fv(p.Loc("uTint"), 1, m.tint);
         glUniform1f(p.Loc("uOverlay"), m.overlay ? 1.0f : 0.0f);
+        glUniform1f(p.Loc("uUnmappedMoss"), frame.params->unmappedMoss ? 1.0f : 0.0f);
         glDrawArrays(GL_TRIANGLES, (GLint)batch.firstVert, (GLsizei)batch.vertCount);
     }
 }
 
-// The tiles of the map some ground triangle's footprint touches, and the height range of the ground
+// The tiles of the map some ground triangle's footprint touches, marked by whether grass or moss may grow there, and
+// the height range of the ground
 void PostFxOGL::MarkGroundTiles(const PostFxFrame& frame) {
     GroundTiles& t = mGroundTiles;
     t.first[0] = (int)std::floor((mGroundMapCenter[0] - mGroundMapHalfSize) / kGrassTileSize);
     t.first[1] = (int)std::floor((mGroundMapCenter[2] - mGroundMapHalfSize) / kGrassTileSize);
     t.count = (int)std::ceil(2.0f * mGroundMapHalfSize / kGrassTileSize) + 1;
-    t.hasGround.assign((size_t)t.count * t.count, 0);
+    t.hasGrass.assign((size_t)t.count * t.count, 0);
+    t.hasMoss.assign((size_t)t.count * t.count, 0);
+    t.anyMoss = false;
     t.minY = 1e30f;
     t.maxY = -1e30f;
-    for (size_t v = 0; v + 2 < frame.groundVertCount; v += 3) {
-        const float* a = frame.groundVerts + v * kPostFxGroundVertexFloats;
-        const float* b = a + kPostFxGroundVertexFloats;
-        const float* c = b + kPostFxGroundVertexFloats;
-        t.minY = std::min({ t.minY, a[1], b[1], c[1] });
-        t.maxY = std::max({ t.maxY, a[1], b[1], c[1] });
-        int x0, x1, z0, z1;
-        TileRange(std::min({ a[0], b[0], c[0] }), std::max({ a[0], b[0], c[0] }), t.first[0], t.count, x0, x1);
-        TileRange(std::min({ a[2], b[2], c[2] }), std::max({ a[2], b[2], c[2] }), t.first[1], t.count, z0, z1);
-        for (int z = z0; z <= z1; z++) {
-            for (int x = x0; x <= x1; x++) {
-                t.hasGround[(size_t)z * t.count + x] = 1;
-            }
+    for (size_t i = 0; i < frame.groundBatchCount; i++) {
+        const PostFxGroundBatch& batch = frame.groundBatches[i];
+        const bool grass = MayGrowGrass(batch.material, *frame.params);
+        const bool moss = MayGrowMoss(batch.material, *frame.params);
+        t.anyMoss = t.anyMoss || moss;
+        for (size_t v = batch.firstVert; v + 2 < batch.firstVert + batch.vertCount; v += 3) {
+            MarkTriangleTiles(frame.groundVerts + v * kPostFxGroundVertexFloats, grass, moss);
         }
     }
 }
 
-// The tiles holding ground that lie within the grass's reach and show in the camera's view, each also grouped by the
-// cells and blades its nearest point can show
-void PostFxOGL::FindGrassTiles(const PostFxFrame& frame) {
-    mGrassTiles.clear();
-    for (GrassTileGroup& group : mGrassTileGroups) {
-        group.tiles.clear();
+void PostFxOGL::MarkTriangleTiles(const float* verts, bool grass, bool moss) {
+    GroundTiles& t = mGroundTiles;
+    const float* a = verts;
+    const float* b = a + kPostFxGroundVertexFloats;
+    const float* c = b + kPostFxGroundVertexFloats;
+    t.minY = std::min({ t.minY, a[1], b[1], c[1] });
+    t.maxY = std::max({ t.maxY, a[1], b[1], c[1] });
+    int x0, x1, z0, z1;
+    TileRange(std::min({ a[0], b[0], c[0] }), std::max({ a[0], b[0], c[0] }), t.first[0], t.count, x0, x1);
+    TileRange(std::min({ a[2], b[2], c[2] }), std::max({ a[2], b[2], c[2] }), t.first[1], t.count, z0, z1);
+    for (int z = z0; z <= z1; z++) {
+        for (int x = x0; x <= x1; x++) {
+            t.hasGrass[(size_t)z * t.count + x] |= grass ? 1 : 0;
+            t.hasMoss[(size_t)z * t.count + x] |= moss ? 1 : 0;
+        }
     }
+}
+
+// The tiles marked in the mask that lie within reach and show in the camera's view, with plants up to height on them,
+// and their nearest point's distance
+template <typename Visit>
+void PostFxOGL::ForVisibleTiles(const PostFxFrame& frame, const std::vector<uint8_t>& mask, float reach, float height,
+                                Visit visit) const {
     const GroundTiles& t = mGroundTiles;
-    const float reach = frame.params->settings.grassDistance;
-    const float maxY = t.maxY + TallestClump(frame.params->settings);
     for (int z = 0; z < t.count; z++) {
         for (int x = 0; x < t.count; x++) {
-            if (!t.hasGround[(size_t)z * t.count + x]) {
+            if (!mask[(size_t)z * t.count + x]) {
                 continue;
             }
             float x0 = (t.first[0] + x) * kGrassTileSize, z0 = (t.first[1] + z) * kGrassTileSize;
             float x1 = x0 + kGrassTileSize, z1 = z0 + kGrassTileSize;
-            const PostFxBounds bounds = { { x0, t.minY, z0 }, { x1, maxY, z1 } };
+            const PostFxBounds bounds = { { x0, t.minY, z0 }, { x1, t.maxY + height, z1 } };
             const float distSq = PostFxDistanceSqXZ(x0, z0, x1, z1, frame.eye);
-            if (distSq > reach * reach || !PostFxBoxVisible(&frame.viewProj[0][0], bounds, true)) {
-                continue;
+            if (distSq <= reach * reach && PostFxBoxVisible(&frame.viewProj[0][0], bounds, true)) {
+                visit(x0, z0, std::sqrt(distSq));
             }
-            mGrassTiles.insert(mGrassTiles.end(), { x0, z0 });
-            const float dist = std::sqrt(distSq);
-            std::vector<float>& group = GroupFor(StrideAt(dist, reach), BladesAt(dist, frame.params->settings));
-            group.insert(group.end(), { x0, z0 });
         }
     }
 }
 
-// Clumps of blades over the visible tiles, into the game framebuffer and the G-buffer attached to it
-void PostFxOGL::DrawGrass(const FramebufferOGL& target, const PostFxFrame& frame) {
-    FindGrassTiles(frame);
-    if (mGrassTiles.empty()) {
+// The tiles grass may grow in that lie within its reach and show in the camera's view, each also grouped by the cells
+// and blades its nearest point can show
+void PostFxOGL::FindGrassTiles(const PostFxFrame& frame) {
+    mGrassTiles.clear();
+    ClearTileGroups(mGrassTileGroups);
+    const PostFxSettings& s = frame.params->settings;
+    ForVisibleTiles(
+        frame, mGroundTiles.hasGrass, s.grassDistance, TallestClump(s), [&](float x0, float z0, float dist) {
+            mGrassTiles.insert(mGrassTiles.end(), { x0, z0 });
+            std::vector<float>& group = GroupFor(mGrassTileGroups, StrideAt(dist, s.grassDistance), BladesAt(dist, s));
+            group.insert(group.end(), { x0, z0 });
+        });
+}
+
+// The tiles moss may grow in within its reach, grouped by the cells their nearest point can show
+void PostFxOGL::FindMossTiles(const PostFxFrame& frame) {
+    ClearTileGroups(mMossTileGroups);
+    if (!mGroundTiles.anyMoss) {
         return;
     }
+    const float reach = MossReach(frame.params->settings);
+    ForVisibleTiles(frame, mGroundTiles.hasMoss, reach, kMossTallest, [&](float x0, float z0, float dist) {
+        std::vector<float>& group = GroupFor(mMossTileGroups, StrideAt(dist, reach), kMossLeaflets);
+        group.insert(group.end(), { x0, z0 });
+    });
+}
+
+// Clumps of blades and of moss over the visible tiles, into the game framebuffer and the G-buffer attached to it
+void PostFxOGL::DrawGrass(const FramebufferOGL& target, const PostFxFrame& frame) {
+    FindGrassTiles(frame);
+    FindMossTiles(frame);
+    if (mGrassTiles.empty() && !mGroundTiles.anyMoss) {
+        return;
+    }
+    BeginPlantPass(target, frame);
+    BindTexture(kUnitGroundColor, mGroundMap.colors[0].id);
+    BindTexture(kUnitGroundData, mGroundMap.colors[1].id);
+    BindTexture(kUnitGroundKinds, mGroundMap.colors[2].id);
+    glBindVertexArray(mVao);
+    if (!mGrassTiles.empty()) {
+        SetGrassUniforms(mGrassProgram, frame);
+        DrawTileGroups(mGrassProgram, mGrassTileGroups, kGrassTileCells, kGrassCell);
+        DrawLargeClumps(mGrassProgram, frame.params->settings);
+    }
+    if (mGroundTiles.anyMoss && Ready(mGroundMossProgram)) {
+        SetGroundPlantUniforms(mGroundMossProgram, frame, MossReach(frame.params->settings));
+        DrawTileGroups(mGroundMossProgram, mMossTileGroups, kMossTileCells, kGrassTileSize / kMossTileCells);
+    }
+}
+
+// Plants draw depth tested into the game framebuffer and its G-buffer
+void PostFxOGL::BeginPlantPass(const FramebufferOGL& target, const PostFxFrame& frame) {
     glBindFramebuffer(GL_FRAMEBUFFER, target.fbo);
     glViewport(frame.viewport[0], frame.viewport[1], frame.viewport[2], frame.viewport[3]);
     SetPassState();
@@ -385,23 +486,136 @@ void PostFxOGL::DrawGrass(const FramebufferOGL& target, const PostFxFrame& frame
     glDepthMask(GL_TRUE);
     // The G-buffer's targets may have been left masked by the last surface the game drew
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    SetGrassUniforms(mGrassProgram, frame);
-    BindTexture(kUnitGroundColor, mGroundMap.colors[0].id);
-    BindTexture(kUnitGroundData, mGroundMap.colors[1].id);
-    BindTexture(kUnitGroundKinds, mGroundMap.colors[2].id);
-    glBindVertexArray(mVao);
-    DrawGrassGroups(mGrassProgram);
-    DrawLargeClumps(mGrassProgram, frame.params->settings);
+}
+
+// What every plant reads
+void PostFxOGL::SetPlantUniforms(Program& p, const PostFxFrame& frame, float reach) {
+    SetViewUniforms(p, frame);
+    glUniform1f(p.Loc("uFogOn"), frame.fogMul != 0.0f ? 1.0f : 0.0f);
+    glUniform1f(p.Loc("uDensity"), std::clamp(frame.params->settings.grassDensity, 0.0f, 1.0f));
+    glUniform1f(p.Loc("uReach"), reach);
+}
+
+// And every plant grown from the ground map
+void PostFxOGL::SetGroundPlantUniforms(Program& p, const PostFxFrame& frame, float reach) {
+    SetPlantUniforms(p, frame, reach);
+    glUniform3fv(p.Loc("uMapCenter"), 1, mGroundMapCenter);
+    glUniform1f(p.Loc("uMapHalfSize"), mGroundMapHalfSize);
+}
+
+// Moss on the walls within its reach that show in the camera's view
+void PostFxOGL::DrawWallMoss(const FramebufferOGL& target, const PostFxFrame& frame) {
+    const float reach = MossReach(frame.params->settings);
+    FindWallClumps(frame, reach);
+    if (mWallClumps.empty()) {
+        return;
+    }
+    EnsureWallBuffers();
+    UploadWallTriangles(frame);
+    BeginPlantPass(target, frame);
+    Program& p = mWallMossProgram;
+    SetPlantUniforms(p, frame, reach);
+    glUniform1i(p.Loc("uClumpVerts"), kMossLeaflets * kGrassBladeVerts);
+    BindTexture(kUnitWallTris, mWallTris.id);
+    glBindVertexArray(mWallVao);
+    glBindBuffer(GL_ARRAY_BUFFER, mWallClumpVbo);
+    glBufferData(GL_ARRAY_BUFFER, mWallClumps.size() * sizeof(int32_t), mWallClumps.data(), GL_STREAM_DRAW);
+    for (const WallDraw& draw : mWallDraws) {
+        BindGrowthMaps(p, frame.wallBatches[draw.batch].material);
+        // No base instance before GL 4.2 and in GLES, so the instance data is pointed at instead
+        glVertexAttribIPointer(0, 4, GL_INT, 4 * sizeof(int32_t), (void*)(draw.firstInstance * 4 * sizeof(int32_t)));
+        glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, kGrassClumpsPerInstance * kMossLeaflets * kGrassBladeVerts,
+                              (GLsizei)draw.instances);
+    }
+}
+
+// The instances that draw the clumps of each wall triangle within reach that shows: every clump, or every second or
+// fourth further off
+void PostFxOGL::FindWallClumps(const PostFxFrame& frame, float reach) {
+    mWallClumps.clear();
+    mWallDraws.clear();
+    for (size_t b = 0; b < frame.wallBatchCount; b++) {
+        const PostFxGroundBatch& batch = frame.wallBatches[b];
+        const size_t firstInstance = mWallClumps.size() / 4;
+        for (size_t v = batch.firstVert; v + 2 < batch.firstVert + batch.vertCount; v += 3) {
+            AddWallClumps(frame, (int)(v / 3), reach);
+        }
+        const size_t instances = mWallClumps.size() / 4 - firstInstance;
+        if (instances > 0) {
+            mWallDraws.push_back({ b, firstInstance, instances });
+        }
+    }
+}
+
+void PostFxOGL::AddWallClumps(const PostFxFrame& frame, int tri, float reach) {
+    const float* a = frame.wallVerts + (size_t)tri * 3 * kPostFxGroundVertexFloats;
+    const float* b = a + kPostFxGroundVertexFloats;
+    const float* c = b + kPostFxGroundVertexFloats;
+    PostFxBounds bounds;
+    float distSq = 0.0f;
+    for (int j = 0; j < 3; j++) {
+        bounds.min[j] = std::min({ a[j], b[j], c[j] }) - kMossTallest;
+        bounds.max[j] = std::max({ a[j], b[j], c[j] }) + kMossTallest;
+        const float d = std::max({ bounds.min[j] - frame.eye[j], 0.0f, frame.eye[j] - bounds.max[j] });
+        distSq += d * d;
+    }
+    if (distSq > reach * reach || !PostFxBoxVisible(&frame.viewProj[0][0], bounds, true)) {
+        return;
+    }
+    float ab[3], ac[3];
+    for (int j = 0; j < 3; j++) {
+        ab[j] = b[j] - a[j];
+        ac[j] = c[j] - a[j];
+    }
+    const float cross[3] = { ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2],
+                             ab[0] * ac[1] - ab[1] * ac[0] };
+    const float area = 0.5f * std::sqrt(cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]);
+    const int clumps = (int)std::ceil(area / kWallMossCellArea);
+    const int step = StrideAt(std::sqrt(distSq), reach);
+    for (int first = 0; first < clumps; first += kGrassClumpsPerInstance * step) {
+        mWallClumps.insert(mWallClumps.end(), { tri, first, clumps, step });
+    }
+}
+
+void PostFxOGL::EnsureWallBuffers() {
+    if (mWallVao != 0) {
+        return;
+    }
+    glGenTextures(1, &mWallTris.id);
+    glBindTexture(GL_TEXTURE_2D, mWallTris.id);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glGenVertexArrays(1, &mWallVao);
+    glGenBuffers(1, &mWallClumpVbo);
+    glBindVertexArray(mWallVao);
+    glBindBuffer(GL_ARRAY_BUFFER, mWallClumpVbo);
+    glEnableVertexAttribArray(0);
+    glVertexAttribDivisor(0, 1);
+}
+
+// Each corner in three texels, as the shader reads them: x y z u0, v0 u1 v1 and the shade's red, its green and blue
+void PostFxOGL::UploadWallTriangles(const PostFxFrame& frame) {
+    const size_t texels = frame.wallVertCount * kWallCornerTexels;
+    const int rows = (int)((texels + kWallTrisWidth - 1) / kWallTrisWidth);
+    mWallTexels.assign((size_t)rows * kWallTrisWidth * 4, 0.0f);
+    for (size_t v = 0; v < frame.wallVertCount; v++) {
+        const float* in = frame.wallVerts + v * kPostFxGroundVertexFloats;
+        std::copy(in, in + kPostFxGroundVertexFloats, mWallTexels.begin() + v * kWallCornerTexels * 4);
+    }
+    glBindTexture(GL_TEXTURE_2D, mWallTris.id);
+    if (mWallTris.height != rows) {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, kWallTrisWidth, rows, 0, GL_RGBA, GL_FLOAT, mWallTexels.data());
+        mWallTris.width = kWallTrisWidth;
+        mWallTris.height = rows;
+    } else {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kWallTrisWidth, rows, GL_RGBA, GL_FLOAT, mWallTexels.data());
+    }
 }
 
 void PostFxOGL::SetGrassUniforms(Program& p, const PostFxFrame& frame) {
     const PostFxParams& params = *frame.params;
     const PostFxSettings& s = params.settings;
-    SetViewUniforms(p, frame);
-    glUniform1f(p.Loc("uFogOn"), frame.fogMul != 0.0f ? 1.0f : 0.0f);
-    glUniform3fv(p.Loc("uMapCenter"), 1, mGroundMapCenter);
-    glUniform1f(p.Loc("uMapHalfSize"), mGroundMapHalfSize);
-    glUniform1f(p.Loc("uDensity"), std::clamp(s.grassDensity, 0.0f, 1.0f));
+    SetGroundPlantUniforms(p, frame, s.grassDistance);
     glUniform1f(p.Loc("uHeight"), s.grassHeight);
     glUniform1f(p.Loc("uWidth"), s.grassWidth);
     glUniform1i(p.Loc("uBlades"), (int)std::lround(s.grassBlades));
@@ -410,20 +624,19 @@ void PostFxOGL::SetGrassUniforms(Program& p, const PostFxFrame& frame) {
     glUniform1f(p.Loc("uPatchSize"), std::max(s.grassPatchSize, 1.0f));
     glUniform1f(p.Loc("uLargeSize"), std::max(s.grassLargeSize, 1.0f));
     glUniform1f(p.Loc("uWind"), s.grassWind);
-    glUniform1f(p.Loc("uReach"), s.grassDistance);
     glUniform3fv(p.Loc("uPlayerPos"), 1, params.playerPos);
 }
 
-// Each group draws only the cells and blades its tiles can show
-void PostFxOGL::DrawGrassGroups(Program& p) {
-    glUniform1f(p.Loc("uCell"), kGrassCell);
+// Each group draws only the cells and leaves its tiles can show
+void PostFxOGL::DrawTileGroups(Program& p, const std::vector<GrassTileGroup>& groups, int tileCells, float cell) {
+    glUniform1f(p.Loc("uCell"), cell);
     glUniform1f(p.Loc("uLargeKeep"), 0.0f);
-    for (const GrassTileGroup& group : mGrassTileGroups) {
+    for (const GrassTileGroup& group : groups) {
         if (group.tiles.empty()) {
             continue;
         }
         glUniform1i(p.Loc("uCellStride"), group.stride);
-        DrawGrassTiles(p, group.tiles, kGrassTileCells / group.stride, group.blades * kGrassBladeVerts);
+        DrawGrassTiles(p, group.tiles, tileCells / group.stride, group.blades * kGrassBladeVerts);
     }
 }
 
@@ -457,14 +670,20 @@ void PostFxOGL::DrawGrassTiles(Program& p, const std::vector<float>& tiles, int 
     }
 }
 
-std::vector<float>& PostFxOGL::GroupFor(int stride, int blades) {
-    for (GrassTileGroup& group : mGrassTileGroups) {
+std::vector<float>& PostFxOGL::GroupFor(std::vector<GrassTileGroup>& groups, int stride, int blades) {
+    for (GrassTileGroup& group : groups) {
         if (group.stride == stride && group.blades == blades) {
             return group.tiles;
         }
     }
-    mGrassTileGroups.push_back({ stride, blades, {} });
-    return mGrassTileGroups.back().tiles;
+    groups.push_back({ stride, blades, {} });
+    return groups.back().tiles;
+}
+
+void PostFxOGL::ClearTileGroups(std::vector<GrassTileGroup>& groups) {
+    for (GrassTileGroup& group : groups) {
+        group.tiles.clear();
+    }
 }
 
 } // namespace Fast

@@ -61,17 +61,21 @@ struct PostFxGroundMaterial {
     bool overlay;         // Drawn over the ground below it, covering it by texture 0's alpha
     uint32_t growth[2];   // Each texture's growth map, 0 for none or not uploaded yet
     uint8_t wrap[2][2];   // Each texture's N64 wrap mode (cms, cmt), which its growth map wraps by
+    bool moss;            // Its growth maps grow moss somewhere
 
     bool operator==(const PostFxGroundMaterial& o) const {
         return textures[0] == o.textures[0] && textures[1] == o.textures[1] && texture1Share == o.texture1Share &&
                tint[0] == o.tint[0] && tint[1] == o.tint[1] && tint[2] == o.tint[2] && overlay == o.overlay &&
                growth[0] == o.growth[0] && growth[1] == o.growth[1] && wrap[0][0] == o.wrap[0][0] &&
-               wrap[0][1] == o.wrap[0][1] && wrap[1][0] == o.wrap[1][0] && wrap[1][1] == o.wrap[1][1];
+               wrap[0][1] == o.wrap[0][1] && wrap[1][0] == o.wrap[1][0] && wrap[1][1] == o.wrap[1][1] && moss == o.moss;
     }
     bool Grows() const {
         return growth[0] != 0 || growth[1] != 0;
     }
 };
+
+// The kind code growth maps give moss
+constexpr uint8_t kPostFxMossKind = 10;
 
 // A run of ground triangles sharing a material
 struct PostFxGroundBatch {
@@ -115,6 +119,11 @@ struct PostFxFrame {
     size_t groundVertCount;
     const PostFxGroundBatch* groundBatches;
     size_t groundBatchCount;
+    // Surfaces that don't face up whose growth maps grow moss, laid out as the ground is
+    const float* wallVerts;
+    size_t wallVertCount;
+    const PostFxGroundBatch* wallBatches;
+    size_t wallBatchCount;
     // params' point lights at this rendered frame's point between game ticks
     int numPointLights;
     PostFxPointLight pointLights[POSTFX_MAX_POINT_LIGHTS];

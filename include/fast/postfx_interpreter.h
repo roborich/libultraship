@@ -20,7 +20,8 @@ struct ShaderProgram;
 struct PostFxTriangle {
     bool opaqueSurface = false; // Depth-writing and unblended: it fills the G-buffer and casts shadows
     bool captureCutout = false; // An alpha-tested shadow caster, captured with its texture coordinates
-    bool captureGround = false; // Ground grass may grow from, captured with its textures and color
+    bool captureGround = false; // A surface plants may grow from, captured with its textures and color
+    bool wall = false;          // ...that doesn't face up, so only growth maps' moss grows on it
 };
 
 // The LabPBR maps one texture of a triangle draws
@@ -122,7 +123,8 @@ class InterpreterPostFx {
 
   private:
     PostFxTriangle ClassifyTriangle(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3);
-    bool IsGround(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3) const;
+    bool IsPlantSurface(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3, bool& wall) const;
+    bool LoadedTexturesGrowMoss() const;
     void SelectMaterialMaps(const ColorCombiner* comb, MaterialDraw& draw, bool drawn);
     const MaterialMaps* DrawnMaps(const ColorCombiner* comb, int tex) const;
     void SelectMaterialLayer(const MaterialMaps& maps, int tex, MaterialDraw& draw, bool drawn);

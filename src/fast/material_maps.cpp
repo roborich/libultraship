@@ -127,6 +127,19 @@ std::shared_ptr<Fast::Texture> LoadedMap(const std::shared_future<std::shared_pt
     return map;
 }
 
+// Whether a growth map grows a plant of the kind anywhere. Each texel holds two plants: an amount and a kind in red
+// and green, and again in blue and alpha.
+bool AnyPlantOfKind(const Fast::Texture& growth, uint8_t kind) {
+    size_t texels = (size_t)growth.Width * growth.Height;
+    for (size_t i = 0; i < texels; i++) {
+        const uint8_t* texel = growth.ImageData + i * kTexelBytes;
+        if ((texel[1] == kind && texel[0] > 0) || (texel[3] == kind && texel[2] > 0)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // How deep a normal map's heights reach, as a share of LabPBR's full depth: 0 when its alpha is all 255
 float HeightRange(const Fast::Texture& normal) {
     size_t texels = (size_t)normal.Width * normal.Height;
@@ -387,6 +400,9 @@ const Fast::Texture* MaterialMapCache::FindGrowthMap(std::string_view texPath) {
         }
         entry.map = LoadedMap(entry.loading);
         entry.loading = {};
+        if (entry.map != nullptr && AnyPlantOfKind(*entry.map, kPostFxMossKind)) {
+            mMossMaps.insert(entry.map.get());
+        }
     }
     return entry.map.get();
 }
@@ -394,6 +410,7 @@ const Fast::Texture* MaterialMapCache::FindGrowthMap(std::string_view texPath) {
 void MaterialMapCache::Clear() {
     mEntries.clear();
     mGrowthMaps.clear();
+    mMossMaps.clear();
 }
 
 } // namespace Fast

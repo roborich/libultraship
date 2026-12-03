@@ -221,7 +221,8 @@ typedef struct PostFxParams {
     int32_t numFloorTris;
     int32_t numGrassFloorTris; // Of them
     uint32_t floorsVersion;    // Changes whenever the floors do, so ground mapped from earlier ones goes unused
-    float playerPos[3];        // Where blades of grass bend away from
+    uint8_t unmappedMoss; // The scene grows moss instead of grass on grass floors where no growth map says what grows
+    float playerPos[3];   // Where blades of grass bend away from
 
     float lightDir[3]; // Unit vector pointing toward the sun/moon, world space
     float lightColor[3];

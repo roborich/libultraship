@@ -6,6 +6,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "fast/postfx_frame.h"
@@ -58,6 +59,10 @@ class MaterialMapCache {
     // The texture's growth map ("_g", where plants grow on it), or null while it loads and when it has none. Its own
     // lookup, so grass can read growth maps without loading LabPBR maps that aren't drawn.
     const Fast::Texture* FindGrowthMap(std::string_view texPath);
+    // Whether a growth map FindGrowthMap returned grows moss anywhere
+    bool GrowsMoss(const Fast::Texture* map) const {
+        return mMossMaps.count(map) != 0;
+    }
 
   private:
     using Future = std::shared_future<std::shared_ptr<Ship::IResource>>;
@@ -87,6 +92,7 @@ class MaterialMapCache {
         std::shared_ptr<Fast::Texture> map;
     };
     std::unordered_map<std::string, GrowthEntry, PathHash, std::equal_to<>> mGrowthMaps;
+    std::unordered_set<const Fast::Texture*> mMossMaps;
     std::unique_ptr<MipBuilder> mBuilder;
 };
 

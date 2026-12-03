@@ -179,6 +179,7 @@ void PostFxCapture::BeginWorld(const PostFxParams& params, PostFxCaps caps, cons
     std::copy(eye, eye + 3, mEye);
 
     mGround.Clear();
+    mWalls.Clear();
     mCapturingGround = caps.effects && caps.gbuffer && PostFxWantsGrass(params);
     mGroundMtx = params.groundMtx;
     // The map the ground is drawn into reaches a little past the grass
@@ -222,19 +223,27 @@ bool PostFxCapture::GroundInReach(const float v1[3], const float v2[3], const fl
 }
 
 void PostFxCapture::AddGround(const PostFxGroundMaterial& material, const PostFxGroundVertex tri[3]) {
-    if (mGround.batches.empty() || !(mGround.batches.back().material == material)) {
-        mGround.batches.push_back({ material, mGround.verts.size() / kPostFxGroundVertexFloats, 0 });
+    mGround.Add(material, tri);
+}
+
+void PostFxCapture::AddWall(const PostFxGroundMaterial& material, const PostFxGroundVertex tri[3]) {
+    mWalls.Add(material, tri);
+}
+
+void PostFxCapture::GroundList::Add(const PostFxGroundMaterial& material, const PostFxGroundVertex tri[3]) {
+    if (batches.empty() || !(batches.back().material == material)) {
+        batches.push_back({ material, verts.size() / kPostFxGroundVertexFloats, 0 });
     }
-    size_t at = mGround.verts.size();
-    mGround.verts.resize(at + 3 * kPostFxGroundVertexFloats);
-    float* out = mGround.verts.data() + at;
+    size_t at = verts.size();
+    verts.resize(at + 3 * kPostFxGroundVertexFloats);
+    float* out = verts.data() + at;
     for (int i = 0; i < 3; i++) {
         const PostFxGroundVertex& v = tri[i];
         const float packed[kPostFxGroundVertexFloats] = { v.world[0], v.world[1], v.world[2], v.uv[0][0], v.uv[0][1],
                                                           v.uv[1][0], v.uv[1][1], v.shade[0], v.shade[1], v.shade[2] };
         out = std::copy(packed, packed + kPostFxGroundVertexFloats, out);
     }
-    mGround.batches.back().vertCount += 3;
+    batches.back().vertCount += 3;
 }
 
 void PostFxCapture::AddCaster(const float v1[3], const float v2[3], const float v3[3], bool billboard) {
@@ -301,6 +310,10 @@ void PostFxCapture::FillFrame(PostFxFrame& frame) const {
     frame.groundVertCount = mGround.verts.size() / kPostFxGroundVertexFloats;
     frame.groundBatches = mGround.batches.data();
     frame.groundBatchCount = mGround.batches.size();
+    frame.wallVerts = mWalls.verts.data();
+    frame.wallVertCount = mWalls.verts.size() / kPostFxGroundVertexFloats;
+    frame.wallBatches = mWalls.batches.data();
+    frame.wallBatchCount = mWalls.batches.size();
     frame.surfaceNormals = mSurfaceNormals;
     frame.materialMaps = mMaterialMapsDrawn;
     frame.specularMaps = mSpecularMapsDrawn;

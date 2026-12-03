@@ -22,6 +22,31 @@ namespace Fast {
 
 namespace {
 
+// The ground map's and the plants' shaders, put together from the parts they share
+const char* GroundMapFs() {
+    static const std::string source = std::string(PostFxShaders::kGrowthCodes) + PostFxShaders::kGroundMapFs;
+    return source.c_str();
+}
+
+const char* GrassVs() {
+    static const std::string source = std::string(PostFxShaders::kPlantVsBase) + PostFxShaders::kGrowthCodes +
+                                      PostFxShaders::kGroundPlantsVs + PostFxShaders::kGrassVsMain;
+    return source.c_str();
+}
+
+const char* GroundMossVs() {
+    static const std::string source = std::string(PostFxShaders::kPlantVsBase) + PostFxShaders::kGrowthCodes +
+                                      PostFxShaders::kGroundPlantsVs + PostFxShaders::kMossLeafletVs +
+                                      PostFxShaders::kGroundMossVsMain;
+    return source.c_str();
+}
+
+const char* WallMossVs() {
+    static const std::string source = std::string(PostFxShaders::kPlantVsBase) + PostFxShaders::kGrowthCodes +
+                                      PostFxShaders::kMossLeafletVs + PostFxShaders::kWallMossVsMain;
+    return source.c_str();
+}
+
 // DEPTH_SCALE: the game's GLES vertex shader squeezes depth into the front of the range
 #ifdef __APPLE__
 constexpr const char* kVersionHeader = "#version 410 core\n#define DEPTH_SCALE 1.0\n";
@@ -76,6 +101,7 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uGroundColor", kUnitGroundColor },
     { "uGroundData", kUnitGroundData },
     { "uGroundKinds", kUnitGroundKinds },
+    { "uWallTris", kUnitWallTris },
     { "uFloors", kUnitFloors },
     { "uGrowth0", kUnitGrowth0 },
     { "uGrowth1", kUnitGrowth1 },
@@ -558,9 +584,10 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mBloomUpProgram{ "bloom_up", PostFxShaders::kFullscreenVs, PostFxShaders::kBloomUpFs, 0 },
       mFinalProgram{ "final", PostFxShaders::kFullscreenVs, PostFxShaders::kFinalFs, kCore },
       mCopyProgram{ "copy", PostFxShaders::kFullscreenVs, PostFxShaders::kCopyFs, 0 },
-      mGroundMapProgram{ "ground_map", PostFxShaders::kGroundMapVs, PostFxShaders::kGroundMapFs, 0,
-                         GrassShaderDefines() },
-      mGrassProgram{ "grass", PostFxShaders::kGrassVs, PostFxShaders::kGrassFs, 0, GrassShaderDefines() },
+      mGroundMapProgram{ "ground_map", PostFxShaders::kGroundMapVs, GroundMapFs(), 0, GrassShaderDefines() },
+      mGrassProgram{ "grass", GrassVs(), PostFxShaders::kGrassFs, 0, GrassShaderDefines() },
+      mGroundMossProgram{ "ground_moss", GroundMossVs(), PostFxShaders::kGrassFs, 0, GrassShaderDefines() },
+      mWallMossProgram{ "wall_moss", WallMossVs(), PostFxShaders::kGrassFs, 0, GrassShaderDefines() },
       mFloorProgram{ "floor", PostFxShaders::kFloorVs, PostFxShaders::kFloorFs, 0 },
       mSkyProgram{ "sky", PostFxShaders::kFullscreenVs, PostFxShaders::kSkyFs, kCore | kClouds, SkyShaderDefines() },
       mSmoothLightingProgram{ "smooth_lighting", PostFxShaders::kFullscreenVs, PostFxShaders::kSmoothTermsFs,
@@ -588,6 +615,8 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                  &mCopyProgram,
                  &mGroundMapProgram,
                  &mGrassProgram,
+                 &mGroundMossProgram,
+                 &mWallMossProgram,
                  &mFloorProgram,
                  &mSkyProgram,
                  &mSmoothLightingProgram,

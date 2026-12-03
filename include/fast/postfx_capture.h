@@ -53,6 +53,8 @@ class PostFxCapture {
     void AddCaster(const float v1[3], const float v2[3], const float v3[3], bool billboard);
     void AddCutout(uint32_t textureId, bool billboard, const PostFxCutoutVertex tri[3]);
     void AddGround(const PostFxGroundMaterial& material, const PostFxGroundVertex tri[3]);
+    // A wall, or any other surface that doesn't face up, whose growth maps grow moss
+    void AddWall(const PostFxGroundMaterial& material, const PostFxGroundVertex tri[3]);
 
     // Lit models write their normals to the G-buffer for the lighting that turns with the surface
     bool SurfaceNormalsOn() const {
@@ -93,6 +95,7 @@ class PostFxCapture {
         std::vector<PostFxGroundBatch> batches;
 
         void Clear();
+        void Add(const PostFxGroundMaterial& material, const PostFxGroundVertex tri[3]);
     };
 
     struct CasterList {
@@ -135,6 +138,7 @@ class PostFxCapture {
     std::vector<PostFxCutoutBatch> mSortedCutoutBatches;
     // The ground this world draws. Its overlays draw after the opaque world.
     GroundList mGround;
+    GroundList mWalls;
 };
 
 // Sets the frame's camera from the world-to-clip matrix the geometry was drawn with. False if it can't be inverted.
