@@ -62,13 +62,14 @@ struct PostFxGroundMaterial {
     uint32_t growth[2];   // Each texture's growth map, 0 for none or not uploaded yet
     uint8_t wrap[2][2];   // Each texture's N64 wrap mode (cms, cmt), which its growth map wraps by
     uint8_t wallPlants;   // The plants that grow on walls its growth maps grow somewhere (kPostFxWallMoss, ...)
+    bool lit;             // Shaded by the game's lights, which turn its shade as they move, rather than baked
 
     bool operator==(const PostFxGroundMaterial& o) const {
         return textures[0] == o.textures[0] && textures[1] == o.textures[1] && texture1Share == o.texture1Share &&
                tint[0] == o.tint[0] && tint[1] == o.tint[1] && tint[2] == o.tint[2] && overlay == o.overlay &&
                growth[0] == o.growth[0] && growth[1] == o.growth[1] && wrap[0][0] == o.wrap[0][0] &&
                wrap[0][1] == o.wrap[0][1] && wrap[1][0] == o.wrap[1][0] && wrap[1][1] == o.wrap[1][1] &&
-               wallPlants == o.wallPlants;
+               wallPlants == o.wallPlants && lit == o.lit;
     }
     bool Grows() const {
         return growth[0] != 0 || growth[1] != 0;

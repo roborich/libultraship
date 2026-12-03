@@ -386,6 +386,7 @@ void InterpreterPostFx::AddGround(const PostFxTriangle& tri, const bool usedText
         return;
     }
     PostFxGroundMaterial material = GroundMaterial(*mGfx.mRdp, textures, !tri.opaqueSurface);
+    material.lit = (mGfx.mRsp->geometry_mode & G_LIGHTING) != 0;
     // Texture 1 counts only where the combiner mixes it in
     for (int i = 0; i < 2; i++) {
         material.growth[i] = material.textures[i] != 0 ? growth[i] : 0;

@@ -803,6 +803,11 @@ static const char* kWallVinesVsMain = R"(
 uniform vec4 uVineStems;  // Winding, wandering, chance of each split, stalk width
 uniform vec2 uVineLeaves; // Leaf size, spacing between leaves
 uniform vec3 uVineSway;   // How far the wind moves leaves, how stiff they are, and how much they bounce
+// The game's ambient light and its light from the sun or moon, and whether this wall's shade is the game's lighting
+uniform vec3 uAmbientColor;
+uniform vec3 uLightColor;
+uniform vec3 uLightDir;
+uniform float uWallLit;
 
 const int STALK_POINTS = 2 * (VINE_ROWS + 1);
 const int STALK_VERTS = STALK_POINTS + 2; // With the repeated ends
@@ -1118,6 +1123,16 @@ void VineLeaf(int leaf, int vertex, float scale, vec3 light) {
     Emit(pos, light * tone * shade, normal);
 }
 
+// The light vines take. A wall the game lights has a shade turned toward or away from its sun as the hours go, darker
+// than its texture looks once the post-fx sun lights it, so its vines take the light the game gives a floor, as grass
+// does: its ambient, and its sun or moon from above. Baked shade they take as it is.
+vec3 VineLight(WallSpot spot) {
+    if (uWallLit < 0.5) {
+        return spot.light;
+    }
+    return min(uAmbientColor + uLightColor * max(uLightDir.y, 0.0), vec3(1.0)) * uTint;
+}
+
 void main() {
     Corner a, b, c;
     TriangleCorners(aClumps.x, a, b, c);
@@ -1130,11 +1145,12 @@ void main() {
         return;
     }
     int vertex = gl_VertexID % uClumpVerts;
+    vec3 light = VineLight(spot);
     if (vertex < STALK_VERTS * STEMS) {
-        VineStalk(vertex / STALK_VERTS, vertex % STALK_VERTS, spot.light);
+        VineStalk(vertex / STALK_VERTS, vertex % STALK_VERTS, light);
     } else {
         int leafVertex = vertex - STALK_VERTS * STEMS;
-        VineLeaf(leafVertex / IVY_LEAF_VERTS, leafVertex % IVY_LEAF_VERTS, scale, spot.light);
+        VineLeaf(leafVertex / IVY_LEAF_VERTS, leafVertex % IVY_LEAF_VERTS, scale, light);
     }
 }
 )";

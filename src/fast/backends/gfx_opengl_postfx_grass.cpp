@@ -674,6 +674,9 @@ void PostFxOGL::SetVineUniforms(Program& p, const PostFxFrame& frame) {
     glUniform2f(p.Loc("uVineLeaves"), s.vineLeafSize, std::max(s.vineLeafSpacing, 0.5f));
     glUniform3f(p.Loc("uVineSway"), s.vineWind, std::clamp(s.vineStiffness, 0.0f, 1.0f),
                 std::clamp(s.vineBounce, 0.0f, 1.0f));
+    glUniform3fv(p.Loc("uAmbientColor"), 1, frame.params->ambientColor);
+    glUniform3fv(p.Loc("uLightColor"), 1, frame.params->lightColor);
+    glUniform3fv(p.Loc("uLightDir"), 1, frame.params->lightDir);
 }
 
 // The program's uniforms are set; its instances go to the bound buffer and draw a wall batch at a time
@@ -682,7 +685,9 @@ void PostFxOGL::DrawWallInstances(Program& p, const PostFxFrame& frame, const Wa
     glUniform1i(p.Loc("uClumpVerts"), clumpVerts);
     glBufferData(GL_ARRAY_BUFFER, instances.clumps.size() * sizeof(int32_t), instances.clumps.data(), GL_STREAM_DRAW);
     for (const WallDraw& draw : instances.draws) {
-        BindGrowthMaps(p, frame.wallBatches[draw.batch].material);
+        const PostFxGroundMaterial& material = frame.wallBatches[draw.batch].material;
+        BindGrowthMaps(p, material);
+        glUniform1f(p.Loc("uWallLit"), material.lit ? 1.0f : 0.0f);
         // No base instance before GL 4.2 and in GLES, so the instance data is pointed at instead
         glVertexAttribIPointer(0, 4, GL_INT, 4 * sizeof(int32_t), (void*)(draw.firstInstance * 4 * sizeof(int32_t)));
         glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, clumpsPerInstance * clumpVerts, (GLsizei)draw.instances);
