@@ -39,6 +39,10 @@ MipChain BuildNormalMapMips(const uint8_t* rgba, uint32_t width, uint32_t height
 // smaller levels keep whichever kind fills most of each block. Emission's 255 ("none") becomes 0 so it averages too.
 MipChain BuildSpecularMapMips(const uint8_t* rgba, uint32_t width, uint32_t height);
 
+// How much a growth map grows a kind of plant at texture coordinates (u, v), both of the nearest texel's plants
+// together, wrapping as its texture does (wrap holds the N64's cms and cmt), as the plants' shaders read it
+float GrowthAmountAt(const Texture& growth, float u, float v, const uint8_t wrap[2], uint8_t kind);
+
 class MipBuilder;
 
 // Finds texture packs' LabPBR maps, which sit next to the texture they belong to at the same path plus "_n" or "_s".

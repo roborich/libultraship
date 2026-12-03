@@ -169,6 +169,7 @@ typedef struct PostFxSettings {
     float vineStalkWidth;      // World units across a stalk at its root
     float vineLeafSize;        // World units a leaf reaches
     float vineLeafSpacing;     // World units between leaves along a stalk
+    float vineSpacing;         // World units apart plants root at least, 0 for no limit
     float vineWind;            // How far the wind moves the leaves, 0 for still
     float vineStiffness;       // How quickly leaves bounce, 0 (slowly) to 1 (quickly)
     float vineBounce;          // How much leaves bounce rather than lean with the wind, 0 to 1

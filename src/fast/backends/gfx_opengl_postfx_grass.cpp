@@ -1,13 +1,16 @@
 #ifdef ENABLE_OPENGL
 
 #include "fast/backends/gfx_opengl_postfx.h"
+#include "fast/material_maps.h"
 #include "gfx_opengl_postfx_devtools.h"
 #include "gfx_opengl_postfx_internal.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <string>
+#include <unordered_map>
 
 namespace Fast {
 
@@ -155,8 +158,9 @@ WallTriangle WallTriangleOf(const PostFxFrame& frame, int tri) {
 
 // Whether the triangle's bounds, padded by how far its plants reach out of them, lie within reach and show in the
 // camera's view; and how far off they lie, squared
-bool WallTriangleShows(const PostFxFrame& frame, const WallTriangle& t, float reach, float pad, float& distSq) {
-    PostFxBounds bounds;
+// Whether the triangle, its bounds widened by pad, lies within reach of the eye, and how far off squared
+bool WallTriangleNear(const PostFxFrame& frame, const WallTriangle& t, float reach, float pad, PostFxBounds& bounds,
+                      float& distSq) {
     distSq = 0.0f;
     for (int j = 0; j < 3; j++) {
         bounds.min[j] = std::min({ t.corners[0][j], t.corners[1][j], t.corners[2][j] }) - pad;
@@ -164,7 +168,34 @@ bool WallTriangleShows(const PostFxFrame& frame, const WallTriangle& t, float re
         const float d = std::max({ bounds.min[j] - frame.eye[j], 0.0f, frame.eye[j] - bounds.max[j] });
         distSq += d * d;
     }
-    return distSq <= reach * reach && PostFxBoxVisible(&frame.viewProj[0][0], bounds, true);
+    return distSq <= reach * reach;
+}
+
+bool WallTriangleShows(const PostFxFrame& frame, const WallTriangle& t, float reach, float pad, float& distSq) {
+    PostFxBounds bounds;
+    return WallTriangleNear(frame, t, reach, pad, bounds, distSq) &&
+           PostFxBoxVisible(&frame.viewProj[0][0], bounds, true);
+}
+
+// How much the growth maps grow vines at a point of a wall triangle, as shares of the way along its second and third
+// sides, mixed as its textures are
+float VineAmountAt(const PostFxGroundMaterial& m, const WallTriangle& t, const float at[2]) {
+    float amounts[2] = {};
+    for (int i = 0; i < 2; i++) {
+        if (m.growthMaps[i] == nullptr) {
+            continue;
+        }
+        float uv[2];
+        for (int j = 0; j < 2; j++) {
+            const int k = 3 + i * 2 + j; // Each corner's uv for texture i follows its position
+            uv[j] = t.corners[0][k] * (1.0f - at[0] - at[1]) + t.corners[1][k] * at[0] + t.corners[2][k] * at[1];
+        }
+        amounts[i] = GrowthAmountAt(*m.growthMaps[i], uv[0], uv[1], m.wrap[i], kPostFxVineKind);
+    }
+    if (m.growthMaps[0] != nullptr && m.growthMaps[1] != nullptr) {
+        return amounts[0] + (amounts[1] - amounts[0]) * m.texture1Share;
+    }
+    return m.growthMaps[0] != nullptr ? amounts[0] : amounts[1];
 }
 
 uint32_t HashBits(uint32_t h) {
@@ -246,6 +277,50 @@ void SetGrowthWrap(GLuint texture, const uint8_t wrap[2]) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, gfx_cm_to_opengl(wrap[0]));
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, gfx_cm_to_opengl(wrap[1]));
 }
+
+// The roots planted so far, kept in cells a spacing wide so the ones near a new root are quick to find. Plants root no
+// closer together than the spacing, the first planted keeping its place.
+class VineRoots {
+  public:
+    explicit VineRoots(float spacing) : mSpacing(spacing) {
+    }
+
+    // False, planting nothing, where a root already planted lies closer than the spacing
+    bool Plant(const float root[3]) {
+        if (mSpacing <= 0.0f) {
+            return true;
+        }
+        const int64_t cx = (int64_t)std::floor(root[0] / mSpacing), cz = (int64_t)std::floor(root[2] / mSpacing);
+        for (int64_t z = cz - 1; z <= cz + 1; z++) {
+            for (int64_t x = cx - 1; x <= cx + 1; x++) {
+                const auto cell = mCells.find(CellKey(x, z));
+                if (cell != mCells.end() && Crowds(cell->second, root)) {
+                    return false;
+                }
+            }
+        }
+        mCells[CellKey(cx, cz)].push_back({ root[0], root[1], root[2] });
+        return true;
+    }
+
+  private:
+    static uint64_t CellKey(int64_t x, int64_t z) {
+        return ((uint64_t)(uint32_t)x << 32) | (uint32_t)z;
+    }
+
+    bool Crowds(const std::vector<std::array<float, 3>>& roots, const float root[3]) const {
+        for (const std::array<float, 3>& r : roots) {
+            const float dx = r[0] - root[0], dz = r[2] - root[2];
+            if (dx * dx + dz * dz < mSpacing * mSpacing && std::abs(r[1] - root[1]) < mSpacing) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    float mSpacing;
+    std::unordered_map<uint64_t, std::vector<std::array<float, 3>>> mCells;
+};
 
 } // namespace
 
@@ -630,6 +705,7 @@ void PostFxOGL::SetGroundMossUniforms(Program& p, const PostFxFrame& frame) {
 }
 
 // Moss and vines on the walls within their reach that show in the camera's view
+
 void PostFxOGL::DrawWallPlants(const FramebufferOGL& target, const PostFxFrame& frame) {
     const PostFxSettings& s = frame.params->settings;
     const WallPlant moss = { kPostFxWallMoss, kWallMossCellArea, MossReach(s), MossTallest(s), true };
@@ -643,8 +719,9 @@ void PostFxOGL::DrawWallPlants(const FramebufferOGL& target, const PostFxFrame& 
     }
     if (s.vines && Ready(mWallVinesProgram)) {
         mFloorIndex.Update(*frame.params);
-        FindWallInstances(frame, vines.flag, mWallVines,
-                          [&](int tri) { AddVinePlants(frame, tri, vines, mWallVines); });
+        FindVineSpots(frame, vines, mVineSpots);
+        SpaceVines(mVineSpots, s.vineSpacing);
+        AddVineInstances(mVineSpots, mWallVines);
     }
     if (mWallMoss.clumps.empty() && mWallVines.clumps.empty()) {
         return;
@@ -735,35 +812,58 @@ void PostFxOGL::AddWallClumps(const PostFxFrame& frame, int tri, const WallPlant
     }
 }
 
-// Ivy on a wall triangle within reach that shows: of the spots spread over it, each is the top of a plant rooted on the
-// floor below, or the water over it (at the triangle's foot with neither). It grows by a chance that falls the higher
-// above its root it is, so fewer stems climb higher; the growth map's amount there is the shader's to roll against.
-void PostFxOGL::AddVinePlants(const PostFxFrame& frame, int tri, const WallPlant& plant, WallInstances& out) const {
+// The spots on the wall batches whose growth maps grow vines that may grow a plant, in the batches' order
+void PostFxOGL::FindVineSpots(const PostFxFrame& frame, const WallPlant& plant, std::vector<VineSpot>& out) const {
+    out.clear();
+    for (size_t b = 0; b < frame.wallBatchCount; b++) {
+        const PostFxGroundBatch& batch = frame.wallBatches[b];
+        if ((batch.material.wallPlants & plant.flag) == 0) {
+            continue;
+        }
+        for (size_t v = batch.firstVert; v + 2 < batch.firstVert + batch.vertCount; v += 3) {
+            AddVineSpots(frame, b, (int)(v / 3), plant, out);
+        }
+    }
+}
+
+// Ivy on a wall triangle within reach: of the spots spread over it, each is the top of a plant rooted on the floor
+// below, or the water over it (at the triangle's foot with neither). It grows by a chance of the growth map's amount
+// there that falls the higher above its root it is, so fewer stems climb higher. Triangles off screen add theirs too,
+// for spacing to see, so which plants grow doesn't change as the view turns.
+void PostFxOGL::AddVineSpots(const PostFxFrame& frame, size_t batch, int tri, const WallPlant& plant,
+                             std::vector<VineSpot>& out) const {
     const WallTriangle t = WallTriangleOf(frame, tri);
+    PostFxBounds bounds;
     float distSq;
     const float outward = std::sqrt(t.normal[0] * t.normal[0] + t.normal[2] * t.normal[2]);
     // Ceilings have no way up
-    if (outward < kVineSteepest || !WallTriangleShows(frame, t, plant.reach, plant.pad, distSq)) {
+    if (outward < kVineSteepest || !WallTriangleNear(frame, t, plant.reach, plant.pad, bounds, distSq)) {
         return;
     }
+    const bool shows = PostFxBoxVisible(&frame.viewProj[0][0], bounds, true);
+    const PostFxGroundMaterial& material = frame.wallBatches[batch].material;
     const PostFxSettings& s = frame.params->settings;
     const float density = std::clamp(s.vineDensity, 0.0f, 1.0f);
     const float bottom = std::min({ t.corners[0][1], t.corners[1][1], t.corners[2][1] });
     const uint32_t seed = TriangleSeed(t);
     const int spots = (int)std::ceil(t.area / plant.cellArea);
     for (int k = 0; k < spots; k++) {
-        float at[2] = { Fract(HashUnit(seed, 0) + k * kR2Step[0]), Fract(HashUnit(seed, 1) + k * kR2Step[1]) };
-        if (at[0] + at[1] > 1.0f) {
-            at[0] = 1.0f - at[0];
-            at[1] = 1.0f - at[1];
+        // Rolled first, against the best chance a spot can have, so most spots stop before their lookups
+        const float roll = HashUnit(seed + (uint32_t)k * 0x9E3779B9u, 2);
+        if (roll >= density) {
+            continue;
+        }
+        VineSpot spot = { batch, tri };
+        spot.at[0] = Fract(HashUnit(seed, 0) + k * kR2Step[0]);
+        spot.at[1] = Fract(HashUnit(seed, 1) + k * kR2Step[1]);
+        if (spot.at[0] + spot.at[1] > 1.0f) {
+            spot.at[0] = 1.0f - spot.at[0];
+            spot.at[1] = 1.0f - spot.at[1];
         }
         float top[3];
         for (int j = 0; j < 3; j++) {
-            top[j] = t.corners[0][j] * (1.0f - at[0] - at[1]) + t.corners[1][j] * at[0] + t.corners[2][j] * at[1];
-        }
-        const float dx = top[0] - frame.eye[0], dy = top[1] - frame.eye[1], dz = top[2] - frame.eye[2];
-        if (dx * dx + dy * dy + dz * dz > plant.reach * plant.reach) {
-            continue;
+            top[j] = t.corners[0][j] * (1.0f - spot.at[0] - spot.at[1]) + t.corners[1][j] * spot.at[0] +
+                     t.corners[2][j] * spot.at[1];
         }
         const float probe = kVineFloorProbe / outward;
         float rootY;
@@ -771,12 +871,51 @@ void PostFxOGL::AddVinePlants(const PostFxFrame& frame, int tri, const WallPlant
                                    rootY)) {
             rootY = bottom;
         }
-        const float height = std::max(top[1] - rootY, 2.0f);
-        const float chance = density * std::min(1.0f, kVineSureHeight / height);
-        if (height > s.vineHeight || HashUnit(seed + (uint32_t)k * 0x9E3779B9u, 2) >= chance) {
+        spot.height = std::max(top[1] - rootY, 2.0f);
+        const float chance = density * std::min(1.0f, kVineSureHeight / spot.height);
+        if (spot.height > s.vineHeight || roll >= chance || roll >= chance * VineAmountAt(material, t, spot.at)) {
             continue;
         }
-        out.clumps.insert(out.clumps.end(), { tri, FloatBits(at[0]), FloatBits(at[1]), FloatBits(rootY) });
+        const float dx = top[0] - frame.eye[0], dy = top[1] - frame.eye[1], dz = top[2] - frame.eye[2];
+        spot.root[0] = top[0];
+        spot.root[1] = rootY;
+        spot.root[2] = top[2];
+        spot.draws = shows && dx * dx + dy * dy + dz * dz <= plant.reach * plant.reach;
+        out.push_back(spot);
+    }
+}
+
+// The plants of the spots spacing kept that draw, in a draw for each batch
+void PostFxOGL::AddVineInstances(const std::vector<VineSpot>& spots, WallInstances& out) {
+    for (const VineSpot& spot : spots) {
+        if (!spot.kept || !spot.draws) {
+            continue;
+        }
+        if (out.draws.empty() || out.draws.back().batch != spot.batch) {
+            out.draws.push_back({ spot.batch, out.clumps.size() / 4, 0 });
+        }
+        out.draws.back().instances++;
+        out.clumps.insert(out.clumps.end(),
+                          { spot.tri, FloatBits(spot.at[0]), FloatBits(spot.at[1]), FloatBits(spot.root[1]) });
+    }
+}
+
+// Which vine spots keep their plants: the tallest first, each where no taller plant roots within the spacing, so a stem
+// that climbs high isn't buried by short ones at its foot. Ties keep the spots' order, so the choice is the same every
+// frame.
+void PostFxOGL::SpaceVines(std::vector<VineSpot>& spots, float spacing) {
+    if (spacing <= 0.0f) {
+        return;
+    }
+    std::vector<uint32_t> order(spots.size());
+    for (uint32_t i = 0; i < order.size(); i++) {
+        order[i] = i;
+    }
+    std::stable_sort(order.begin(), order.end(),
+                     [&](uint32_t a, uint32_t b) { return spots[a].height > spots[b].height; });
+    VineRoots roots(spacing);
+    for (uint32_t i : order) {
+        spots[i].kept = roots.Plant(spots[i].root);
     }
 }
 

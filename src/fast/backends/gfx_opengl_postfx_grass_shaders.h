@@ -968,8 +968,9 @@ void GrowBranch(int b) {
     plant.width[b] = StemWidth(parent, plant.splitAt[b]) * 0.8;
 }
 
-// The plant topping out at a spot, rooted at a height below it; false by chance where the growth map asks for less
-bool GrowPlant(WallSpot spot, float rootY, float amount, float scale) {
+// The plant topping out at a spot, rooted at a height below it. The backend chose the spot by the growth map's amount
+// there; false only where the wall has no way up.
+bool GrowPlant(WallSpot spot, float rootY, float scale) {
     plant.normal = spot.normal;
     plant.hash = spot.hash;
     plant.seed = spot.seed;
@@ -979,9 +980,6 @@ bool GrowPlant(WallSpot spot, float rootY, float amount, float scale) {
     }
     plant.up = normalize(up);
     plant.side = cross(plant.normal, plant.up);
-    if (spot.hash.z >= amount) {
-        return false;
-    }
     float height = max(spot.root.y - rootY, 2.0);
     float along = height / plant.up.y;
     plant.root = spot.root - plant.up * along;
@@ -1054,7 +1052,8 @@ bool PlaceLeaf(int leaf, float scale, out Leaf l) {
     LeafPlace(leaf, stem, index, spacing);
     l.hash = Hash4(plant.hash.xy * 3.7 + float(leaf) * 5.31);
     float len = plant.length[stem];
-    float s = (float(index) + 0.4 + 0.4 * l.hash.x) * spacing;
+    // A branch's first leaf grows a spacing out from where it splits, clear of its parent's leaves there
+    float s = (float(index) + (stem == 0 ? 0.4 : 1.4) + 0.4 * l.hash.x) * spacing;
     if (len <= 0.0 || s > len) {
         return false;
     }
@@ -1158,9 +1157,8 @@ void main() {
     TriangleCorners(aClumps.x, a, b, c);
     vec2 at = intBitsToFloat(aClumps.yz);
     WallSpot spot = SpotOn(a, b, c, at, TriangleSeed(a, b) + at * 97.0);
-    float amount = WallAmount(spot, KIND_VINES);
     float scale = 1.0 - smoothstep(uReach * 0.8, uReach, distance(spot.root, uEye));
-    if (amount <= 0.0 || scale <= 0.0 || !GrowPlant(spot, intBitsToFloat(aClumps.w), amount, scale)) {
+    if (scale <= 0.0 || !GrowPlant(spot, intBitsToFloat(aClumps.w), scale)) {
         Collapse();
         return;
     }

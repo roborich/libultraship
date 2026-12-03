@@ -290,13 +290,28 @@ class PostFxOGL final : public PostFxBackend {
     void SetPlantUniforms(Program& p, const PostFxFrame& frame, float reach);
     struct WallPlant;
     struct WallInstances;
+    // A place a vine may grow: the top of its stem on a wall triangle, as shares of the way along its second and third
+    // sides, and the root below it
+    struct VineSpot {
+        size_t batch;
+        int tri;
+        float at[2];
+        float root[3];
+        float height;
+        bool draws;       // Within reach on screen
+        bool kept = true; // Clear of taller plants
+    };
     void DrawWallPlants(const FramebufferOGL& target, const PostFxFrame& frame);
     void DrawWallInstances(Program& p, const PostFxFrame& frame, const WallInstances& instances, int clumpVerts,
                            int clumpsPerInstance);
     template <typename AddTriangle>
     static void FindWallInstances(const PostFxFrame& frame, uint8_t flag, WallInstances& out, AddTriangle add);
     static void AddWallClumps(const PostFxFrame& frame, int tri, const WallPlant& plant, WallInstances& out);
-    void AddVinePlants(const PostFxFrame& frame, int tri, const WallPlant& plant, WallInstances& out) const;
+    void FindVineSpots(const PostFxFrame& frame, const WallPlant& plant, std::vector<VineSpot>& out) const;
+    void AddVineSpots(const PostFxFrame& frame, size_t batch, int tri, const WallPlant& plant,
+                      std::vector<VineSpot>& out) const;
+    static void SpaceVines(std::vector<VineSpot>& spots, float spacing);
+    static void AddVineInstances(const std::vector<VineSpot>& spots, WallInstances& out);
     void SetVineUniforms(Program& p, const PostFxFrame& frame);
     static void SetWallLightUniforms(Program& p, const PostFxFrame& frame);
     void EnsureWallBuffers();
@@ -506,6 +521,7 @@ class PostFxOGL final : public PostFxBackend {
     };
     WallInstances mWallMoss;
     WallInstances mWallVines;
+    std::vector<VineSpot> mVineSpots;
     PostFxFloorIndex mFloorIndex;
     GLuint mWallVao = 0;
     GLuint mWallClumpVbo = 0;

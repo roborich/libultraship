@@ -135,6 +135,17 @@ uint8_t WallPlantOfKind(uint8_t kind) {
     return kind == kPostFxVineKind ? kPostFxWallVines : 0;
 }
 
+// A texture coordinate wrapped as the N64's cm bits say: clamped (G_TX_CLAMP), mirrored (G_TX_MIRROR), or repeating
+float WrapCoord(float t, uint8_t cm) {
+    constexpr uint8_t kMirror = 0x1, kClamp = 0x2;
+    if ((cm & kMirror) != 0) {
+        t = std::abs(t);
+        const float period = t - 2.0f * std::floor(t * 0.5f);
+        t = period > 1.0f ? 2.0f - period : period;
+    }
+    return (cm & kClamp) != 0 ? std::clamp(t, 0.0f, 1.0f) : t - std::floor(t);
+}
+
 // The plants that grow on walls a growth map grows anywhere. Each texel holds two plants: an amount and a kind in red
 // and green, and again in blue and alpha.
 uint8_t WallPlantsIn(const Fast::Texture& growth) {
@@ -189,6 +200,15 @@ void StretchHeights(std::vector<uint8_t>& rgba, float range) {
 }
 
 } // namespace
+
+float GrowthAmountAt(const Texture& growth, float u, float v, const uint8_t wrap[2], uint8_t kind) {
+    const uint32_t x = std::min((uint32_t)(WrapCoord(u, wrap[0]) * growth.Width), (uint32_t)growth.Width - 1);
+    const uint32_t y = std::min((uint32_t)(WrapCoord(v, wrap[1]) * growth.Height), (uint32_t)growth.Height - 1);
+    const uint8_t* texel = growth.ImageData + ((size_t)y * growth.Width + x) * kTexelBytes;
+    const float first = texel[1] == kind ? texel[0] / 255.0f : 0.0f;
+    const float second = texel[3] == kind ? texel[2] / 255.0f : 0.0f;
+    return 1.0f - (1.0f - first) * (1.0f - second);
+}
 
 // A map's mip chain, built off the render thread
 struct BuiltMap {
