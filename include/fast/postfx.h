@@ -170,6 +170,8 @@ typedef struct PostFxSettings {
     float vineLeafSize;        // World units a leaf reaches
     float vineLeafSpacing;     // World units between leaves along a stalk
     float vineWind;            // How far the wind moves the leaves, 0 for still
+    float vineStiffness;       // How quickly leaves bounce, 0 (slowly) to 1 (quickly)
+    float vineBounce;          // How much leaves bounce rather than lean with the wind, 0 to 1
     float cloudShadowStrength; // How much of the sun a cloud overhead keeps from the ground, 0 to 1
     float cloudSize;           // Size of the clouds, relative to the default
     float cloudTallness;       // How tall the dome's heaps rise, relative to the default

@@ -671,7 +671,9 @@ void PostFxOGL::SetVineUniforms(Program& p, const PostFxFrame& frame) {
     const PostFxSettings& s = frame.params->settings;
     glUniform4f(p.Loc("uVineStems"), s.vineWinding, std::clamp(s.vineWandering, 0.0f, 1.0f),
                 std::clamp(s.vineSplits, 0.0f, 1.0f), s.vineStalkWidth);
-    glUniform3f(p.Loc("uVineLeaves"), s.vineLeafSize, std::max(s.vineLeafSpacing, 0.5f), s.vineWind);
+    glUniform2f(p.Loc("uVineLeaves"), s.vineLeafSize, std::max(s.vineLeafSpacing, 0.5f));
+    glUniform3f(p.Loc("uVineSway"), s.vineWind, std::clamp(s.vineStiffness, 0.0f, 1.0f),
+                std::clamp(s.vineBounce, 0.0f, 1.0f));
 }
 
 // The program's uniforms are set; its instances go to the bound buffer and draw a wall batch at a time

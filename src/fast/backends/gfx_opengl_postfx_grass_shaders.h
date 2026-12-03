@@ -801,7 +801,8 @@ void main() {
 // down its middle.
 static const char* kWallVinesVsMain = R"(
 uniform vec4 uVineStems;  // Winding, wandering, chance of each split, stalk width
-uniform vec3 uVineLeaves; // Leaf size, spacing between leaves, how far the wind moves them
+uniform vec2 uVineLeaves; // Leaf size, spacing between leaves
+uniform vec3 uVineSway;   // How far the wind moves leaves, how stiff they are, and how much they bounce
 
 const int STALK_POINTS = 2 * (VINE_ROWS + 1);
 const int STALK_VERTS = STALK_POINTS + 2; // With the repeated ends
@@ -839,9 +840,11 @@ const float SKY_SHARE = 0.8;
 // down to this share of the rest's at its very end.
 const float NEW_GROWTH = 1.5;
 const float NEWEST_LEAF = 0.35;
-// Leaves are springy: the wind the grass bends with pulls each one its way, and it bounces between there and where it
-// rests rather than staying pulled, this many times a second
-const float BOUNCE_RATE = 1.6;
+// Leaves are springy: the wind pulls each one its way, and it bounces between there and where it rests rather than
+// staying pulled, as many times a second as its stiffness has it, from the first to the second
+const vec2 BOUNCE_RATE = vec2(0.6, 3.0);
+// Radians a leaf turns on its stem for each leaf length the wind pulls its tip, about
+const float LEAF_SWING = 1.0;
 
 // The plant this vertex draws part of
 struct Plant {
@@ -1049,13 +1052,36 @@ bool PlaceLeaf(int leaf, float scale, out Leaf l) {
     return true;
 }
 
-// Where the wind has a leaf now, from where it rests: it bounces between there and where the wind pulls it, along the
-// wind and a little off the wall, each leaf at its own rate and time
-vec3 LeafWind(Leaf l) {
+// How far the wind has a leaf's tip pulled from where it rests, in leaf lengths: along the wind and a little off the
+// wall, never into it. The grass's wind sways both ways; leaves are always pulled along its way, harder as it gusts
+// that way, so they never fall still. Each bounces between rest and that pull at its own rate and time.
+vec3 LeafPull(Leaf l) {
     vec4 h = Hash4(l.hash.xy * 9.7 + 1.3);
-    vec3 pull = Wind(l.node) * 0.8;
-    float bounce = 0.5 - 0.5 * cos((uTime * BOUNCE_RATE * (0.8 + 0.4 * h.x) + h.y) * 6.2832);
-    return (pull + l.face * length(pull) * (0.4 + 0.4 * l.hash.w)) * bounce;
+    float strength = 0.7 + 0.35 * dot(Wind(l.node), WIND_DIR);
+    float rate = mix(BOUNCE_RATE.x, BOUNCE_RATE.y, uVineSway.y) * (0.8 + 0.4 * h.x);
+    float bounce = 0.5 - 0.5 * cos((uTime * rate + h.y) * 6.2832);
+    vec3 pull = (WIND_DIR + l.face * (0.4 + 0.4 * l.hash.w)) * strength * mix(1.0, bounce, uVineSway.z) * uVineSway.x;
+    return pull - plant.normal * min(dot(pull, plant.normal), 0.0);
+}
+
+// v turned about a unit axis by the angle whose sine and cosine are given
+vec3 Turn(vec3 v, vec3 axis, float sine, float cosine) {
+    return v * cosine + cross(axis, v) * sine + axis * dot(axis, v) * (1.0 - cosine);
+}
+
+// The wind turns the whole blade on its stem, where they meet, without bending it
+void SwingLeaf(inout Leaf l) {
+    vec3 tip = normalize(l.along + LeafPull(l) * LEAF_SWING);
+    vec3 axis = cross(l.along, tip);
+    float sine = length(axis);
+    if (sine < 1e-5) {
+        return;
+    }
+    axis /= sine;
+    float cosine = dot(l.along, tip);
+    l.along = tip;
+    l.across = Turn(l.across, axis, sine, cosine);
+    l.face = Turn(l.face, axis, sine, cosine);
 }
 
 void VineLeaf(int leaf, int vertex, float scale, vec3 light) {
@@ -1064,6 +1090,7 @@ void VineLeaf(int leaf, int vertex, float scale, vec3 light) {
         Collapse();
         return;
     }
+    SwingLeaf(l);
     float halfSide = vertex < HALF_VERTS ? -1.0 : 1.0;
     int k = clamp(vertex % HALF_VERTS - 1, 0, HALF_POINTS - 1);
     int row = k / 2;
@@ -1073,10 +1100,6 @@ void VineLeaf(int leaf, int vertex, float scale, vec3 light) {
     float width = mix(0.85, 1.1, halfSide < 0.0 ? l.hash.z : l.hash.w);
     vec3 pos = row == 0 ? l.node + l.across * at.y * l.size
                         : l.base + (l.along * at.x + l.across * halfSide * at.y * width - l.face * at.y * FOLD) * l.size;
-    // The wind swings the blade on its stem, its tip furthest; never into the wall
-    vec3 wind = LeafWind(l);
-    wind -= plant.normal * min(dot(wind, plant.normal), 0.0);
-    pos += wind * uVineLeaves.z * l.size * max(at.x, 0.0);
     // Two tones: the half turned from the sky is shaded, and the blade darkens into its stem; its middle is lighter
     vec3 halfNormal = normalize(l.face + l.across * halfSide * FOLD);
     float sky = dot(l.across * halfSide, vec3(0.0, 1.0, 0.0)) + 0.05 * halfSide;
