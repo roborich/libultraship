@@ -150,8 +150,10 @@ void main() {
 
 // Clumps of blades on a grid of cells fixed in the world, generated from the vertex id: BLADES blades, each a strip
 // zigzagging up BLADE_ROWS rows to a point, joined into one triangle strip by repeating each blade's first and last
-// vertex (BLADE_VERTS in all). BLADES, BLADE_ROWS, BLADE_VERTS, CLUMPS_PER_INSTANCE, TILES_PER_DRAW and NO_GROUND
-// come from the backend.
+// vertex (BLADE_VERTS in all). A draw grows uClumpVerts / BLADE_VERTS blades a clump and uInstanceClumps clumps an
+// instance, over tiles of uTileCells by uTileCells cells, every uCellStride'th cell of the grid. BLADES, BLADE_ROWS,
+// BLADE_VERTS, TILES_PER_DRAW, NO_GROUND, THIN_REACH, THIN_GROWTH, FAR_BLADES and FEWER_BLADES come from the
+// backend.
 static const char* kGrassVs = R"(
 uniform mat4 uViewProj;
 uniform vec3 uEye;
@@ -166,6 +168,10 @@ uniform float uMapHalfSize;
 uniform vec2 uTiles[TILES_PER_DRAW];
 uniform float uCell;
 uniform int uTileCells;
+uniform int uCellStride;
+uniform int uClumpVerts;
+uniform int uInstanceClumps;
+uniform float uLargeKeep; // Drawing large clumps on their own grid: the share of its cells that grow one, else 0
 uniform float uDensity;
 uniform float uHeight;
 uniform float uWidth;
@@ -173,7 +179,6 @@ uniform int uBlades;
 uniform float uTaper;
 uniform float uSizeVariation;
 uniform float uPatchSize;
-uniform float uLargeChance;
 uniform float uLargeSize;
 uniform float uWind;
 uniform float uReach;
@@ -182,11 +187,8 @@ out vec3 vColor;
 out vec3 vNormal;
 out float vFog;
 
-const int CLUMP_VERTS = BLADES * BLADE_VERTS;
 const int BLADE_POINTS = BLADE_VERTS - 2; // Without the repeated ends
 const float GOLDEN_ANGLE = 2.39996;
-// Blades the furthest clumps keep at most
-const float FAR_BLADES = 3.0;
 // A neighbouring texel this many texels' width higher or lower is a step, which the ground's slope ignores
 const float MAX_SLOPE_STEP = 8.0;
 // The player pushes blades aside fully within the first distance, not at all past the second, and not when this far
@@ -224,17 +226,42 @@ void Collapse() {
     vFog = 0.0;
 }
 
-// The clump's cell, from the tile it lies in, and where in the cell it roots
+// The clump's cell, from the tile it lies in, and where in the cell it roots. A cell is the same clump whichever
+// stride draws it.
 Clump ClumpAt(int index) {
     int cellsPerTile = uTileCells * uTileCells;
     int cellIndex = index % cellsPerTile;
-    vec2 cellOrigin = uTiles[index / cellsPerTile] + vec2(cellIndex % uTileCells, cellIndex / uTileCells) * uCell;
+    vec2 cell = vec2(cellIndex % uTileCells, cellIndex / uTileCells) * float(uCellStride);
+    vec2 cellOrigin = uTiles[index / cellsPerTile] + cell * uCell;
     Clump c;
     c.cellKey = floor(cellOrigin / uCell + 0.5);
     c.hash = Hash4(c.cellKey);
     c.root = cellOrigin + c.hash.xy * uCell;
-    c.large = Hash4(c.cellKey + 91.7).x < uLargeChance;
+    c.large = uLargeKeep > 0.0 && Hash4(c.cellKey + 91.7).x < uLargeKeep;
     return c;
+}
+
+// Grass thins out with distance. Every cell's clump grows out to the first share of the reach (level 0), every
+// second cell's along each side to the second (level 1), and every fourth's to the reach itself (level 2), as do
+// large clumps.
+int ClumpLevel(Clump clump) {
+    ivec2 key = ivec2(clump.cellKey);
+    if (clump.large || ((key.x & 3) == 0 && (key.y & 3) == 0)) {
+        return 2;
+    }
+    return (key.x & 1) == 0 && (key.y & 1) == 0 ? 1 : 0;
+}
+
+// Shrinking away over the last of its level's reach, and growing a little larger as each finer level shrinks away
+// around it, to fill in for them
+float ThinScale(int level, float dist) {
+    float scale = 1.0;
+    for (int finer = 0; finer < level; finer++) {
+        float reach = uReach * THIN_REACH[finer];
+        scale += THIN_GROWTH * smoothstep(reach * 0.7, reach, dist);
+    }
+    float reach = uReach * THIN_REACH[level];
+    return scale * (1.0 - smoothstep(reach * 0.7, reach, dist));
 }
 
 // Smooth noise, 0 to 1: random values on a lattice of unit cells, blended across each cell
@@ -308,7 +335,7 @@ vec3 GroundNormal(ivec2 texel) {
 // Fewer blades further off. Large clumps grow all of theirs.
 int BladeCount(float dist, bool large) {
     float nearBlades = large ? float(BLADES) : float(clamp(uBlades, 1, BLADES));
-    float nearness = 1.0 - smoothstep(uReach * 0.25, uReach * 0.8, dist);
+    float nearness = 1.0 - smoothstep(uReach * FEWER_BLADES.x, uReach * FEWER_BLADES.y, dist);
     return int(mix(min(FAR_BLADES, nearBlades), nearBlades, nearness) + 0.5);
 }
 
@@ -334,10 +361,10 @@ vec3 BladeNormal(vec3 across, vec3 tangent, float side, vec3 pos, vec3 groundNor
 }
 
 void main() {
-    Clump clump = ClumpAt(gl_InstanceID * CLUMPS_PER_INSTANCE + gl_VertexID / CLUMP_VERTS);
-    int blade = (gl_VertexID % CLUMP_VERTS) / BLADE_VERTS;
+    Clump clump = ClumpAt(gl_InstanceID * uInstanceClumps + gl_VertexID / uClumpVerts);
+    int blade = (gl_VertexID % uClumpVerts) / BLADE_VERTS;
     float dist = distance(clump.root, uEye.xz);
-    float reachFade = 1.0 - smoothstep(uReach * 0.7, uReach, dist);
+    float reachFade = ThinScale(ClumpLevel(clump), dist);
     ivec2 texel;
     vec4 data = vec4(NO_GROUND - 1.0, 0.0, 0.0, 0.0);
     if (MapTexel(clump.root, texel)) {
@@ -350,8 +377,9 @@ void main() {
     float chance = growthMapped ? amount : smoothstep(0.3, 0.7, grass);
     float poorness = 1.0 - amount;
     float fullness = growthMapped ? 1.0 - POOR_GROUND_SHRINK * poorness * poorness : smoothstep(0.3, 0.8, grass);
-    // Large clumps grow wherever the ground is grassy, however sparse the grass around them
-    bool grows = clump.large ? fill >= 0.5 : clump.hash.z < uDensity * chance;
+    // Large clumps grow wherever the ground is grassy, however sparse the grass around them. The large clumps' own
+    // grid grows nothing else.
+    bool grows = clump.large ? fill >= 0.5 : uLargeKeep == 0.0 && clump.hash.z < uDensity * chance;
     if (data.r < NO_GROUND || !grows || reachFade <= 0.0 || blade >= BladeCount(dist, clump.large)) {
         Collapse();
         return;

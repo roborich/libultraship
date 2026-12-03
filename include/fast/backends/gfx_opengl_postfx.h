@@ -280,7 +280,10 @@ class PostFxOGL final : public PostFxBackend {
     void FindGrassTiles(const PostFxFrame& frame);
     void DrawGrass(const FramebufferOGL& target, const PostFxFrame& frame);
     void SetGrassUniforms(Program& p, const PostFxFrame& frame);
-    void DrawGrassTiles(Program& p);
+    void DrawGrassGroups(Program& p);
+    void DrawLargeClumps(Program& p, const PostFxSettings& s);
+    void DrawGrassTiles(Program& p, const std::vector<float>& tiles, int tileCells, int clumpVerts);
+    std::vector<float>& GroupFor(int stride, int blades);
 
     GLuint RunWorldPass(const PostFxFrame& frame, const PostFxWorldPlan& plan, GLuint source, GLuint fog, Target& dest);
     GLuint RunDof(const PostFxFrame& frame, GLuint source, Target& dest);
@@ -434,8 +437,16 @@ class PostFxOGL final : public PostFxBackend {
     GLuint mGroundVbo = 0;
     GLuint mFloorVao = 0;
     GLuint mFloorVbo = 0;
-    uint32_t mFloorsUploaded = 0;   // Version of the floors in mFloorVbo, 0 for none
-    std::vector<float> mGrassTiles; // World x and z of each tile of cells grass may grow in this frame
+    uint32_t mFloorsUploaded = 0; // Version of the floors in mFloorVbo, 0 for none
+    // The tiles of cells grass may grow in this frame, as world x and z: all of them, which large clumps grow in, and
+    // grouped by how many of their cells and blades can show
+    std::vector<float> mGrassTiles;
+    struct GrassTileGroup {
+        int stride; // Every stride'th cell along each side
+        int blades;
+        std::vector<float> tiles;
+    };
+    std::vector<GrassTileGroup> mGrassTileGroups;
 
     std::unique_ptr<PostFxDevTools> mDevTools;
 };

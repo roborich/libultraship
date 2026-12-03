@@ -33,9 +33,19 @@ constexpr int kGrassBlades = 8;
 constexpr int kGrassBladeRows = 3;
 constexpr int kGrassBladeVerts = 2 * kGrassBladeRows + 3;
 constexpr int kGrassClumpVerts = kGrassBlades * kGrassBladeVerts;
-// Clumps an instance draws. A tile's clumps divide evenly among its instances.
+// Clumps an instance draws. A tile's clumps divide evenly among its instances, every cell of it or the fewest kept.
 constexpr int kGrassClumpsPerInstance = 16;
-static_assert(kGrassTileCells * kGrassTileCells % kGrassClumpsPerInstance == 0);
+// Grass thins out with distance: every cell grows a clump out to the first share of the reach, every second cell along
+// each side out to the second, and every fourth to the reach itself
+constexpr float kGrassThinReach[3] = { 0.5f, 0.75f, 1.0f };
+// How much larger the clumps left grow as each finer level shrinks away around them
+constexpr float kGrassThinGrowth = 0.3f;
+constexpr int kGrassMaxStride = 4;
+static_assert((kGrassTileCells / kGrassMaxStride) * (kGrassTileCells / kGrassMaxStride) % kGrassClumpsPerInstance == 0);
+// Blades the furthest clumps keep at most, from the share of the reach where they start to drop them to where they
+// get there
+constexpr int kGrassFarBlades = 3;
+constexpr float kGrassFewerBlades[2] = { 0.25f, 0.8f };
 // Floats per floor corner: x, y, z, and whether the floor is grass
 constexpr int kFloorVertexFloats = 4;
 // Bare ground with a growth map weighs this much in the color of the grass on it, against 1 for green ground. Enough
@@ -62,6 +72,29 @@ void TileRange(float min, float max, int first, int count, int& from, int& to) {
     to = std::min((int)std::floor(max / kGrassTileSize) - first, count - 1);
 }
 
+float SmoothStep(float edge0, float edge1, float x) {
+    float t = std::clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+// The most blades a clump this far off grows, as the grass shader counts them
+int BladesAt(float dist, const PostFxSettings& s) {
+    float nearBlades = (float)std::clamp((int)std::lround(s.grassBlades), 1, kGrassBlades);
+    float nearness =
+        1.0f - SmoothStep(s.grassDistance * kGrassFewerBlades[0], s.grassDistance * kGrassFewerBlades[1], dist);
+    float farBlades = std::min((float)kGrassFarBlades, nearBlades);
+    return (int)(farBlades + (nearBlades - farBlades) * nearness + 0.5f);
+}
+
+// Every how many cells along each side can grow a clump this far off
+int StrideAt(float dist, float reach) {
+    int stride = 1;
+    for (int level = 0; level < 2 && dist >= reach * kGrassThinReach[level]; level++) {
+        stride *= 2;
+    }
+    return stride;
+}
+
 bool AnyGroundGrows(const PostFxFrame& frame) {
     return std::any_of(frame.groundBatches, frame.groundBatches + frame.groundBatchCount,
                        [](const PostFxGroundBatch& batch) { return batch.material.Grows(); });
@@ -85,10 +118,13 @@ void SetGrowthWrap(GLuint texture, const uint8_t wrap[2]) {
 const char* GrassShaderDefines() {
     static const std::string defines =
         "#define BLADES " + std::to_string(kGrassBlades) + "\n#define BLADE_ROWS " + std::to_string(kGrassBladeRows) +
-        "\n#define BLADE_VERTS " + std::to_string(kGrassBladeVerts) + "\n#define CLUMPS_PER_INSTANCE " +
-        std::to_string(kGrassClumpsPerInstance) + "\n#define TILES_PER_DRAW " + std::to_string(kGrassTilesPerDraw) +
-        "\n#define NO_GROUND " + std::to_string(kNoGroundBelow) + "\n#define GROWTH_COLOR_FLOOR " +
-        std::to_string(kGrowthColorFloor) + "\n";
+        "\n#define BLADE_VERTS " + std::to_string(kGrassBladeVerts) + "\n#define TILES_PER_DRAW " +
+        std::to_string(kGrassTilesPerDraw) + "\n#define NO_GROUND " + std::to_string(kNoGroundBelow) +
+        "\n#define GROWTH_COLOR_FLOOR " + std::to_string(kGrowthColorFloor) + "\n#define THIN_REACH vec3(" +
+        std::to_string(kGrassThinReach[0]) + ", " + std::to_string(kGrassThinReach[1]) + ", " +
+        std::to_string(kGrassThinReach[2]) + ")\n#define FAR_BLADES " + std::to_string(kGrassFarBlades) +
+        ".0\n#define FEWER_BLADES vec2(" + std::to_string(kGrassFewerBlades[0]) + ", " +
+        std::to_string(kGrassFewerBlades[1]) + ")\n#define THIN_GROWTH " + std::to_string(kGrassThinGrowth) + "\n";
     return defines.c_str();
 }
 
@@ -305,9 +341,13 @@ void PostFxOGL::MarkGroundTiles(const PostFxFrame& frame) {
     }
 }
 
-// The tiles holding ground that lie within the grass's reach and show in the camera's view
+// The tiles holding ground that lie within the grass's reach and show in the camera's view, each also grouped by the
+// cells and blades its nearest point can show
 void PostFxOGL::FindGrassTiles(const PostFxFrame& frame) {
     mGrassTiles.clear();
+    for (GrassTileGroup& group : mGrassTileGroups) {
+        group.tiles.clear();
+    }
     const GroundTiles& t = mGroundTiles;
     const float reach = frame.params->settings.grassDistance;
     const float maxY = t.maxY + TallestClump(frame.params->settings);
@@ -319,12 +359,14 @@ void PostFxOGL::FindGrassTiles(const PostFxFrame& frame) {
             float x0 = (t.first[0] + x) * kGrassTileSize, z0 = (t.first[1] + z) * kGrassTileSize;
             float x1 = x0 + kGrassTileSize, z1 = z0 + kGrassTileSize;
             const PostFxBounds bounds = { { x0, t.minY, z0 }, { x1, maxY, z1 } };
-            if (PostFxDistanceSqXZ(x0, z0, x1, z1, frame.eye) > reach * reach ||
-                !PostFxBoxVisible(&frame.viewProj[0][0], bounds, true)) {
+            const float distSq = PostFxDistanceSqXZ(x0, z0, x1, z1, frame.eye);
+            if (distSq > reach * reach || !PostFxBoxVisible(&frame.viewProj[0][0], bounds, true)) {
                 continue;
             }
-            mGrassTiles.push_back(x0);
-            mGrassTiles.push_back(z0);
+            mGrassTiles.insert(mGrassTiles.end(), { x0, z0 });
+            const float dist = std::sqrt(distSq);
+            std::vector<float>& group = GroupFor(StrideAt(dist, reach), BladesAt(dist, frame.params->settings));
+            group.insert(group.end(), { x0, z0 });
         }
     }
 }
@@ -348,7 +390,8 @@ void PostFxOGL::DrawGrass(const FramebufferOGL& target, const PostFxFrame& frame
     BindTexture(kUnitGroundData, mGroundMap.colors[1].id);
     BindTexture(kUnitGroundKinds, mGroundMap.colors[2].id);
     glBindVertexArray(mVao);
-    DrawGrassTiles(mGrassProgram);
+    DrawGrassGroups(mGrassProgram);
+    DrawLargeClumps(mGrassProgram, frame.params->settings);
 }
 
 void PostFxOGL::SetGrassUniforms(Program& p, const PostFxFrame& frame) {
@@ -358,8 +401,6 @@ void PostFxOGL::SetGrassUniforms(Program& p, const PostFxFrame& frame) {
     glUniform1f(p.Loc("uFogOn"), frame.fogMul != 0.0f ? 1.0f : 0.0f);
     glUniform3fv(p.Loc("uMapCenter"), 1, mGroundMapCenter);
     glUniform1f(p.Loc("uMapHalfSize"), mGroundMapHalfSize);
-    glUniform1f(p.Loc("uCell"), kGrassCell);
-    glUniform1i(p.Loc("uTileCells"), kGrassTileCells);
     glUniform1f(p.Loc("uDensity"), std::clamp(s.grassDensity, 0.0f, 1.0f));
     glUniform1f(p.Loc("uHeight"), s.grassHeight);
     glUniform1f(p.Loc("uWidth"), s.grassWidth);
@@ -367,23 +408,63 @@ void PostFxOGL::SetGrassUniforms(Program& p, const PostFxFrame& frame) {
     glUniform1f(p.Loc("uTaper"), std::max(s.grassTaper, 0.1f));
     glUniform1f(p.Loc("uSizeVariation"), std::clamp(s.grassSizeVariation, 0.0f, 1.0f));
     glUniform1f(p.Loc("uPatchSize"), std::max(s.grassPatchSize, 1.0f));
-    glUniform1f(p.Loc("uLargeChance"), std::clamp(s.grassLargeClumps, 0.0f, 100.0f) / 100.0f);
     glUniform1f(p.Loc("uLargeSize"), std::max(s.grassLargeSize, 1.0f));
     glUniform1f(p.Loc("uWind"), s.grassWind);
     glUniform1f(p.Loc("uReach"), s.grassDistance);
     glUniform3fv(p.Loc("uPlayerPos"), 1, params.playerPos);
 }
 
-// Each draw takes as many tiles as the shader holds, every clump of them
-void PostFxOGL::DrawGrassTiles(Program& p) {
-    const int tileCount = (int)mGrassTiles.size() / 2;
-    const int clumpsPerTile = kGrassTileCells * kGrassTileCells;
-    for (int first = 0; first < tileCount; first += kGrassTilesPerDraw) {
-        int tiles = std::min(kGrassTilesPerDraw, tileCount - first);
-        glUniform2fv(p.Loc("uTiles"), tiles, mGrassTiles.data() + first * 2);
-        glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, kGrassClumpVerts * kGrassClumpsPerInstance,
-                              tiles * clumpsPerTile / kGrassClumpsPerInstance);
+// Each group draws only the cells and blades its tiles can show
+void PostFxOGL::DrawGrassGroups(Program& p) {
+    glUniform1f(p.Loc("uCell"), kGrassCell);
+    glUniform1f(p.Loc("uLargeKeep"), 0.0f);
+    for (const GrassTileGroup& group : mGrassTileGroups) {
+        if (group.tiles.empty()) {
+            continue;
+        }
+        glUniform1i(p.Loc("uCellStride"), group.stride);
+        DrawGrassTiles(p, group.tiles, kGrassTileCells / group.stride, group.blades * kGrassBladeVerts);
     }
+}
+
+// Large clumps grow on a coarser grid of their own, a few cells to a tile, each kept by the chance that leaves as
+// many as the setting's share of the fine grid's cells
+void PostFxOGL::DrawLargeClumps(Program& p, const PostFxSettings& s) {
+    const float chance = std::clamp(s.grassLargeClumps, 0.0f, 100.0f) / 100.0f;
+    if (chance <= 0.0f) {
+        return;
+    }
+    const int cells = std::clamp((int)std::ceil(kGrassTileCells * std::sqrt(chance)), 1, kGrassTileCells);
+    glUniform1f(p.Loc("uCell"), kGrassTileSize / cells);
+    glUniform1i(p.Loc("uCellStride"), 1);
+    glUniform1f(p.Loc("uLargeKeep"), chance * kGrassTileCells * kGrassTileCells / (cells * cells));
+    DrawGrassTiles(p, mGrassTiles, cells, kGrassClumpVerts);
+}
+
+// Each draw takes as many tiles as the shader holds, tileCells by tileCells clumps of them
+void PostFxOGL::DrawGrassTiles(Program& p, const std::vector<float>& tiles, int tileCells, int clumpVerts) {
+    const int tileCount = (int)tiles.size() / 2;
+    const int clumpsPerTile = tileCells * tileCells;
+    const int clumpsPerInstance = clumpsPerTile % kGrassClumpsPerInstance == 0 ? kGrassClumpsPerInstance : 1;
+    glUniform1i(p.Loc("uTileCells"), tileCells);
+    glUniform1i(p.Loc("uClumpVerts"), clumpVerts);
+    glUniform1i(p.Loc("uInstanceClumps"), clumpsPerInstance);
+    for (int first = 0; first < tileCount; first += kGrassTilesPerDraw) {
+        int count = std::min(kGrassTilesPerDraw, tileCount - first);
+        glUniform2fv(p.Loc("uTiles"), count, tiles.data() + first * 2);
+        glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, clumpVerts * clumpsPerInstance,
+                              count * clumpsPerTile / clumpsPerInstance);
+    }
+}
+
+std::vector<float>& PostFxOGL::GroupFor(int stride, int blades) {
+    for (GrassTileGroup& group : mGrassTileGroups) {
+        if (group.stride == stride && group.blades == blades) {
+            return group.tiles;
+        }
+    }
+    mGrassTileGroups.push_back({ stride, blades, {} });
+    return mGrassTileGroups.back().tiles;
 }
 
 } // namespace Fast
