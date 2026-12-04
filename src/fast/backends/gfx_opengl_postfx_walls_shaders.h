@@ -139,19 +139,16 @@ void main() {
         Collapse();
         return;
     }
-    vec2 moss = vec2(WallAmount(spot, KIND_LOBES), WallAmount(spot, KIND_FANS));
-    // Each clump is one kind, rolled against their shares
-    int kind = spot.hash.w * (moss.x + moss.y) < moss.x ? PLANT_LOBES : PLANT_FANS;
+    float amount = WallAmount(spot, KIND_MOSS);
     float reachFade = ThinScale(WallClumpLevel(clump), distance(spot.root, uEye));
     bool grows;
     float size;
-    float amount = CombinedAmount(moss);
-    MossGrowth(kind, amount, Fullness(amount), MossClumping(kind, spot.root), spot.hash.z, grows, size);
+    MossGrowth(amount, Fullness(amount), MossClumping(spot.root), spot.hash.z, grows, size);
     if (!grows || reachFade <= 0.0) {
         Collapse();
         return;
     }
-    MossPlant(kind, spot.root, spot.normal, spot.light, spot.seed, spot.hash, (gl_VertexID % uClumpVerts) / BLADE_VERTS,
+    MossBlade(spot.root, spot.normal, spot.light, spot.seed, spot.hash, (gl_VertexID % uClumpVerts) / BLADE_VERTS,
               size * reachFade);
 }
 )";

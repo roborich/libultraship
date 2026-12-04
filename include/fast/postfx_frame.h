@@ -80,11 +80,10 @@ struct PostFxGroundMaterial {
     }
 };
 
-// The kind codes growth maps give the mosses, flat lobe lichen and fan moss, and vines climbing walls
-constexpr uint8_t kPostFxLobeKind = 10;
-constexpr uint8_t kPostFxFanKind = 11;
+// The kind codes growth maps give moss and vines climbing walls
+constexpr uint8_t kPostFxMossKind = 10;
 constexpr uint8_t kPostFxVineKind = 12;
-// The plants that grow on walls, as flags: moss (lobe lichen and fan moss) and vines
+// The plants that grow on walls, as flags: moss and vines
 constexpr uint8_t kPostFxWallMoss = 1;
 constexpr uint8_t kPostFxWallVines = 2;
 

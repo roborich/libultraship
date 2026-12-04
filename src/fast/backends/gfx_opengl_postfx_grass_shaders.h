@@ -44,12 +44,10 @@ void main() {
 // Reading growth maps, shared by the ground map and the plants that read growth maps themselves. A texel holds two
 // plants, each an amount and a kind: red and green, blue and alpha.
 static const char* kGrowthCodes = R"(
-// The kind codes a growth map gives plants: lawn takes the ground's color, town grass and the mosses have tones of
-// their own
+// The kind codes a growth map gives plants: lawn takes the ground's color, town grass and moss have tones of their own
 const int KIND_LAWN = 0;
 const int KIND_TOWN_GRASS = 1;
-const int KIND_LOBES = LOBE_KIND;
-const int KIND_FANS = FAN_KIND;
+const int KIND_MOSS = MOSS_KIND;
 const int KIND_VINES = VINE_KIND;
 // Poorer ground grows plants a little smaller, by up to this much
 const float POOR_GROUND_SHRINK = 0.3;
@@ -101,8 +99,8 @@ void main() {
 
 // Color: the lit ground's color, weighted by how grassy (rgb), and how much of the texel this surface covers (a).
 // Data: height (r), how grassy (g), the share of clumps a growth map grows (b), and on solid ground whether its
-// growth map says where plants grow (a). Kinds: the shares of the plants that are town grass (r), lobe lichen (g) and
-// fan moss (b), and how much of the texel this surface covers (a). Overlays blend their color, g and b and kinds
+// growth map says where plants grow (a). Kinds: the shares of the plants that are town grass (r) and moss (g), and
+// how much of the texel this surface covers (a). Overlays blend their color, g and b and kinds
 // over what is below them, so a dirt path drawn over a grass floor clears the grass under it. Without a growth map,
 // the ground must lie on a grass floor, and its green texels are the grass. With one, any floor will do and the map
 // says where grass grows; the ground's color is weighted by how green it is, a little even where it isn't, so that
@@ -124,7 +122,6 @@ uniform float uShare;
 uniform vec3 uTint;
 uniform float uOverlay;
 uniform float uUnmappedMoss;
-uniform float uUnmappedFans; // The share of that moss that is fan moss
 uniform sampler2D uFloors;
 layout(location = 0) out vec4 oColor;
 layout(location = 1) out vec4 oData;
@@ -138,21 +135,20 @@ float Grassiness(vec3 c) {
     return smoothstep(-0.005, 0.04, c.g - max(c.r, c.b));
 }
 
-// The plants' amount (x) and the shares of it that are town grass (y), lobe lichen (z) and fan moss (w)
-vec4 PlantGrowth(vec4 texel) {
+// The plants' amount (x) and the shares of it that are town grass (y) and moss (z)
+vec3 PlantGrowth(vec4 texel) {
     vec2 town = KindAmounts(texel, KIND_TOWN_GRASS);
-    vec2 lobes = KindAmounts(texel, KIND_LOBES);
-    vec2 fans = KindAmounts(texel, KIND_FANS);
-    vec2 plants = KindAmounts(texel, KIND_LAWN) + town + lobes + fans;
+    vec2 moss = KindAmounts(texel, KIND_MOSS);
+    vec2 plants = KindAmounts(texel, KIND_LAWN) + town + moss;
     float total = plants.x + plants.y;
-    vec3 shares = vec3(town.x + town.y, lobes.x + lobes.y, fans.x + fans.y) / max(total, 1e-6);
-    return vec4(CombinedAmount(plants), shares);
+    vec2 shares = vec2(town.x + town.y, moss.x + moss.y) / max(total, 1e-6);
+    return vec3(CombinedAmount(plants), shares);
 }
 
 // Mixed as the textures are. A texture without a map takes the other's.
-vec4 Growth() {
-    vec4 g0 = uHasGrowth.x > 0.5 ? PlantGrowth(texture(uGrowth0, vUv0)) : vec4(0.0);
-    vec4 g1 = uHasGrowth.y > 0.5 ? PlantGrowth(texture(uGrowth1, vUv1)) : vec4(0.0);
+vec3 Growth() {
+    vec3 g0 = uHasGrowth.x > 0.5 ? PlantGrowth(texture(uGrowth0, vUv0)) : vec3(0.0);
+    vec3 g1 = uHasGrowth.y > 0.5 ? PlantGrowth(texture(uGrowth1, vUv1)) : vec3(0.0);
     if (uHasGrowth.x > 0.5 && uHasGrowth.y > 0.5) {
         return mix(g0, g1, uShare);
     }
@@ -170,9 +166,9 @@ void main() {
     vec3 albedo = mix(t0.rgb, t1.rgb, uShare) * uTint;
     bool overlay = uOverlay > 0.5;
     float cover = overlay ? t0.a : 1.0;
-    vec4 growth = grows ? Growth() : vec4(0.0, 0.0, vec2(1.0 - uUnmappedFans, uUnmappedFans) * uUnmappedMoss);
-    vec3 shares = growth.yzw;
-    float ownColors = shares.x + shares.y + shares.z;
+    vec3 growth = grows ? Growth() : vec3(0.0, 0.0, uUnmappedMoss);
+    vec2 shares = growth.yz;
+    float ownColors = shares.x + shares.y;
     float grass = Grassiness(albedo);
     float weight = (grows ? mix(mix(GROWTH_COLOR_FLOOR, 1.0, grass), 1.0, ownColors) : grass) * cover;
     // Plants with colors of their own keep only the light: the tint the textures are multiplied by, and the shade
@@ -180,14 +176,14 @@ void main() {
     oColor = vec4(surface * vShade * weight, cover);
     // An overlay's alpha is what it blends by; its own isn't kept
     oData = vec4(vHeight, weight, growth.x * cover, overlay ? cover : (grows ? 1.0 : 0.0));
-    oKinds = vec4(shares * cover, cover);
+    oKinds = vec4(shares * cover, 0.0, cover);
 }
 )";
 
 // Plants are triangle strips generated from the vertex id: leaves (blades of grass, leaflets of moss) each a strip
 // zigzagging up BLADE_ROWS rows to a point, joined into one strip by repeating each leaf's first and last vertex
 // (BLADE_VERTS in all). BLADE_ROWS, BLADE_VERTS, TILES_PER_DRAW, NO_GROUND, THIN_REACH, THIN_GROWTH, FAR_BLADES and
-// FEWER_BLADES come from the backend, as do the plants' codes in growth maps (LOBE_KIND, FAN_KIND, VINE_KIND). Every
+// FEWER_BLADES come from the backend, as do the plants' codes in growth maps (MOSS_KIND, VINE_KIND). Every
 // plant's vertex shader starts with this: the view, the outputs the plants' fragment shader takes, the wind and the
 // leaves' shared shape.
 static const char* kPlantVsBase = R"(
@@ -207,8 +203,7 @@ const float GOLDEN_ANGLE = 2.39996;
 // What a clump grows
 const int PLANT_LAWN = 0;
 const int PLANT_TOWN_GRASS = 1;
-const int PLANT_LOBES = 2;
-const int PLANT_FANS = 3;
+const int PLANT_MOSS = 2;
 
 vec4 Hash4(vec2 p) {
     vec4 p4 = fract(vec4(p.xyxy) * vec4(0.1031, 0.1030, 0.0973, 0.1099));
@@ -393,13 +388,8 @@ bool GroundUnder(vec2 xz, out Ground g) {
 // Each clump is one kind, rolled against the kinds' shares of the ground under it
 int ClumpKind(Clump clump, Ground ground) {
     float roll = Hash4(clump.cellKey + 53.1).x;
-    vec3 upTo = vec3(ground.kinds.g, ground.kinds.g + ground.kinds.b, ground.kinds.g + ground.kinds.b + ground.kinds.r);
-    return roll < upTo.x ? PLANT_LOBES : (roll < upTo.y ? PLANT_FANS : (roll < upTo.z ? PLANT_TOWN_GRASS : PLANT_LAWN));
-}
-
-// Moss draws in a pass of its own
-bool IsMoss(int kind) {
-    return kind == PLANT_LOBES || kind == PLANT_FANS;
+    vec2 upTo = vec2(ground.kinds.g, ground.kinds.g + ground.kinds.r);
+    return roll < upTo.x ? PLANT_MOSS : (roll < upTo.y ? PLANT_TOWN_GRASS : PLANT_LAWN);
 }
 
 vec3 GroundPoint(Clump clump, Ground ground) {
@@ -509,7 +499,7 @@ void main() {
     // Large clumps grow wherever the ground is grassy, however sparse the grass around them. The large clumps' own
     // grid grows nothing else. Moss draws in a pass of its own.
     bool grows = clump.large ? ground.fill >= 0.5 : uLargeKeep == 0.0 && clump.hash.z < uDensity * ground.chance;
-    if (!found || !grows || IsMoss(kind) || reachFade <= 0.0 || blade >= BladeCount(dist, clump.large)) {
+    if (!found || !grows || kind == PLANT_MOSS || reachFade <= 0.0 || blade >= BladeCount(dist, clump.large)) {
         Collapse();
         return;
     }
@@ -547,14 +537,27 @@ void main() {
 }
 )";
 
-// Moss and lichen, low growth that grows out along whatever surface it grows from. Each kind has a shape and its own
-// settings; both take one pair of greens, lit as the surface under them is.
+// Moss: short blades standing off whatever surface it grows from, a few to a clump, fanning out from it and swaying in
+// the wind. Each is narrow at its base and widens to an end split in two flat tips. Its strip runs over its outline,
+// along and across it as shares of its length: the left tip's outer and inner corners, the base's left side, the notch
+// between the tips, the base's right side, then the right tip's inner and outer corners.
 static const char* kMossVs = R"(
 uniform float uClumpSize;
 uniform float uClumpiness;
-uniform vec3 uLobes; // Coverage, size and brightness
-uniform vec3 uFans;
-uniform float uFanWind;
+uniform vec2 uMoss; // Coverage and size
+uniform float uMossWind;
+
+const vec2 MOSS_SHAPE[7] = vec2[7](vec2(0.95, -0.28), vec2(1.0, -0.07), vec2(0.0, -0.05), vec2(0.72, 0.0),
+                                   vec2(0.0, 0.05), vec2(1.0, 0.07), vec2(0.95, 0.28));
+const int MOSS_NOTCH = 3;
+// How far blades lean off the surface's normal, in radians, and how far they twist about themselves
+const vec2 MOSS_LEAN = vec2(0.25, 0.7);
+const float MOSS_TWIST = 1.2;
+// The greens of Great Bay Coast's grass, its light and its middle, half the blades one and half the other, lit as the
+// surface under them is. Blades darken toward their base and lean yellow toward their tips.
+const vec3 MOSS_TONES[2] = vec3[2](vec3(90.0, 110.0, 54.0) / 255.0, vec3(63.0, 81.0, 31.0) / 255.0);
+const float MOSS_BASE_SHADE = 0.6;
+const vec3 MOSS_TIP_TINT = vec3(1.15, 1.1, 0.75);
 
 // Two directions along a surface, square to its normal and each other
 void SurfaceFrame(vec3 n, out vec3 tangent1, out vec3 tangent2) {
@@ -562,128 +565,68 @@ void SurfaceFrame(vec3 n, out vec3 tangent1, out vec3 tangent2) {
     tangent2 = cross(n, tangent1);
 }
 
-// This vertex's row of its leaf, the point being the last
-int LeafRow() {
-    return int(LeafVertex().x * float(BLADE_ROWS) + 0.5);
-}
-
-// Both take the greens of Great Bay Coast's grass, its light and its middle, made lighter or darker by their settings
-const vec3 MOSS_TONES[2] = vec3[2](vec3(90.0, 110.0, 54.0) / 255.0, vec3(63.0, 81.0, 31.0) / 255.0);
-
-// Lobe lichen: broad flat lobes in overlapping rosettes, hugging the surface, their edges ragged and curling up. How
-// far along a lobe each row and its blunt end lie, and how wide it is there, as shares of its length.
-const float LOBE_ALONG[4] = float[4](0.0, 0.35, 0.7, 0.88);
-const float LOBE_WIDTH[4] = float[4](0.35, 0.95, 1.05, 0.0);
-
-void LobeLichen(vec3 root, vec3 n, vec3 light, vec2 seed, vec4 clumpHash, int lobe, float size) {
-    float side = LeafVertex().y;
-    int row = LeafRow();
-    vec4 h = Hash4(seed * 1.37 + float(lobe) * 17.13);
-    vec3 tangent1, tangent2;
-    SurfaceFrame(n, tangent1, tangent2);
-    float angle = float(lobe) * GOLDEN_ANGLE + clumpHash.x * 6.2832;
-    vec3 outward = cos(angle) * tangent1 + sin(angle) * tangent2;
-    vec3 across = cross(n, outward);
-    float len = size * (0.55 + 0.45 * h.x);
-    float tilt = mix(0.05, 0.3, h.z);
-    vec3 dir = outward * cos(tilt) + n * sin(tilt);
-    vec3 start = root + n * size * 0.04 + outward * size * 0.4 * sqrt(h.y);
-    float along = LOBE_ALONG[row];
-    // Ragged, wavy edges: each row's width and curl vary from lobe to lobe
-    vec4 r = Hash4(h.xy * 7.1 + float(row));
-    float width = len * LOBE_WIDTH[row] * (0.75 + 0.5 * r.x);
-    vec3 pos = start + dir * len * along + across * side * width * 0.5;
-    pos += n * len * (abs(side) * (0.1 + 0.2 * r.y) + 0.04 * along);
-    float shade = mix(0.75, 1.1, along + 0.3 * abs(side)) * (0.9 + 0.2 * h.x) * uLobes.z;
-    Emit(pos, light * MOSS_TONES[int(h.w < 0.5)] * shade, LeafNormal(across, dir, side, pos, n, 0.5));
-}
-
-// Fan moss: short blades standing off the surface a few to a clump, fanning out from it and swaying in the wind. Each
-// is narrow at its base and widens to an end split in two flat tips. Its strip runs over its outline, along and across
-// it as shares of its length: the left tip's outer and inner corners, the base's left side, the notch between the
-// tips, the base's right side, then the right tip's inner and outer corners.
-const vec2 FAN_SHAPE[7] = vec2[7](vec2(0.95, -0.28), vec2(1.0, -0.07), vec2(0.0, -0.05), vec2(0.72, 0.0),
-                                  vec2(0.0, 0.05), vec2(1.0, 0.07), vec2(0.95, 0.28));
-const int FAN_NOTCH = 3;
-// How far blades lean off the surface's normal, in radians, and how far they twist about themselves
-const vec2 FAN_LEAN = vec2(0.25, 0.7);
-const float FAN_TWIST = 1.2;
-// Blades darken toward their base and lean yellow toward their tips
-const float FAN_BASE_SHADE = 0.6;
-const vec3 FAN_TIP_TINT = vec3(1.15, 1.1, 0.75);
-
-void FanMoss(vec3 root, vec3 n, vec3 light, vec2 seed, vec4 clumpHash, int blade, float size) {
+void MossBlade(vec3 root, vec3 n, vec3 light, vec2 seed, vec4 clumpHash, int blade, float size) {
     vec4 h = Hash4(seed * 1.37 + float(blade) * 17.13);
     vec4 r = Hash4(h.xy * 7.1 + 3.3);
     vec3 tangent1, tangent2;
     SurfaceFrame(n, tangent1, tangent2);
     float angle = float(blade) * GOLDEN_ANGLE + clumpHash.x * 6.2832;
     vec3 outward = cos(angle) * tangent1 + sin(angle) * tangent2;
-    float lean = mix(FAN_LEAN.x, FAN_LEAN.y, h.z);
+    float lean = mix(MOSS_LEAN.x, MOSS_LEAN.y, h.z);
     vec3 dir = n * cos(lean) + outward * sin(lean);
     vec3 level = cross(n, outward);
-    float twist = (h.w - 0.5) * FAN_TWIST;
+    float twist = (h.w - 0.5) * MOSS_TWIST;
     vec3 across = normalize(level * cos(twist) + cross(dir, level) * sin(twist));
     float len = size * (0.7 + 0.6 * h.x);
     vec3 start = root + outward * size * 0.3 * sqrt(h.y);
 
     // Each blade is a little wider or narrower, its notch deeper or shallower
     int point = LeafPoint();
-    vec2 shape = FAN_SHAPE[point];
-    shape.x = point == FAN_NOTCH ? mix(0.62, 0.82, r.x) : shape.x;
+    vec2 shape = MOSS_SHAPE[point];
+    shape.x = point == MOSS_NOTCH ? mix(0.62, 0.82, r.x) : shape.x;
     shape.y *= 0.8 + 0.5 * r.y;
-    vec3 bend = Wind(root) * uFanWind;
+    vec3 bend = Wind(root) * uMossWind;
     vec3 pos = start + (dir * shape.x + bend * shape.x * shape.x) * len + across * shape.y * len;
     vec3 tangent = normalize(dir + bend * 2.0 * shape.x);
 
-    float shade = mix(FAN_BASE_SHADE, 1.0, shape.x) * (0.9 + 0.2 * h.x) * uFans.z;
-    vec3 tint = mix(vec3(1.0), FAN_TIP_TINT, shape.x * shape.x);
-    float side = clamp(shape.y / FAN_SHAPE[6].y, -1.0, 1.0);
+    float shade = mix(MOSS_BASE_SHADE, 1.0, shape.x) * (0.9 + 0.2 * h.x);
+    vec3 tint = mix(vec3(1.0), MOSS_TIP_TINT, shape.x * shape.x);
+    float side = clamp(shape.y / MOSS_SHAPE[6].y, -1.0, 1.0);
     Emit(pos, light * MOSS_TONES[int(r.z < 0.5)] * tint * shade, LeafNormal(across, tangent, side, pos, n, 0.4));
 }
 
-// Moss grows in clumps: broad noise over the world, which the clumpiness cuts into patches, each kind its own. 1 in a
-// clump's heart, falling to 0 between clumps. Walls run up the noise's second axis as they rise.
-float MossClumping(int kind, vec3 pos) {
-    vec2 p = (pos.xz + vec2(pos.y * 0.6, -pos.y * 0.6)) / max(uClumpSize, 1.0) + (kind == PLANT_FANS ? 31.7 : 0.0);
+// Moss grows in clumps: broad noise over the world, which the clumpiness cuts into patches. 1 in a clump's heart,
+// falling to 0 between clumps. Walls run up the noise's second axis as they rise.
+float MossClumping(vec3 pos) {
+    vec2 p = (pos.xz + vec2(pos.y * 0.6, -pos.y * 0.6)) / max(uClumpSize, 1.0);
     float n = ValueNoise(p) * 0.65 + ValueNoise(p * 2.7 + 17.0) * 0.35;
     return mix(1.0, smoothstep(0.42, 0.62, n), uClumpiness);
 }
 
-// Whether a clump of the kind grows, by its hash, where the ground gives clumps this chance and fullness, and how large.
-// Clumps shrink toward their edges.
-void MossGrowth(int kind, float chance, float fullness, float clumping, float hash, out bool grows, out float size) {
-    vec3 settings = kind == PLANT_FANS ? uFans : uLobes;
-    grows = hash < settings.x * chance * clumping;
-    size = settings.y * fullness * mix(0.6, 1.0, clumping);
-}
-
-void MossPlant(int kind, vec3 root, vec3 n, vec3 light, vec2 seed, vec4 clumpHash, int leaf, float size) {
-    if (kind == PLANT_FANS) {
-        FanMoss(root, n, light, seed, clumpHash, leaf, size);
-    } else {
-        LobeLichen(root, n, light, seed, clumpHash, leaf, size);
-    }
+// Whether a clump grows, by its hash, where the surface gives clumps this chance and fullness, and how large. Clumps
+// shrink toward their edges.
+void MossGrowth(float chance, float fullness, float clumping, float hash, out bool grows, out float size) {
+    grows = hash < uMoss.x * chance * clumping;
+    size = uMoss.y * fullness * mix(0.6, 1.0, clumping);
 }
 )";
 
-// Moss on the ground map: the clumps the kinds' shares give it
+// Moss on the ground map: the clumps its share gives it
 static const char* kGroundMossVsMain = R"(
 void main() {
     Clump clump = ThisClump();
     float reachFade = ThinScale(ClumpLevel(clump), distance(clump.root, uEye.xz));
     Ground ground;
     bool found = GroundUnder(clump.root, ground);
-    int kind = ClumpKind(clump, ground);
     vec3 root = GroundPoint(clump, ground);
     bool grows;
     float size;
-    MossGrowth(kind, ground.chance, ground.fullness, MossClumping(kind, root), clump.hash.z, grows, size);
-    if (!found || !IsMoss(kind) || !grows || reachFade <= 0.0) {
+    MossGrowth(ground.chance, ground.fullness, MossClumping(root), clump.hash.z, grows, size);
+    if (!found || ClumpKind(clump, ground) != PLANT_MOSS || !grows || reachFade <= 0.0) {
         Collapse();
         return;
     }
-    MossPlant(kind, root, GroundNormal(ground), GroundColor(ground), clump.cellKey, clump.hash, ThisLeaf(),
+    MossBlade(root, GroundNormal(ground), GroundColor(ground), clump.cellKey, clump.hash, ThisLeaf(),
               size * reachFade);
 }
 )";
