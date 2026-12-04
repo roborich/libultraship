@@ -455,11 +455,11 @@ uniform float uLargeSize;
 uniform float uWind;
 uniform vec3 uPlayerPos;
 
-// The player pushes blades aside fully within the first distance, not at all past the second, and not when this far
-// above or below them
-const vec2 PUSH_RANGE = vec2(10.0, 40.0);
+// The player's body, as the game's collision cylinder has it: blades whose tips would stand inside it lean out just
+// far enough to clear it, by no more than PUSH_MAX of their length, and blades this far above or below are left alone
+const float PLAYER_RADIUS = 12.0;
 const float PUSH_HEIGHT = 40.0;
-const float PUSH_STRENGTH = 1.2;
+const float PUSH_MAX = 0.8;
 // How far a blade's tip leans out, as a share of its length: standing up, as a lawn does
 const vec2 BLADE_LEAN = vec2(0.16, 0.45);
 
@@ -477,15 +477,20 @@ int BladeCount(float dist, bool large) {
     return int(mix(min(FAR_BLADES, nearBlades), nearBlades, nearness) + 0.5);
 }
 
-// How far a blade's tip is carried off upright: its own lean, the wind in slow gusts across the field and a faster
-// flutter, and the player pushing it aside
+// How far a blade's tip is carried off upright, as a share of its length: its own lean, and the wind in slow gusts
+// across the field and a faster flutter
 vec3 Bend(vec3 base, vec3 outward, float lean) {
-    vec3 bend = outward * lean + Wind(base) * uWind;
-    vec2 away = base.xz - uPlayerPos.xz;
-    float push = (1.0 - smoothstep(PUSH_RANGE.x, PUSH_RANGE.y, length(away))) *
-                 step(abs(base.y - uPlayerPos.y), PUSH_HEIGHT);
-    vec2 awayDir = normalize(away + 1e-4);
-    return bend + vec3(awayDir.x, 0.0, awayDir.y) * push * PUSH_STRENGTH;
+    return outward * lean + Wind(base) * uWind;
+}
+
+// How much further the player's legs carry a blade's tip, for one that would otherwise stand inside them
+vec3 PlayerPush(vec3 start, float len, vec3 bend, vec3 outward) {
+    vec2 away = start.xz + bend.xz * len - uPlayerPos.xz;
+    float dist = length(away);
+    float inside = max(PLAYER_RADIUS - dist, 0.0) * step(abs(start.y - uPlayerPos.y), PUSH_HEIGHT);
+    // A tip right at the player's middle leans the way it already does
+    vec2 awayDir = dist > 1e-3 ? away / dist : outward.xz;
+    return vec3(awayDir.x, 0.0, awayDir.y) * min(inside / max(len, 1e-3), PUSH_MAX);
 }
 
 void main() {
@@ -521,6 +526,7 @@ void main() {
     vec3 across = normalize(vec3(-outward.z, 0.0, outward.x) * cos(twist) + vec3(0.0, sin(twist) * 0.3, 0.0));
     vec3 start = base + outward * clumpScale * 0.35 * sqrt(bladeHash.y);
     vec3 bend = Bend(base, outward, mix(BLADE_LEAN.x, BLADE_LEAN.y, bladeHash.z));
+    bend += PlayerPush(start, len, bend, outward);
 
     float up = 1.0 - 0.45 * min(length(bend), 1.5) * t;
     vec3 pos = start + groundNormal * len * t * up + bend * len * t * t;
