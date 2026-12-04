@@ -149,7 +149,7 @@ void main() {
         return;
     }
     MossBlade(spot.root, spot.normal, spot.light, spot.seed, spot.hash, (gl_VertexID % uClumpVerts) / BLADE_VERTS,
-              size * reachFade);
+             size * reachFade);
 }
 )";
 

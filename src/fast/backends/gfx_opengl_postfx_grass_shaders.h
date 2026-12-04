@@ -98,15 +98,14 @@ void main() {
 )";
 
 // Color: the lit ground's color, weighted by how grassy (rgb), and how much of the texel this surface covers (a).
-// Data: height (r), how grassy (g), the share of clumps a growth map grows (b), and on solid ground whether its
-// growth map says where plants grow (a). Kinds: the shares of the plants that are town grass (r) and moss (g), and
-// how much of the texel this surface covers (a). Overlays blend their color, g and b and kinds
-// over what is below them, so a dirt path drawn over a grass floor clears the grass under it. Without a growth map,
-// the ground must lie on a grass floor, and its green texels are the grass. With one, any floor will do and the map
-// says where grass grows; the ground's color is weighted by how green it is, a little even where it isn't, so that
-// bare ground's own color is kept and the green around it outweighs it. Town grass and moss have colors of their own,
-// so theirs is only the ground's light. Some scenes grow moss instead of grass where there is no growth map
-// (uUnmappedMoss).
+// Data: height (r), how grassy (g), the share of clumps a growth map grows (b), and on solid ground whether its growth
+// map says where plants grow (a). Kinds: the shares of the plants that are town grass (r) and moss (g), and how much of
+// the texel this surface covers (a). Overlays blend their color, g and b and kinds over what is below them, so a dirt
+// path drawn over a grass floor clears the grass under it. Without a growth map, the ground must lie on a grass floor,
+// and its green texels are the grass. With one, any floor will do and the map says where grass grows; the ground's
+// color is weighted by how green it is, a little even where it isn't, so that bare ground's own color is kept and the
+// green around it outweighs it. Town grass and moss have colors of their own, so theirs is only the ground's light.
+// Some scenes grow moss instead of grass where there is no growth map (uUnmappedMoss).
 static const char* kGroundMapFs = R"(
 in vec2 vUv0;
 in vec2 vUv1;
@@ -180,12 +179,11 @@ void main() {
 }
 )";
 
-// Plants are triangle strips generated from the vertex id: leaves (blades of grass, leaflets of moss) each a strip
-// zigzagging up BLADE_ROWS rows to a point, joined into one strip by repeating each leaf's first and last vertex
-// (BLADE_VERTS in all). BLADE_ROWS, BLADE_VERTS, TILES_PER_DRAW, NO_GROUND, THIN_REACH, THIN_GROWTH, FAR_BLADES and
-// FEWER_BLADES come from the backend, as do the plants' codes in growth maps (MOSS_KIND, VINE_KIND). Every
-// plant's vertex shader starts with this: the view, the outputs the plants' fragment shader takes, the wind and the
-// leaves' shared shape.
+// Plants are triangle strips generated from the vertex id: leaves (blades of grass or of moss) each a strip zigzagging
+// up BLADE_ROWS rows to a point, joined into one strip by repeating each leaf's first and last vertex (BLADE_VERTS in
+// all). BLADE_ROWS, BLADE_VERTS, TILES_PER_DRAW, NO_GROUND, THIN_REACH, THIN_GROWTH, FAR_BLADES and FEWER_BLADES come
+// from the backend, as do the plants' codes in growth maps (MOSS_KIND, VINE_KIND). Every plant's vertex shader starts
+// with this: the view, the outputs the plants' fragment shader takes, the wind and the leaves' shared shape.
 static const char* kPlantVsBase = R"(
 uniform mat4 uViewProj;
 uniform vec3 uEye;
@@ -583,13 +581,15 @@ void MossBlade(vec3 root, vec3 n, vec3 light, vec2 seed, vec4 clumpHash, int bla
     vec2 shape = MOSS_SHAPE[point];
     shape.x = point == MOSS_NOTCH ? mix(0.62, 0.82, r.x) : shape.x;
     shape.y *= 0.8 + 0.5 * r.y;
+    // The wind sways it along its surface, never into it
     vec3 bend = Wind(root) * uMossWind;
+    bend -= n * dot(bend, n);
     vec3 pos = start + (dir * shape.x + bend * shape.x * shape.x) * len + across * shape.y * len;
     vec3 tangent = normalize(dir + bend * 2.0 * shape.x);
 
     float shade = mix(MOSS_BASE_SHADE, 1.0, shape.x) * (0.9 + 0.2 * h.x);
     vec3 tint = mix(vec3(1.0), MOSS_TIP_TINT, shape.x * shape.x);
-    float side = clamp(shape.y / MOSS_SHAPE[6].y, -1.0, 1.0);
+    float side = clamp(shape.y / MOSS_SHAPE[BLADE_POINTS - 1].y, -1.0, 1.0);
     Emit(pos, light * MOSS_TONES[int(r.z < 0.5)] * tint * shade, LeafNormal(across, tangent, side, pos, n, 0.4));
 }
 
@@ -615,8 +615,7 @@ void main() {
         Collapse();
         return;
     }
-    MossBlade(root, GroundNormal(ground), GroundColor(ground), clump.cellKey, clump.hash, ThisLeaf(),
-              size * reachFade);
+    MossBlade(root, GroundNormal(ground), GroundColor(ground), clump.cellKey, clump.hash, ThisLeaf(), size * reachFade);
 }
 )";
 

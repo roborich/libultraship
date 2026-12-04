@@ -12,8 +12,8 @@ namespace Fast {
 constexpr float kGrassCell = 4.5f;
 constexpr int kGrassTileCells = 16;
 constexpr float kGrassTileSize = kGrassCell * kGrassTileCells;
-// A clump's leaves (blades of grass or of moss), each a triangle strip zigzagging up its
-// rows to a point, joined to the next by repeating its first and last vertex
+// A clump's leaves (blades of grass or of moss), each a triangle strip zigzagging up its rows to a point, joined to
+// the next by repeating its first and last vertex
 constexpr int kGrassBladeRows = 3;
 constexpr int kGrassBladeVerts = 2 * kGrassBladeRows + 3;
 // Clumps an instance draws. A tile's clumps divide evenly among its instances, every cell of it or the fewest kept.
