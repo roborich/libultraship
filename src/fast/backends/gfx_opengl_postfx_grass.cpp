@@ -482,8 +482,6 @@ void PostFxOGL::SetGroundPlantUniforms(Program& p, const PostFxFrame& frame, flo
 // And every moss, grown from the ground map or on walls
 void PostFxOGL::SetMossUniforms(Program& p, const PostFxFrame& frame) {
     const PostFxSettings& s = frame.params->settings;
-    glUniform1f(p.Loc("uClumpSize"), s.mossClumpSize);
-    glUniform1f(p.Loc("uClumpiness"), std::clamp(s.mossClumpiness, 0.0f, 1.0f));
     glUniform2f(p.Loc("uMoss"), std::clamp(s.mossCoverage, 0.0f, 1.0f), s.mossSize);
     glUniform1f(p.Loc("uMossWind"), s.mossWind);
 }

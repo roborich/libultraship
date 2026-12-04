@@ -542,8 +542,6 @@ void main() {
 // along and across it as shares of its length: the left tip's outer and inner corners, the base's left side, the notch
 // between the tips, the base's right side, then the right tip's inner and outer corners.
 static const char* kMossVs = R"(
-uniform float uClumpSize;
-uniform float uClumpiness;
 uniform vec2 uMoss; // Coverage and size
 uniform float uMossWind;
 
@@ -595,19 +593,10 @@ void MossBlade(vec3 root, vec3 n, vec3 light, vec2 seed, vec4 clumpHash, int bla
     Emit(pos, light * MOSS_TONES[int(r.z < 0.5)] * tint * shade, LeafNormal(across, tangent, side, pos, n, 0.4));
 }
 
-// Moss grows in clumps: broad noise over the world, which the clumpiness cuts into patches. 1 in a clump's heart,
-// falling to 0 between clumps. Walls run up the noise's second axis as they rise.
-float MossClumping(vec3 pos) {
-    vec2 p = (pos.xz + vec2(pos.y * 0.6, -pos.y * 0.6)) / max(uClumpSize, 1.0);
-    float n = ValueNoise(p) * 0.65 + ValueNoise(p * 2.7 + 17.0) * 0.35;
-    return mix(1.0, smoothstep(0.42, 0.62, n), uClumpiness);
-}
-
-// Whether a clump grows, by its hash, where the surface gives clumps this chance and fullness, and how large. Clumps
-// shrink toward their edges.
-void MossGrowth(float chance, float fullness, float clumping, float hash, out bool grows, out float size) {
-    grows = hash < uMoss.x * chance * clumping;
-    size = uMoss.y * fullness * mix(0.6, 1.0, clumping);
+// Whether a clump grows, by its hash, where the surface gives clumps this chance and fullness, and how large
+void MossGrowth(float chance, float fullness, float hash, out bool grows, out float size) {
+    grows = hash < uMoss.x * chance;
+    size = uMoss.y * fullness;
 }
 )";
 
@@ -621,7 +610,7 @@ void main() {
     vec3 root = GroundPoint(clump, ground);
     bool grows;
     float size;
-    MossGrowth(ground.chance, ground.fullness, MossClumping(root), clump.hash.z, grows, size);
+    MossGrowth(ground.chance, ground.fullness, clump.hash.z, grows, size);
     if (!found || ClumpKind(clump, ground) != PLANT_MOSS || !grows || reachFade <= 0.0) {
         Collapse();
         return;

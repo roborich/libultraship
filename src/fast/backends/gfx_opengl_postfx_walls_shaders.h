@@ -143,7 +143,7 @@ void main() {
     float reachFade = ThinScale(WallClumpLevel(clump), distance(spot.root, uEye));
     bool grows;
     float size;
-    MossGrowth(amount, Fullness(amount), MossClumping(spot.root), spot.hash.z, grows, size);
+    MossGrowth(amount, Fullness(amount), spot.hash.z, grows, size);
     if (!grows || reachFade <= 0.0) {
         Collapse();
         return;
