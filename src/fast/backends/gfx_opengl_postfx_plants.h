@@ -12,8 +12,8 @@ namespace Fast {
 constexpr float kGrassCell = 4.5f;
 constexpr int kGrassTileCells = 16;
 constexpr float kGrassTileSize = kGrassCell * kGrassTileCells;
-// A clump's leaves (blades of grass, lobes or cup stalks of moss), each a triangle strip zigzagging up its rows to a
-// point, joined to the next by repeating its first and last vertex
+// A clump's leaves (blades of grass, lobes of lichen or blades of fan moss), each a triangle strip zigzagging up its
+// rows to a point, joined to the next by repeating its first and last vertex
 constexpr int kGrassBladeRows = 3;
 constexpr int kGrassBladeVerts = 2 * kGrassBladeRows + 3;
 // Clumps an instance draws. A tile's clumps divide evenly among its instances, every cell of it or the fewest kept.
@@ -23,7 +23,7 @@ constexpr int kGrassClumpsPerInstance = 16;
 constexpr float kGrassThinReach[3] = { 0.5f, 0.75f, 1.0f };
 constexpr int kGrassMaxStride = 4;
 static_assert((kGrassTileCells / kGrassMaxStride) * (kGrassTileCells / kGrassMaxStride) % kGrassClumpsPerInstance == 0);
-// Moss (the lichens) grows on a finer grid in the same tiles, a few lobes or cup stalks a clump
+// Moss (lobe lichen and fan moss) grows on a finer grid in the same tiles, a few lobes or blades a clump
 constexpr int kMossTileCells = 32;
 constexpr int kMossLeaves = 4;
 // How far moss stands off its surface, for the largest it's set to grow, grown to fill in as finer levels thin out
@@ -46,7 +46,7 @@ inline float MossReach(const PostFxSettings& s) {
 }
 
 inline float MossTallest(const PostFxSettings& s) {
-    return std::max(s.lobeSize, s.cupSize) * kMossTallestScale;
+    return std::max(s.lobeSize, s.fanSize) * kMossTallestScale;
 }
 
 } // namespace Fast

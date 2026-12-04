@@ -117,8 +117,8 @@ const char* GrassShaderDefines() {
         std::to_string(kGrassThinReach[2]) + ")\n#define FAR_BLADES " + std::to_string(kGrassFarBlades) +
         ".0\n#define FEWER_BLADES vec2(" + std::to_string(kGrassFewerBlades[0]) + ", " +
         std::to_string(kGrassFewerBlades[1]) + ")\n#define THIN_GROWTH " + std::to_string(kGrassThinGrowth) +
-        "\n#define LOBE_KIND " + std::to_string(kPostFxLobeKind) + "\n#define CUP_KIND " +
-        std::to_string(kPostFxCupKind) + "\n#define VINE_KIND " + std::to_string(kPostFxVineKind) + "\n";
+        "\n#define LOBE_KIND " + std::to_string(kPostFxLobeKind) + "\n#define FAN_KIND " +
+        std::to_string(kPostFxFanKind) + "\n#define VINE_KIND " + std::to_string(kPostFxVineKind) + "\n";
     return defines.c_str();
 }
 
@@ -330,7 +330,7 @@ void PostFxOGL::DrawGroundBatches(const PostFxFrame& frame, bool overlays) {
         glUniform1f(p.Loc("uHasTex1"), m.textures[1] != 0 ? 1.0f : 0.0f);
         glUniform1f(p.Loc("uOverlay"), m.overlay ? 1.0f : 0.0f);
         glUniform1f(p.Loc("uUnmappedMoss"), frame.params->unmappedMoss ? 1.0f : 0.0f);
-        glUniform1f(p.Loc("uUnmappedCups"), std::clamp(frame.params->settings.unmappedCups, 0.0f, 1.0f));
+        glUniform1f(p.Loc("uUnmappedFans"), std::clamp(frame.params->settings.unmappedFans, 0.0f, 1.0f));
         glDrawArrays(GL_TRIANGLES, (GLint)batch.firstVert, (GLsizei)batch.vertCount);
     }
 }
@@ -486,7 +486,8 @@ void PostFxOGL::SetMossUniforms(Program& p, const PostFxFrame& frame) {
     glUniform1f(p.Loc("uClumpSize"), s.mossClumpSize);
     glUniform1f(p.Loc("uClumpiness"), std::clamp(s.mossClumpiness, 0.0f, 1.0f));
     glUniform3f(p.Loc("uLobes"), std::clamp(s.lobeCoverage, 0.0f, 1.0f), s.lobeSize, s.lobeBrightness);
-    glUniform3f(p.Loc("uCups"), std::clamp(s.cupCoverage, 0.0f, 1.0f), s.cupSize, s.cupBrightness);
+    glUniform3f(p.Loc("uFans"), std::clamp(s.fanCoverage, 0.0f, 1.0f), s.fanSize, s.fanBrightness);
+    glUniform1f(p.Loc("uFanWind"), s.fanWind);
 }
 
 void PostFxOGL::SetGroundMossUniforms(Program& p, const PostFxFrame& frame) {

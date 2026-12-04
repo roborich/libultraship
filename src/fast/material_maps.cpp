@@ -129,7 +129,7 @@ std::shared_ptr<Fast::Texture> LoadedMap(const std::shared_future<std::shared_pt
 
 // Which of the plants that grow on walls a kind is
 uint8_t WallPlantOfKind(uint8_t kind) {
-    if (kind == kPostFxLobeKind || kind == kPostFxCupKind) {
+    if (kind == kPostFxLobeKind || kind == kPostFxFanKind) {
         return kPostFxWallMoss;
     }
     return kind == kPostFxVineKind ? kPostFxWallVines : 0;

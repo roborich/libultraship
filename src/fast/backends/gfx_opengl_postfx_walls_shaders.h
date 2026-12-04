@@ -1,6 +1,6 @@
 #pragma once
 
-// GLSL for post-fx plants on walls: lichen, and ivy with the maps that keep its leaves apart. Each builds on the
+// GLSL for post-fx plants on walls: moss, and ivy with the maps that keep its leaves apart. Each builds on the
 // plants' shared code in gfx_opengl_postfx_grass_shaders.h, and the vines' VINE_ROWS, VINE_STEMS, VINE_MAIN_LEAVES,
 // VINE_BRANCH_LEAVES, IVY_LEAF_VERTS, LEAF_CLAIMS_SIZE and WALL_TRIS_WIDTH come from the backend.
 
@@ -125,7 +125,7 @@ float WallAmount(WallSpot spot, int kind) {
 }
 )";
 
-// Lichen on walls
+// Moss on walls
 static const char* kWallMossVsMain = R"(
 // Every clump grows out to the first share of the reach, every second to the second, every fourth to the reach
 int WallClumpLevel(int clump) {
@@ -139,13 +139,13 @@ void main() {
         Collapse();
         return;
     }
-    vec2 lichen = vec2(WallAmount(spot, KIND_LOBES), WallAmount(spot, KIND_CUPS));
+    vec2 moss = vec2(WallAmount(spot, KIND_LOBES), WallAmount(spot, KIND_FANS));
     // Each clump is one kind, rolled against their shares
-    int kind = spot.hash.w * (lichen.x + lichen.y) < lichen.x ? PLANT_LOBES : PLANT_CUPS;
+    int kind = spot.hash.w * (moss.x + moss.y) < moss.x ? PLANT_LOBES : PLANT_FANS;
     float reachFade = ThinScale(WallClumpLevel(clump), distance(spot.root, uEye));
     bool grows;
     float size;
-    float amount = CombinedAmount(lichen);
+    float amount = CombinedAmount(moss);
     MossGrowth(kind, amount, Fullness(amount), MossClumping(kind, spot.root), spot.hash.z, grows, size);
     if (!grows || reachFade <= 0.0) {
         Collapse();

@@ -148,17 +148,18 @@ typedef struct PostFxSettings {
     float grassLargeSize;     // How much larger large clumps grow
     float grassWind;          // How far the wind sways the blades, 0 for still
     float grassDistance;      // World units from the camera that grass reaches
-    uint8_t moss;             // Lichen growing where growth maps ask, and on grass in scenes that grow it instead
+    uint8_t moss;             // Moss growing where growth maps ask, and on grass in scenes that grow it instead
     float mossDistance;       // World units from the camera that it reaches
     float mossClumpSize;      // World units across the clumps it grows in
     float mossClumpiness;     // How much it keeps to its clumps, 0 for spread evenly
     float lobeCoverage;       // Share of the ground lobe lichen may grow on that grows a clump, 0 to 1
     float lobeSize;           // World units a clump's lobes reach out
     float lobeBrightness;     // Its greens' brightness, relative to the default
-    float cupCoverage;        // As for lobe lichen, for cup lichen
-    float cupSize;
-    float cupBrightness;
-    float unmappedCups;        // Share of the lichen on unmapped grass in scenes that grow it there that is cup lichen
+    float fanCoverage;        // As for lobe lichen, for fan moss
+    float fanSize;
+    float fanBrightness;
+    float fanWind;             // How far the wind sways fan moss, 0 for still
+    float unmappedFans;        // Share of the moss on unmapped grass in scenes that grow it there that is fan moss
     uint8_t vines;             // Vines climbing walls where growth maps ask
     float vineDistance;        // World units from the camera that they reach
     float vineDensity;         // Share of the spots where growth maps ask for vines that root one, 0 to 1
