@@ -253,6 +253,10 @@ uniform float uTime;
 out vec3 vColor;
 out vec3 vNormal;
 out float vFog;
+flat out float vAsGround; // A plant on a wall shadowed as the ground's grass is, near the wall's top
+
+// Set before emitting a plant's vertices on a wall to shadow them as the ground's grass is
+bool gAsGround = false;
 
 const int BLADE_POINTS = BLADE_VERTS - 2; // Without the repeated ends
 const float GOLDEN_ANGLE = 2.39996;
@@ -293,6 +297,7 @@ void Collapse() {
     vColor = vec3(0.0);
     vNormal = vec3(0.0, 1.0, 0.0);
     vFog = 0.0;
+    vAsGround = 0.0;
 }
 
 // This vertex's place along its leaf's strip, 0 to BLADE_POINTS - 1
@@ -316,6 +321,7 @@ vec3 LeafNormal(vec3 across, vec3 tangent, float side, vec3 pos, vec3 surfaceNor
 void Emit(vec3 pos, vec3 color, vec3 normal) {
     vColor = color;
     vNormal = normal;
+    vAsGround = gAsGround ? 1.0 : 0.0;
     vec4 clip = uViewProj * vec4(pos, 1.0);
     vFog = clamp((clip.z / clip.w * uFogMul + uFogOffset) / 255.0, 0.0, 1.0);
     // Into the share of the depth range the game's own shader draws into
@@ -908,8 +914,9 @@ static const char* kGrassFs = R"(
 in vec3 vColor;
 in vec3 vNormal;
 in float vFog;
+flat in float vAsGround;
 uniform vec3 uFogColor;
-uniform float uOnWall; // Plants on walls, lit as their wall is
+uniform float uOnWall; // Plants on walls, lit as their wall is, but for those shadowed as the ground's grass
 uniform float uFogOn;
 layout(location = 0) out vec4 oColor;
 layout(location = 1) out vec4 oNormal;
@@ -922,7 +929,7 @@ void main() {
     oNormal = vec4(0.0);
     oMaterial = vec4(0.0);
     // The marker tells the lighting the normal already faces the right way, which it can't tell from depth on blades
-    oSurfaceNormal = vec4(normalize(vNormal) * 0.5 + 0.5, uOnWall > 0.5 ? WALL_PLANT_NORMAL_ALPHA : GRASS_NORMAL_ALPHA);
+    oSurfaceNormal = vec4(normalize(vNormal) * 0.5 + 0.5, uOnWall > 0.5 && vAsGround < 0.5 ? WALL_PLANT_NORMAL_ALPHA : GRASS_NORMAL_ALPHA);
     oRelief = vec4(0.0);
 }
 )";

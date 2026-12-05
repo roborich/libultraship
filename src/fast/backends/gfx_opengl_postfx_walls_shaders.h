@@ -185,6 +185,8 @@ uniform float uHasTex1;
 
 // Blades on walls take their wall's sun shadows by leaning their normals this far toward its, as moss does
 const float WALL_SHARE = 0.6;
+// ...and those shadowed as the ground's grass is, as far as it does
+const float GROUND_SHARE = 0.8;
 // Texels around a spot, as a share of its texture, whose color its blades average
 const float COLOR_SPREAD = 0.006;
 // How far behind a wall's face the ground on its top is looked for
@@ -260,11 +262,15 @@ void main() {
     }
     float clumpScale =
         uHeight * (0.65 + 0.7 * spot.hash.w) * PatchScale(spot.root.xz) * Fullness(amount) * reachFade;
-    vec3 normal = TurnToward(spot.normal, vec3(0.0, 1.0, 0.0), NearTop(spot));
+    float nearTop = NearTop(spot);
+    vec3 normal = TurnToward(spot.normal, vec3(0.0, 1.0, 0.0), nearTop);
     GrassBlade b = WallBlade(spot, blade, clumpScale, normal);
     bool isTown = spot.hash.y * amount < town;
     vec3 color = isTown ? TownGrassColor(spot.light, b.hash) : WallColor(spot);
-    EmitGrassBlade(b, color, normal, WALL_SHARE);
+    // Near the top, as many blades as the corner has turned are shadowed as the ground's grass is, so the two meet
+    // without a line where one is in the wall's shadow and the other isn't
+    gAsGround = Hash4(b.hash.zw * 7.7).x < nearTop;
+    EmitGrassBlade(b, color, normal, gAsGround ? GROUND_SHARE : WALL_SHARE);
 }
 )";
 
