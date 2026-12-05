@@ -45,6 +45,7 @@ struct WallSpot {
     vec2 uv1;
     vec2 seed;
     vec4 hash;
+    vec2 heights; // Its triangle's lowest and highest
 };
 
 vec4 WallTexel(int index) {
@@ -87,6 +88,7 @@ WallSpot SpotOn(Corner a, Corner b, Corner c, vec2 at, vec2 seed) {
     spot.uv1 = a.uv1 * w.x + b.uv1 * w.y + c.uv1 * w.z;
     spot.seed = seed;
     spot.hash = Hash4(seed);
+    spot.heights = vec2(min(a.pos.y, min(b.pos.y, c.pos.y)), max(a.pos.y, max(b.pos.y, c.pos.y)));
     return spot;
 }
 
@@ -113,6 +115,11 @@ bool ThisWallSpot(out WallSpot spot, out int clump) {
     return true;
 }
 
+// Every clump grows out to the first share of the reach, every second to the second, every fourth to the reach
+int WallClumpLevel(int clump) {
+    return (clump & 3) == 0 ? 2 : ((clump & 1) == 0 ? 1 : 0);
+}
+
 // The amount of a kind its growth maps give a spot, mixed as the textures are. A texture without a map takes the
 // other's.
 float WallAmount(WallSpot spot, int kind) {
@@ -127,10 +134,6 @@ float WallAmount(WallSpot spot, int kind) {
 
 // Moss on walls
 static const char* kWallMossVsMain = R"(
-// Every clump grows out to the first share of the reach, every second to the second, every fourth to the reach
-int WallClumpLevel(int clump) {
-    return (clump & 3) == 0 ? 2 : ((clump & 1) == 0 ? 1 : 0);
-}
 
 // The clump map's square that holds a wall's plants, by the axis it faces most along
 int WallSquare(vec3 n) {
@@ -166,6 +169,160 @@ void main() {
     }
     MossBlade(spot.root, spot.normal, spot.light, spot.seed, spot.hash, (gl_VertexID % uClumpVerts) / BLADE_VERTS,
              size * reachFade);
+}
+)";
+
+// Grass on walls, in tufts of WALL_GRASS_BLADES blades. Growth maps paint the grass a wall's texture shows: hanging
+// over the top of a cliff, or rising from the ground in front of a wall's foot. Each painted spot is the tip of a blade
+// rooted on the floor the ground map's floors have above or below it: hanging blades arc out over the wall's edge from
+// the floor behind its top and hang down to their spot, rising ones stand up from the floor in front of its foot.
+// Without a floor near enough (a cliff top the player never reaches has none), they root at the top or foot of the
+// spot's triangle. Blades take the color the wall's texture has there, in the light it takes.
+static const char* kWallGrassVsMain = R"(
+uniform sampler2D uFloors;
+uniform vec3 uMapCenter;
+uniform float uMapHalfSize;
+uniform sampler2D uGroundTex0;
+uniform sampler2D uGroundTex1;
+uniform float uHasTex1;
+uniform float uHeight;
+uniform float uWidth;
+uniform float uWind;
+uniform float uOverhang;
+
+// How far from the wall the floors in front of it and behind its top are looked for, and how far above or below a
+// spot they may lie
+const float FLOOR_PROBE = 6.0;
+const float FURTHEST_FLOOR = WALL_GRASS_FURTHEST;
+// Rising blades stand this far out from their wall, give or take, leaning out from it as they rise
+const vec2 STANDOFF = vec2(0.5, 2.5);
+const vec2 RISING_LEAN = vec2(0.08, 0.2);
+// The shortest blades, as a share of the grass's height
+const float SHORTEST = 0.3;
+// Blades take their wall's sun shadows by leaning their normals this far toward its
+const float WALL_SHARE = 0.6;
+// Texels around a spot, as a share of its texture, whose color its blades average
+const float COLOR_SPREAD = 0.006;
+
+// The highest floor at a point, from the map of the floors around the camera. False off the map, and with none there.
+bool FloorAt(vec2 xz, out float y) {
+    vec2 uv = (xz - uMapCenter.xz) / (2.0 * uMapHalfSize) + 0.5;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) {
+        return false;
+    }
+    ivec2 size = textureSize(uFloors, 0);
+    float height = texelFetch(uFloors, ivec2(uv * vec2(size)), 0).g;
+    y = height + uMapCenter.y;
+    return height > NO_GROUND;
+}
+
+// The floor in front of a spot's wall below it, or behind its top above it, within reach
+bool FloorNear(WallSpot spot, vec3 outward, bool above, out float y) {
+    vec2 probe = spot.root.xz + outward.xz * (above ? -FLOOR_PROBE : FLOOR_PROBE);
+    if (!FloorAt(probe, y)) {
+        return false;
+    }
+    float rise = above ? y - spot.root.y : spot.root.y - y;
+    return rise > -1.0 && rise < FURTHEST_FLOOR;
+}
+
+vec4 WallTexel(sampler2D tex, vec2 uv) {
+    vec2 d = vec2(COLOR_SPREAD, -COLOR_SPREAD);
+    return 0.25 * (textureLod(tex, uv + d.xx, 0.0) + textureLod(tex, uv + d.xy, 0.0) +
+                   textureLod(tex, uv + d.yx, 0.0) + textureLod(tex, uv + d.yy, 0.0));
+}
+
+// The wall's own color around the spot, mixed as its textures are, in the light plants there take
+vec3 WallColor(WallSpot spot) {
+    vec3 t0 = WallTexel(uGroundTex0, spot.uv0).rgb;
+    vec3 t1 = uHasTex1 > 0.5 ? WallTexel(uGroundTex1, spot.uv1).rgb : t0;
+    return mix(t0, t1, uShare) * spot.light;
+}
+
+// A blade's way from root to tip: a curve through a middle point, and how much the wind carries the tip
+struct Blade {
+    vec3 root;
+    vec3 middle;
+    vec3 tip;
+    vec3 across;
+    float len;
+    float width;
+};
+
+vec3 BladePoint(Blade b, float t, out vec3 tangent) {
+    vec3 wind = Wind(b.root) * uWind * b.len;
+    tangent = 2.0 * (1.0 - t) * (b.middle - b.root) + 2.0 * t * (b.tip - b.middle) + wind * 2.0 * t;
+    return mix(mix(b.root, b.middle, t), mix(b.middle, b.tip, t), t) + wind * t * t;
+}
+
+// Rooted on the floor behind the wall's top, out over its edge and down past the spot
+Blade HangingBlade(WallSpot spot, vec3 outward, vec3 side, vec4 h) {
+    float top;
+    if (!FloorNear(spot, outward, true, top)) {
+        top = spot.heights.y;
+    }
+    vec3 at = spot.root + side * (h.x - 0.5) * 2.0;
+    float overhang = uOverhang * (0.6 + 0.6 * h.y);
+    Blade b;
+    b.root = vec3(at.x, top, at.z) - outward;
+    b.middle = vec3(at.x, top + overhang * 0.3, at.z) + outward * overhang;
+    b.tip = at + outward * overhang * 0.6 - vec3(0.0, uHeight * 0.3 * h.z, 0.0);
+    b.len = max(top - b.tip.y, uHeight * SHORTEST) + overhang;
+    b.across = side;
+    return b;
+}
+
+// Rooted on the floor in front of the wall's foot, standing up to about the spot and leaning out from the wall
+Blade RisingBlade(WallSpot spot, vec3 outward, vec3 side, vec4 h) {
+    float standoff = mix(STANDOFF.x, STANDOFF.y, h.y);
+    vec3 at = spot.root + side * (h.x - 0.5) * 2.0 + outward * standoff;
+    float ground;
+    if (!FloorNear(spot, outward, false, ground)) {
+        ground = spot.heights.x;
+    }
+    Blade b;
+    b.len = max(at.y - ground, uHeight * SHORTEST) * (0.9 + 0.3 * h.z);
+    b.root = vec3(at.x, ground, at.z);
+    b.tip = b.root + vec3(0.0, b.len, 0.0) + outward * b.len * mix(RISING_LEAN.x, RISING_LEAN.y, h.w);
+    b.middle = b.root + vec3(0.0, b.len * 0.6, 0.0);
+    // Turned a little to face out from the wall
+    float twist = (h.w - 0.5) * 0.8;
+    b.across = normalize(side * cos(twist) + outward * sin(twist));
+    return b;
+}
+
+void main() {
+    WallSpot spot;
+    int clump;
+    if (!ThisWallSpot(spot, clump)) {
+        Collapse();
+        return;
+    }
+    float hanging = WallAmount(spot, KIND_HANGING_GRASS);
+    float rising = WallAmount(spot, KIND_RISING_GRASS);
+    float amount = max(hanging, rising);
+    float reachFade = ThinScale(WallClumpLevel(clump), distance(spot.root, uEye));
+    // Grass grows up the wall's face; walls too near level have none
+    vec3 outward = vec3(spot.normal.x, 0.0, spot.normal.z);
+    if (amount <= 0.0 || spot.hash.z >= amount * uDensity || reachFade <= 0.0 || length(outward) < 0.3) {
+        Collapse();
+        return;
+    }
+    outward = normalize(outward);
+    vec3 side = vec3(-outward.z, 0.0, outward.x);
+    int blade = (gl_VertexID % uClumpVerts) / BLADE_VERTS;
+    vec4 h = Hash4(spot.seed * 1.37 + float(blade) * 17.13);
+    Blade b = hanging >= rising ? HangingBlade(spot, outward, side, h) : RisingBlade(spot, outward, side, h);
+    b.width = min(b.len, uHeight * 2.0) * (0.07 + 0.05 * h.y) * uWidth * reachFade;
+
+    vec2 leaf = LeafVertex();
+    float t = leaf.x, across = leaf.y;
+    vec3 tangent;
+    vec3 pos = BladePoint(b, t, tangent);
+    pos += b.across * across * b.width * (1.0 - pow(t, 1.5)) * 0.5;
+    tangent = normalize(tangent + 1e-4);
+    float shade = mix(0.75, 1.1, t) * (0.9 + 0.2 * h.x);
+    Emit(pos, WallColor(spot) * shade, LeafNormal(b.across, tangent, across, pos, spot.normal, WALL_SHARE));
 }
 )";
 

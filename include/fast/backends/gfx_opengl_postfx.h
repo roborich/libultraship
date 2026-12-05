@@ -275,6 +275,7 @@ class PostFxOGL final : public PostFxBackend {
     void RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan);
     // Grass and moss grown from the ground map, in gfx_opengl_postfx_grass.cpp
     bool EnsureGroundTargets();
+    bool RenderFloorMap(const PostFxFrame& frame);
     bool RenderGroundMap(const PostFxFrame& frame);
     void DrawFloors(const PostFxParams& params);
     void DrawSolidGround(const PostFxFrame& frame);
@@ -343,6 +344,9 @@ class PostFxOGL final : public PostFxBackend {
     const std::vector<VineCandidate>& VineCandidatesOf(const PostFxFrame& frame, size_t batch, int tri, uint64_t key);
     void FindVineCandidates(const PostFxFrame& frame, size_t batch, int tri, std::vector<VineCandidate>& out) const;
     static WallPlant VinePlant(const PostFxSettings& s);
+    static WallPlant WallGrassPlant(const PostFxSettings& s);
+    void SetWallGrassUniforms(Program& p, const PostFxFrame& frame);
+    bool FloorMapCurrent(const PostFxFrame& frame) const;
     static void AddVinePlant(const VineSpot& spot, std::vector<int32_t>& out);
     static void AddVineInstances(const std::vector<VineSpot>& spots, WallInstances& out);
     static bool WantsLeafRoom(const PostFxFrame& frame);
@@ -389,6 +393,7 @@ class PostFxOGL final : public PostFxBackend {
     Program mGroundMossProgram;
     Program mWallMossProgram;
     Program mWallVinesProgram;
+    Program mWallGrassProgram;
     Program mLeafClaimsProgram;
     Program mLeafKeepProgram;
     Program mFloorProgram;
@@ -399,7 +404,7 @@ class PostFxOGL final : public PostFxBackend {
     Program mTaaProgram;
     Program mFxaaProgram;
     Program mSharpenProgram;
-    std::array<Program*, 31> mPrograms;
+    std::array<Program*, 32> mPrograms;
 
     GLuint mVao = 0;
     Texture mNoise;
@@ -522,6 +527,9 @@ class PostFxOGL final : public PostFxBackend {
     float mLeafRoom = 0.0f; // The room the maps were made for, 0 where there are none
     bool mGroundMapValid = false;
     uint32_t mGroundMapFloorsVersion = 0; // The grass floors the map was drawn with
+    // The floors' map, drawn with the ground map or on its own for grass on walls, which finds the floors it roots on
+    bool mFloorMapValid = false;
+    uint32_t mFloorMapFloorsVersion = 0;
     float mGroundMapCenter[3] = {};
     float mGroundMapHalfSize = 0.0f;
     // The map's grid of tiles, marking those where grass and moss may grow, and the ground's height range
@@ -573,6 +581,7 @@ class PostFxOGL final : public PostFxBackend {
     };
     WallInstances mWallMoss;
     WallInstances mWallVines;
+    WallInstances mWallGrass;
     std::vector<VineSpot> mVineSpots;
     // Each wall triangle's vine candidates, which only change with the floors, the water and the settings that place
     // them: their floor lookups and growth map reads are made once, and each frame only checks their reach

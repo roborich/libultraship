@@ -129,10 +129,17 @@ std::shared_ptr<Fast::Texture> LoadedMap(const std::shared_future<std::shared_pt
 
 // Which of the plants that grow on walls a kind is
 uint8_t WallPlantOfKind(uint8_t kind) {
-    if (kind == kPostFxMossKind) {
-        return kPostFxWallMoss;
+    switch (kind) {
+        case kPostFxMossKind:
+            return kPostFxWallMoss;
+        case kPostFxVineKind:
+            return kPostFxWallVines;
+        case kPostFxHangingGrassKind:
+        case kPostFxRisingGrassKind:
+            return kPostFxWallGrass;
+        default:
+            return 0;
     }
-    return kind == kPostFxVineKind ? kPostFxWallVines : 0;
 }
 
 // A texture coordinate wrapped as the N64's cm bits say: clamped (G_TX_CLAMP), mirrored (G_TX_MIRROR), or repeating

@@ -181,6 +181,9 @@ typedef struct PostFxSettings {
     float vineBounce;          // How much leaves bounce rather than lean with the wind, 0 to 1
     uint8_t plantSway;         // The game's own plants (flowers, bushes, tall grass) sway in the grass's wind
     float plantSwayWind;       // How far the wind sways them, 0 for still
+    uint8_t wallGrass;         // Grass on walls where growth maps ask: hanging over their tops, rising at their feet
+    float wallGrassSpacing;    // World units between its tufts
+    float wallGrassOverhang;   // World units hanging grass arcs out over its wall's edge
     float cloudShadowStrength; // How much of the sun a cloud overhead keeps from the ground, 0 to 1
     float cloudSize;           // Size of the clouds, relative to the default
     float cloudTallness;       // How tall the dome's heaps rise, relative to the default

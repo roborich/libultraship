@@ -52,6 +52,13 @@ const char* WallMossVs() {
     return source.c_str();
 }
 
+const char* WallGrassVs() {
+    static const std::string source = std::string(PostFxShaders::kPlantHash) + PostFxShaders::kPlantVsBase +
+                                      PostFxShaders::kGrowthCodes + PostFxShaders::kWallPlantsVs +
+                                      PostFxShaders::kWallGrassVsMain;
+    return source.c_str();
+}
+
 // Vines' shared code, then what a pass does with each plant
 std::string WallVinesVsWith(const char* main) {
     return std::string(PostFxShaders::kPlantHash) + PostFxShaders::kPlantVsBase + PostFxShaders::kGrowthCodes +
@@ -632,6 +639,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mGroundMossProgram{ "ground_moss", GroundMossVs(), PostFxShaders::kGrassFs, 0, GrassShaderDefines() },
       mWallMossProgram{ "wall_moss", WallMossVs(), PostFxShaders::kGrassFs, 0, WallShaderDefines() },
       mWallVinesProgram{ "wall_vines", WallVinesVs(), PostFxShaders::kGrassFs, 0, WallShaderDefines() },
+      mWallGrassProgram{ "wall_grass", WallGrassVs(), PostFxShaders::kGrassFs, 0, WallShaderDefines() },
       mLeafClaimsProgram{ "leaf_claims", LeafClaimsVs(), PostFxShaders::kLeafClaimsFs, 0, WallShaderDefines() },
       mLeafKeepProgram{ "leaf_keep", LeafKeepVs(), PostFxShaders::kLeafKeepFs, 0, WallShaderDefines() },
       mFloorProgram{ "floor", PostFxShaders::kFloorVs, PostFxShaders::kFloorFs, 0 },
@@ -665,6 +673,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                  &mGroundMossProgram,
                  &mWallMossProgram,
                  &mWallVinesProgram,
+                 &mWallGrassProgram,
                  &mLeafClaimsProgram,
                  &mLeafKeepProgram,
                  &mFloorProgram,

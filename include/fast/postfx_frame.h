@@ -81,12 +81,16 @@ struct PostFxGroundMaterial {
     }
 };
 
-// The kind codes growth maps give moss and vines climbing walls
+// The kind codes growth maps give moss and vines climbing walls, and grass hanging over a wall's top or rising at its
+// foot
 constexpr uint8_t kPostFxMossKind = 10;
 constexpr uint8_t kPostFxVineKind = 12;
-// The plants that grow on walls, as flags: moss and vines
+constexpr uint8_t kPostFxHangingGrassKind = 13;
+constexpr uint8_t kPostFxRisingGrassKind = 14;
+// The plants that grow on walls, as flags: moss, vines and grass
 constexpr uint8_t kPostFxWallMoss = 1;
 constexpr uint8_t kPostFxWallVines = 2;
+constexpr uint8_t kPostFxWallGrass = 4;
 
 // A run of ground triangles sharing a material
 struct PostFxGroundBatch {
@@ -234,8 +238,13 @@ inline bool PostFxWantsGroundPlants(const PostFxSettings& s) {
     return PostFxGrowsGrass(s) || s.moss;
 }
 
+// Grass on walls grows with the grass, and is found from the floors above and below it on the ground map's floors
+inline bool PostFxWantsWallGrass(const PostFxSettings& s) {
+    return s.wallGrass && PostFxGrowsGrass(s);
+}
+
 inline bool PostFxWantsWallPlants(const PostFxSettings& s) {
-    return s.moss || s.vines;
+    return s.moss || s.vines || PostFxWantsWallGrass(s);
 }
 
 // How far around the camera the ground is mapped for grass and moss: the further reach of those that grow, with a
@@ -247,9 +256,11 @@ inline float PostFxGroundMapHalfSize(const PostFxSettings& s) {
     return std::max({ PostFxGrowsGrass(s) ? s.grassDistance : 0.0f, s.moss ? s.mossDistance : 0.0f, 100.0f }) * 1.15f;
 }
 
-// How far around the camera walls are kept for the plants that grow on them, with the same margin. 0 with neither.
+// How far around the camera walls are kept for the plants that grow on them, with the same margin. 0 with none.
 inline float PostFxWallReach(const PostFxSettings& s) {
-    return std::max(s.moss ? s.mossDistance : 0.0f, s.vines ? s.vineDistance : 0.0f) * 1.15f;
+    return std::max({ s.moss ? s.mossDistance : 0.0f, s.vines ? s.vineDistance : 0.0f,
+                      PostFxWantsWallGrass(s) ? s.grassDistance : 0.0f }) *
+           1.15f;
 }
 
 // The game's own plants sway in the wind

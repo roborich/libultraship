@@ -98,11 +98,17 @@ bool AnyMossMayGrow(const PostFxFrame& frame) {
            AnyGroundBatch(frame, [&](const PostFxGroundMaterial& m) { return MayGrowMoss(m, *frame.params); });
 }
 
+bool AnyWallBatchGrows(const PostFxFrame& frame, uint8_t flag) {
+    return std::any_of(frame.wallBatches, frame.wallBatches + frame.wallBatchCount,
+                       [flag](const PostFxGroundBatch& batch) { return (batch.material.wallPlants & flag) != 0; });
+}
+
 bool AnyWallMossMayGrow(const PostFxFrame& frame) {
-    return frame.params->settings.moss &&
-           std::any_of(frame.wallBatches, frame.wallBatches + frame.wallBatchCount, [](const PostFxGroundBatch& batch) {
-               return (batch.material.wallPlants & kPostFxWallMoss) != 0;
-           });
+    return frame.params->settings.moss && AnyWallBatchGrows(frame, kPostFxWallMoss);
+}
+
+bool AnyWallGrassMayGrow(const PostFxFrame& frame) {
+    return PostFxWantsWallGrass(frame.params->settings) && AnyWallBatchGrows(frame, kPostFxWallGrass);
 }
 
 // A growth map wraps as its texture does
@@ -129,7 +135,8 @@ const char* GrassShaderDefines() {
         ".0\n#define FEWER_BLADES vec2(" + std::to_string(kGrassFewerBlades[0]) + ", " +
         std::to_string(kGrassFewerBlades[1]) + ")\n#define THIN_GROWTH " + std::to_string(kGrassThinGrowth) +
         "\n#define MOSS_KIND " + std::to_string(kPostFxMossKind) + "\n#define VINE_KIND " +
-        std::to_string(kPostFxVineKind) + "\n";
+        std::to_string(kPostFxVineKind) + "\n#define HANGING_GRASS_KIND " + std::to_string(kPostFxHangingGrassKind) +
+        "\n#define RISING_GRASS_KIND " + std::to_string(kPostFxRisingGrassKind) + "\n";
     return defines.c_str();
 }
 
@@ -140,6 +147,7 @@ const char* GrassShaderDefines() {
 // reason.
 void PostFxOGL::PreparePostFxGrass(const PostFxFrame& frame) {
     mGroundMapValid = false;
+    mFloorMapValid = false;
     mLeafRoom = 0.0f;
     for (MossClumpMapKey::Square& square : mMossClumpMapKey.squares) {
         square.current = false;
@@ -150,7 +158,8 @@ void PostFxOGL::PreparePostFxGrass(const PostFxFrame& frame) {
     const bool ground = frame.groundVertCount > 0 && (AnyGrassMayGrow(frame) || AnyMossMayGrow(frame));
     const bool leaves = WantsLeafRoom(frame);
     const bool wallMoss = AnyWallMossMayGrow(frame);
-    if (!ground && !leaves && !wallMoss) {
+    const bool wallGrass = AnyWallGrassMayGrow(frame);
+    if (!ground && !leaves && !wallMoss && !wallGrass) {
         return;
     }
     SavedState saved = SaveState();
@@ -160,7 +169,11 @@ void PostFxOGL::PreparePostFxGrass(const PostFxFrame& frame) {
         MarkGroundTiles(frame);
         mGroundMapValid = true;
         mGroundMapFloorsVersion = frame.params->floorsVersion;
+        mFloorMapValid = true;
+    } else if (wallGrass && Ready(mFloorProgram)) {
+        mFloorMapValid = RenderFloorMap(frame);
     }
+    mFloorMapFloorsVersion = frame.params->floorsVersion;
     DrawMossClumpMaps(frame, mGroundMapValid && mGroundTiles.anyMoss, wallMoss);
     if (leaves) {
         KeepLeavesApart(frame);
@@ -230,6 +243,16 @@ bool PostFxOGL::EnsureGroundTargets() {
 // The ground around the camera, drawn from straight above: the floors, then the solid ground lying on them, then the
 // overlays laid over it
 bool PostFxOGL::RenderGroundMap(const PostFxFrame& frame) {
+    if (!RenderFloorMap(frame)) {
+        return false;
+    }
+    DrawSolidGround(frame);
+    DrawGroundOverlays(frame);
+    return true;
+}
+
+// The floors around the camera, which the ground map lies on
+bool PostFxOGL::RenderFloorMap(const PostFxFrame& frame) {
     if (!EnsureGroundTargets()) {
         return false;
     }
@@ -238,9 +261,11 @@ bool PostFxOGL::RenderGroundMap(const PostFxFrame& frame) {
     SetPassState();
     glViewport(0, 0, kGroundMapSize, kGroundMapSize);
     DrawFloors(*frame.params);
-    DrawSolidGround(frame);
-    DrawGroundOverlays(frame);
     return true;
+}
+
+bool PostFxOGL::FloorMapCurrent(const PostFxFrame& frame) const {
+    return mFloorMapValid && mFloorMapFloorsVersion == frame.params->floorsVersion;
 }
 
 // The floors' heights, the highest where they overlap. They are uploaded again only when they change.

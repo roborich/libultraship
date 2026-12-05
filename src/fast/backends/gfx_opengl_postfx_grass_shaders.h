@@ -49,6 +49,8 @@ const int KIND_LAWN = 0;
 const int KIND_TOWN_GRASS = 1;
 const int KIND_MOSS = MOSS_KIND;
 const int KIND_VINES = VINE_KIND;
+const int KIND_HANGING_GRASS = HANGING_GRASS_KIND;
+const int KIND_RISING_GRASS = RISING_GRASS_KIND;
 // Poorer ground grows plants a little smaller, by up to this much
 const float POOR_GROUND_SHRINK = 0.3;
 
@@ -191,8 +193,8 @@ vec4 Hash4(vec2 p) {
 // Plants are triangle strips generated from the vertex id: leaves (blades of grass or of moss) each a strip zigzagging
 // up BLADE_ROWS rows to a point, joined into one strip by repeating each leaf's first and last vertex (BLADE_VERTS in
 // all). BLADE_ROWS, BLADE_VERTS, TILES_PER_DRAW, NO_GROUND, THIN_REACH, THIN_GROWTH, FAR_BLADES and FEWER_BLADES come
-// from the backend, as do the plants' codes in growth maps (MOSS_KIND, VINE_KIND). Every plant's vertex shader starts
-// with this: the view, the outputs the plants' fragment shader takes, the wind and the leaves' shared shape.
+// from the backend, as do the plants' codes in growth maps (MOSS_KIND, VINE_KIND, ...). Every plant's vertex shader
+// starts with this: the view, the outputs the plants' fragment shader takes, the wind and the leaves' shared shape.
 static const char* kPlantVsBase = R"(
 uniform mat4 uViewProj;
 uniform vec3 uEye;
