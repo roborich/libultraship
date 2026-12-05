@@ -140,8 +140,6 @@ uint8_t WallPlantOfKind(uint8_t kind) {
         case kPostFxLawnKind:
         case kPostFxTownGrassKind:
             return kPostFxWallGrass;
-        case kPostFxFootGrassKind:
-            return kPostFxFootGrass;
         default:
             return 0;
     }

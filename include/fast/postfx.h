@@ -183,7 +183,7 @@ typedef struct PostFxSettings {
     float vineBounce;          // How much leaves bounce rather than lean with the wind, 0 to 1
     uint8_t plantSway;         // The game's own plants (flowers, bushes, tall grass) sway in the grass's wind
     float plantSwayWind;       // How far the wind sways them, 0 for still
-    uint8_t wallGrass;         // Grass on walls where growth maps paint it, and rising at their feet up to it
+    uint8_t wallGrass;         // Grass on walls where growth maps paint it
     uint8_t flowers;           // Flowers on the ground where growth maps paint them
     float flowerSize;          // World units an average flower stands
     float flowerSpacing;       // World units between flowers where a growth map grows them fully

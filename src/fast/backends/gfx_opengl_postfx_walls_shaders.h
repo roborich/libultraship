@@ -46,7 +46,7 @@ struct WallSpot {
     vec2 uv1;
     vec2 seed;
     vec4 hash;
-    vec2 heights; // Its triangle's lowest and highest
+    float top; // Its triangle's highest
 };
 
 vec4 WallTexel(int index) {
@@ -89,7 +89,7 @@ WallSpot SpotOn(Corner a, Corner b, Corner c, vec2 at, vec2 seed) {
     spot.uv1 = a.uv1 * w.x + b.uv1 * w.y + c.uv1 * w.z;
     spot.seed = seed;
     spot.hash = Hash4(seed);
-    spot.heights = vec2(min(a.pos.y, min(b.pos.y, c.pos.y)), max(a.pos.y, max(b.pos.y, c.pos.y)));
+    spot.top = max(a.pos.y, max(b.pos.y, c.pos.y));
     return spot;
 }
 
@@ -177,54 +177,18 @@ void main() {
 // ground's grass, standing out from the wall and drooping as steep grass does, and turning upright toward the wall's
 // top edge to meet the ground's. Lawn takes the wall's own colors there as the ground's lawn does the ground's, in the
 // light plants there take.
-// Grass at a wall's foot is the floor's grass growing taller beside the wall: rooted on the floor in front of it (the
-// floor map's, else the foot of the spot's triangle), each clump reaches up to about its spot. It takes the color and
-// kind of the grass on the ground map there, and the wall's own colors where the ground map has none.
 static const char* kWallGrassVsMain = R"(
-uniform sampler2D uFloors;
-uniform float uHasFloors;
 uniform float uHasGroundMap;
 uniform sampler2D uGroundTex0;
 uniform sampler2D uGroundTex1;
 uniform float uHasTex1;
 
-// How far in front of the wall the floor is looked for, and how far below a spot it may lie
-const float FLOOR_PROBE = 6.0;
-const float FURTHEST_FLOOR = WALL_GRASS_FURTHEST;
-// Blades at a wall's foot root this far out from it, give or take, and lean away from it as they rise
-const vec2 STANDOFF = vec2(0.5, 2.5);
-const vec2 FOOT_LEAN = vec2(0.05, 0.2);
-// The shortest blades at a wall's foot, as a share of the grass's height
-const float SHORTEST = 0.5;
 // Blades on walls take their wall's sun shadows by leaning their normals this far toward its, as moss does
 const float WALL_SHARE = 0.6;
 // Texels around a spot, as a share of its texture, whose color its blades average
 const float COLOR_SPREAD = 0.006;
-// The ground's grass weighs at least this much where blades at a wall's foot take its color
-const float GRASSY_GROUND = 0.3;
 // How far behind a wall's face the ground on its top is looked for
 const float TOP_PROBE = 4.0;
-
-// The highest floor at a point, from the map of the floors around the camera. False off the map, and with none there.
-bool FloorAt(vec2 xz, out float y) {
-    vec2 uv = (xz - uMapCenter.xz) / (2.0 * uMapHalfSize) + 0.5;
-    if (uHasFloors < 0.5 || any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) {
-        return false;
-    }
-    ivec2 size = textureSize(uFloors, 0);
-    float height = texelFetch(uFloors, ivec2(uv * vec2(size)), 0).g;
-    y = height + uMapCenter.y;
-    return height > NO_GROUND;
-}
-
-// The floor in front of a spot's wall, below it within reach
-bool FloorBelow(WallSpot spot, vec3 outward, out float y) {
-    if (!FloorAt(spot.root.xz + outward.xz * FLOOR_PROBE, y)) {
-        return false;
-    }
-    float rise = spot.root.y - y;
-    return rise > -1.0 && rise < FURTHEST_FLOOR;
-}
 
 vec4 WallTexel(sampler2D tex, vec2 uv) {
     vec2 d = vec2(COLOR_SPREAD, -COLOR_SPREAD);
@@ -252,10 +216,11 @@ float NearTop(WallSpot spot) {
     if (length(outward) < 0.3) {
         return 0.0;
     }
-    float top = spot.heights.y;
-    Ground ground;
-    if (uHasGroundMap > 0.5 && GroundUnder(spot.root.xz - normalize(outward).xz * TOP_PROBE, ground)) {
-        top = uMapCenter.y + ground.data.r;
+    float top = spot.top;
+    ivec2 texel;
+    if (uHasGroundMap > 0.5 && MapTexel(spot.root.xz - normalize(outward).xz * TOP_PROBE, texel) &&
+        HeightAt(texel) >= NO_GROUND) {
+        top = uMapCenter.y + HeightAt(texel);
     }
     float below = top - spot.root.y;
     return below < -1.0 ? 0.0 : clamp(1.0 - below / uCornerRadius, 0.0, 1.0);
@@ -280,43 +245,6 @@ GrassBlade WallBlade(WallSpot spot, int blade, float clumpScale, vec3 normal) {
     return b;
 }
 
-// A blade of a clump at the wall's foot: standing up from the floor in front of it to about the spot's height
-GrassBlade FootBlade(WallSpot spot, int blade, vec3 outward, float ground, float reachFade) {
-    GrassBlade b;
-    b.hash = Hash4(spot.seed * 1.37 + float(blade) * 17.13);
-    vec3 side = vec3(-outward.z, 0.0, outward.x);
-    float standoff = mix(STANDOFF.x, STANDOFF.y, b.hash.y);
-    vec3 at = spot.root + side * (b.hash.w - 0.5) * uHeight * 0.5 + outward * standoff;
-    b.start = vec3(at.x, ground, at.z);
-    b.len = max(spot.root.y - ground, uHeight * SHORTEST) * (0.85 + 0.3 * b.hash.x) * reachFade;
-    b.width = min(b.len, uHeight * 2.0) * (0.09 + 0.06 * b.hash.y) * uWidth;
-    // Turned a little to face out from the wall
-    float twist = (b.hash.w - 0.5) * 0.8;
-    b.across = normalize(side * cos(twist) + outward * sin(twist));
-    GrowAlong(b, vec3(0.0, 1.0, 0.0));
-    // The wind may carry them out from the wall but not into it
-    vec3 wind = Wind(b.start) * uWind;
-    wind -= outward * min(dot(wind, outward), 0.0);
-    b.bend = outward * mix(FOOT_LEAN.x, FOOT_LEAN.y, b.hash.z) + wind;
-    return b;
-}
-
-// The color of the ground's grass where a blade at a wall's foot roots, as the ground's own blades take it there;
-// false where the ground map has no grass
-bool FootColor(GrassBlade b, vec4 clumpHash, out vec3 color) {
-    Ground ground;
-    if (uHasGroundMap < 0.5 || !GroundUnder(b.start.xz, ground) || ground.data.g < GRASSY_GROUND) {
-        return false;
-    }
-    int kind = GroundKind(ground, clumpHash.y);
-    if (kind == PLANT_MOSS) {
-        return false;
-    }
-    vec3 groundColor = GroundColor(ground);
-    color = kind == PLANT_TOWN_GRASS ? TownGrassColor(groundColor, b.hash) : groundColor;
-    return true;
-}
-
 void main() {
     WallSpot spot;
     int clump;
@@ -326,39 +254,19 @@ void main() {
     }
     float lawn = WallAmount(spot, KIND_LAWN);
     float town = WallAmount(spot, KIND_TOWN_GRASS);
-    float wall = min(lawn + town, 1.0);
-    float foot = WallAmount(spot, KIND_FOOT_GRASS);
-    float amount = max(wall, foot);
+    float amount = min(lawn + town, 1.0);
     float dist = distance(spot.root, uEye);
     float reachFade = ThinScale(WallClumpLevel(clump), dist);
     int blade = (gl_VertexID % uClumpVerts) / BLADE_VERTS;
-    // Grass at a wall's foot needs a wall to stand in front of
-    vec3 outward = vec3(spot.normal.x, 0.0, spot.normal.z);
-    bool atFoot = foot > wall;
-    if (amount <= 0.0 || spot.hash.z >= amount * uDensity || reachFade <= 0.0 || blade >= BladeCount(dist, false) ||
-        (atFoot && length(outward) < 0.3)) {
+    if (amount <= 0.0 || spot.hash.z >= amount * uDensity || reachFade <= 0.0 || blade >= BladeCount(dist, false)) {
         Collapse();
-        return;
-    }
-    if (atFoot) {
-        outward = normalize(outward);
-        float ground;
-        if (!FloorBelow(spot, outward, ground)) {
-            ground = spot.heights.x;
-        }
-        GrassBlade b = FootBlade(spot, blade, outward, ground, reachFade);
-        vec3 color;
-        if (!FootColor(b, spot.hash, color)) {
-            color = WallColor(spot);
-        }
-        EmitGrassBlade(b, color, vec3(0.0, 1.0, 0.0), 0.8);
         return;
     }
     float clumpScale =
         uHeight * (0.65 + 0.7 * spot.hash.w) * PatchScale(spot.root.xz) * Fullness(amount) * reachFade;
     vec3 normal = TurnToward(spot.normal, vec3(0.0, 1.0, 0.0), NearTop(spot));
     GrassBlade b = WallBlade(spot, blade, clumpScale, normal);
-    bool isTown = spot.hash.y * wall < town;
+    bool isTown = spot.hash.y * amount < town;
     vec3 color = isTown ? TownGrassColor(spot.light, b.hash) : WallColor(spot);
     EmitGrassBlade(b, color, normal, WALL_SHARE);
 }

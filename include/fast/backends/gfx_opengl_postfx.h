@@ -275,9 +275,9 @@ class PostFxOGL final : public PostFxBackend {
     void RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan);
     // Grass and moss grown from the ground map, in gfx_opengl_postfx_grass.cpp
     bool EnsureGroundTargets();
-    bool RenderFloorMap(const PostFxFrame& frame);
     void DrawGrassCorners(const PostFxFrame& frame);
     bool RenderGroundMap(const PostFxFrame& frame);
+    bool GroundMapCurrent(const PostFxFrame& frame) const;
     void DrawFloors(const PostFxParams& params);
     void DrawSolidGround(const PostFxFrame& frame);
     void DrawGroundOverlays(const PostFxFrame& frame);
@@ -350,7 +350,6 @@ class PostFxOGL final : public PostFxBackend {
     static WallPlant VinePlant(const PostFxSettings& s);
     static WallPlant WallGrassPlant(const PostFxSettings& s);
     void SetWallGrassUniforms(Program& p, const PostFxFrame& frame);
-    bool FloorMapCurrent(const PostFxFrame& frame) const;
     static void AddVinePlant(const VineSpot& spot, std::vector<int32_t>& out);
     static void AddVineInstances(const std::vector<VineSpot>& spots, WallInstances& out);
     static bool WantsLeafRoom(const PostFxFrame& frame);
@@ -543,9 +542,6 @@ class PostFxOGL final : public PostFxBackend {
     float mLeafRoom = 0.0f; // The room the maps were made for, 0 where there are none
     bool mGroundMapValid = false;
     uint32_t mGroundMapFloorsVersion = 0; // The grass floors the map was drawn with
-    // The floors' map, drawn with the ground map or on its own for grass on walls, which finds the floors it roots on
-    bool mFloorMapValid = false;
-    uint32_t mFloorMapFloorsVersion = 0;
     float mGroundMapCenter[3] = {};
     float mGroundMapHalfSize = 0.0f;
     // The map's grid of tiles, marking those where grass and moss may grow, and the ground's height range

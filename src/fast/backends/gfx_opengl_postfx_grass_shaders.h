@@ -48,8 +48,6 @@ static const char* kGrowthCodes = R"(
 const int KIND_LAWN = 0;
 const int KIND_TOWN_GRASS = 1;
 const int KIND_MOSS = MOSS_KIND;
-const int KIND_VINES = VINE_KIND;
-const int KIND_FOOT_GRASS = FOOT_GRASS_KIND;
 // Poorer ground grows plants a little smaller, by up to this much
 const float POOR_GROUND_SHRINK = 0.3;
 
@@ -238,8 +236,8 @@ vec4 Hash4(vec2 p) {
 // Plants are triangle strips generated from the vertex id: leaves (blades of grass or of moss) each a strip zigzagging
 // up BLADE_ROWS rows to a point, joined into one strip by repeating each leaf's first and last vertex (BLADE_VERTS in
 // all). BLADE_ROWS, BLADE_VERTS, TILES_PER_DRAW, NO_GROUND, THIN_REACH, THIN_GROWTH, FAR_BLADES and FEWER_BLADES come
-// from the backend, as do the plants' codes in growth maps (MOSS_KIND, VINE_KIND, ...). Every plant's vertex shader
-// starts with this: the view, the outputs the plants' fragment shader takes, the wind and the leaves' shared shape.
+// from the backend, as does moss's code in growth maps (MOSS_KIND). Every plant's vertex shader starts with this: the
+// view, the outputs the plants' fragment shader takes, the wind and the leaves' shared shape.
 static const char* kPlantVsBase = R"(
 uniform mat4 uViewProj;
 uniform vec3 uEye;
@@ -396,12 +394,6 @@ vec2 CornerLean(ivec2 texel) {
     return texelFetch(uCorners, texel, 0).rg;
 }
 
-// A plant's kind, a roll from 0 to 1 against the kinds' shares of the ground under it
-int GroundKind(Ground ground, float roll) {
-    vec2 upTo = vec2(ground.kinds.g, ground.kinds.g + ground.kinds.r);
-    return roll < upTo.x ? PLANT_MOSS : (roll < upTo.y ? PLANT_TOWN_GRASS : PLANT_LAWN);
-}
-
 // The ground around a texel, its colors weighted as the ground map weighs them and their weights summed: the green
 // among it outweighs the rest
 vec4 NearGround(ivec2 texel) {
@@ -502,7 +494,9 @@ int ClumpLevel(Clump clump) {
 
 // Each clump is one kind, rolled against the kinds' shares of the ground under it
 int ClumpKind(Clump clump, Ground ground) {
-    return GroundKind(ground, Hash4(clump.cellKey + 53.1).x);
+    float roll = Hash4(clump.cellKey + 53.1).x;
+    vec2 upTo = vec2(ground.kinds.g, ground.kinds.g + ground.kinds.r);
+    return roll < upTo.x ? PLANT_MOSS : (roll < upTo.y ? PLANT_TOWN_GRASS : PLANT_LAWN);
 }
 
 vec3 GroundPoint(Clump clump, Ground ground) {

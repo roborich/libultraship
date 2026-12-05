@@ -1177,7 +1177,7 @@ void PostFxOGL::ReleaseIdleTargets() {
         }
     };
     for (Target* t : { &mOpaqueScene, &mWorldScene, &mLighting, &mLit, &mFog, &mPingA, &mPingB, &mGroundMap, &mFloorMap,
-                       &mMossClumpMap, &mLeafClaims, &mLeafKeep, &mOpaqueCopy, &mGraded, &mAntiAliased }) {
+                       &mCornerMap, &mMossClumpMap, &mLeafClaims, &mLeafKeep, &mOpaqueCopy, &mGraded, &mAntiAliased }) {
         release(*t);
     }
     for (Target& t : mBloomChain) {

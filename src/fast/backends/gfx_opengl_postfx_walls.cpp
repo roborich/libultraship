@@ -45,8 +45,6 @@ static_assert(kPostFxGroundVertexFloats <= kWallCornerTexels * 4);
 constexpr int kWallKeyFloats = 7;
 // Wall triangles whose vine candidates are kept at most, before they are found again
 constexpr size_t kVineCacheTriangles = 8192;
-// How far below its painted height grass at a wall's foot may find its floor
-constexpr float kWallGrassFurthest = 80.0f;
 
 // How far vines reach out of their triangle's bounds: down to the floor they root on, wandering off to the side, and
 // their leaves
@@ -237,8 +235,7 @@ const char* WallShaderDefines() {
         std::to_string(kVineStems) + "\n#define VINE_MAIN_LEAVES " + std::to_string(kVineMainLeaves) +
         "\n#define VINE_BRANCH_LEAVES " + std::to_string(kVineBranchLeaves) + "\n#define IVY_LEAF_VERTS " +
         std::to_string(kIvyLeafVerts) + "\n#define LEAF_CLAIMS_SIZE " + std::to_string(kLeafClaimsSize) +
-        "\n#define WALL_TRIS_WIDTH " + std::to_string(kWallTrisWidth) + "\n#define WALL_GRASS_FURTHEST " +
-        std::to_string(kWallGrassFurthest) + "\n";
+        "\n#define WALL_TRIS_WIDTH " + std::to_string(kWallTrisWidth) + "\n";
     return defines.c_str();
 }
 
@@ -305,29 +302,21 @@ void PostFxOGL::DrawWallPlants(const FramebufferOGL& target, const PostFxFrame& 
     }
 }
 
-// Clumps as far apart as the ground's grass grows them, as far off as it reaches. Blades at a wall's foot root on
-// floors up to kWallGrassFurthest below their spots.
+// Clumps as far apart as the ground's grass grows them, as far off as it reaches, their blades reaching out of their
+// triangles by up to their length
 PostFxOGL::WallPlant PostFxOGL::WallGrassPlant(const PostFxSettings& s) {
-    const float tallest = s.grassHeight * 1.5f;
-    return { kPostFxWallGrass | kPostFxFootGrass, kGrassCell * kGrassCell, s.grassDistance,
-             kWallGrassFurthest + tallest, true };
+    return { kPostFxWallGrass, kGrassCell * kGrassCell, s.grassDistance, s.grassHeight * 1.5f, true };
 }
 
-// Grass on walls is the grass's own. At a wall's foot it roots on the floors' map and takes the ground map's grass,
-// where they are current.
+// Grass on walls is the grass's own. Near a wall's top it finds the ground behind it on the ground map, where that is
+// current.
 void PostFxOGL::SetWallGrassUniforms(Program& p, const PostFxFrame& frame) {
-    const PostFxSettings& s = frame.params->settings;
-    const bool floors = FloorMapCurrent(frame);
-    const bool ground = floors && mGroundMapValid && mGroundMapFloorsVersion == frame.params->floorsVersion;
+    const bool ground = GroundMapCurrent(frame);
     glUniform3fv(p.Loc("uMapCenter"), 1, mGroundMapCenter);
     glUniform1f(p.Loc("uMapHalfSize"), mGroundMapHalfSize);
-    glUniform1f(p.Loc("uHasFloors"), floors ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uHasGroundMap"), ground ? 1.0f : 0.0f);
-    BindTexture(kUnitFloors, floors ? mFloorMap.Color().id : 0);
-    BindTexture(kUnitGroundColor, ground ? mGroundMap.colors[0].id : 0);
     BindTexture(kUnitGroundData, ground ? mGroundMap.colors[1].id : 0);
-    BindTexture(kUnitGroundKinds, ground ? mGroundMap.colors[2].id : 0);
-    SetGrassBladeUniforms(p, s);
+    SetGrassBladeUniforms(p, frame.params->settings);
 }
 
 void PostFxOGL::SetVineUniforms(Program& p, const PostFxFrame& frame) {

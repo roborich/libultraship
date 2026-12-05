@@ -104,11 +104,6 @@ bool AnyWallMossMayGrow(const PostFxFrame& frame) {
     return frame.params->settings.moss && AnyWallBatchGrows(frame, kPostFxWallMoss);
 }
 
-// Grass at a wall's foot roots on the floors' map
-bool AnyFootGrassMayGrow(const PostFxFrame& frame) {
-    return PostFxWantsWallGrass(frame.params->settings) && AnyWallBatchGrows(frame, kPostFxFootGrass);
-}
-
 // A growth map wraps as its texture does
 void SetGrowthWrap(GLuint texture, const uint8_t wrap[2]) {
     glBindTexture(GL_TEXTURE_2D, texture);
@@ -132,8 +127,7 @@ const char* GrassShaderDefines() {
         std::to_string(kGrassThinReach[2]) + ")\n#define FAR_BLADES " + std::to_string(kGrassFarBlades) +
         ".0\n#define FEWER_BLADES vec2(" + std::to_string(kGrassFewerBlades[0]) + ", " +
         std::to_string(kGrassFewerBlades[1]) + ")\n#define THIN_GROWTH " + std::to_string(kGrassThinGrowth) +
-        "\n#define MOSS_KIND " + std::to_string(kPostFxMossKind) + "\n#define VINE_KIND " +
-        std::to_string(kPostFxVineKind) + "\n#define FOOT_GRASS_KIND " + std::to_string(kPostFxFootGrassKind) + "\n";
+        "\n#define MOSS_KIND " + std::to_string(kPostFxMossKind) + "\n";
     return defines.c_str();
 }
 
@@ -144,7 +138,6 @@ const char* GrassShaderDefines() {
 // reason.
 void PostFxOGL::PreparePostFxGrass(const PostFxFrame& frame) {
     mGroundMapValid = false;
-    mFloorMapValid = false;
     mLeafRoom = 0.0f;
     for (MossClumpMapKey::Square& square : mMossClumpMapKey.squares) {
         square.current = false;
@@ -155,8 +148,7 @@ void PostFxOGL::PreparePostFxGrass(const PostFxFrame& frame) {
     const bool ground = frame.groundVertCount > 0 && (AnyGrassMayGrow(frame) || AnyMossMayGrow(frame));
     const bool leaves = WantsLeafRoom(frame);
     const bool wallMoss = AnyWallMossMayGrow(frame);
-    const bool footGrass = AnyFootGrassMayGrow(frame);
-    if (!ground && !leaves && !wallMoss && !footGrass) {
+    if (!ground && !leaves && !wallMoss) {
         return;
     }
     SavedState saved = SaveState();
@@ -167,11 +159,7 @@ void PostFxOGL::PreparePostFxGrass(const PostFxFrame& frame) {
         DrawGrassCorners(frame);
         mGroundMapValid = true;
         mGroundMapFloorsVersion = frame.params->floorsVersion;
-        mFloorMapValid = true;
-    } else if (footGrass && Ready(mFloorProgram)) {
-        mFloorMapValid = RenderFloorMap(frame);
     }
-    mFloorMapFloorsVersion = frame.params->floorsVersion;
     DrawMossClumpMaps(frame, mGroundMapValid && mGroundTiles.anyMoss, wallMoss);
     if (leaves) {
         KeepLeavesApart(frame);
@@ -186,7 +174,7 @@ void PostFxOGL::DrawPostFxGrass(int fbId, const PostFxFrame& frame) {
     if (target == nullptr || frame.params == nullptr) {
         return;
     }
-    const bool ground = mGroundMapValid && mGroundMapFloorsVersion == frame.params->floorsVersion;
+    const bool ground = GroundMapCurrent(frame);
     const bool walls = frame.wallBatchCount > 0;
     const bool flowers = WantsFlowers(frame);
     if (!ground && !walls && !flowers) {
@@ -245,16 +233,6 @@ bool PostFxOGL::EnsureGroundTargets() {
 // The ground around the camera, drawn from straight above: the floors, then the solid ground lying on them, then the
 // overlays laid over it
 bool PostFxOGL::RenderGroundMap(const PostFxFrame& frame) {
-    if (!RenderFloorMap(frame)) {
-        return false;
-    }
-    DrawSolidGround(frame);
-    DrawGroundOverlays(frame);
-    return true;
-}
-
-// The floors around the camera, which the ground map lies on
-bool PostFxOGL::RenderFloorMap(const PostFxFrame& frame) {
     if (!EnsureGroundTargets()) {
         return false;
     }
@@ -263,6 +241,8 @@ bool PostFxOGL::RenderFloorMap(const PostFxFrame& frame) {
     SetPassState();
     glViewport(0, 0, kGroundMapSize, kGroundMapSize);
     DrawFloors(*frame.params);
+    DrawSolidGround(frame);
+    DrawGroundOverlays(frame);
     return true;
 }
 
@@ -286,8 +266,8 @@ void PostFxOGL::DrawGrassCorners(const PostFxFrame& frame) {
     DrawFullscreen(mCornerMap.fbo, kGroundMapSize, kGroundMapSize);
 }
 
-bool PostFxOGL::FloorMapCurrent(const PostFxFrame& frame) const {
-    return mFloorMapValid && mFloorMapFloorsVersion == frame.params->floorsVersion;
+bool PostFxOGL::GroundMapCurrent(const PostFxFrame& frame) const {
+    return mGroundMapValid && mGroundMapFloorsVersion == frame.params->floorsVersion;
 }
 
 // The floors' heights, the highest where they overlap. They are uploaded again only when they change.
