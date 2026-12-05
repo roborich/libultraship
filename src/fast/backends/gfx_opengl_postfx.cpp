@@ -30,20 +30,23 @@ const char* GroundMapFs() {
 }
 
 const char* GrassVs() {
-    static const std::string source = std::string(PostFxShaders::kPlantVsBase) + PostFxShaders::kGrowthCodes +
-                                      PostFxShaders::kGroundPlantsVs + PostFxShaders::kGrassVsMain;
+    static const std::string source = std::string(PostFxShaders::kPlantHash) + PostFxShaders::kPlantVsBase +
+                                      PostFxShaders::kGrowthCodes + PostFxShaders::kGroundPlantsVs +
+                                      PostFxShaders::kGrassVsMain;
     return source.c_str();
 }
 
 const char* GroundMossVs() {
-    static const std::string source = std::string(PostFxShaders::kPlantVsBase) + PostFxShaders::kGrowthCodes +
-                                      PostFxShaders::kGroundPlantsVs + PostFxShaders::kMossVs +
+    static const std::string source = std::string(PostFxShaders::kPlantHash) + PostFxShaders::kPlantVsBase +
+                                      PostFxShaders::kGrowthCodes + PostFxShaders::kGroundPlantsVs +
+                                      PostFxShaders::kMossClumpMapRead + PostFxShaders::kMossVs +
                                       PostFxShaders::kGroundMossVsMain;
     return source.c_str();
 }
 
 const char* WallMossVs() {
-    static const std::string source = std::string(PostFxShaders::kPlantVsBase) + PostFxShaders::kGrowthCodes +
+    static const std::string source = std::string(PostFxShaders::kPlantHash) + PostFxShaders::kPlantVsBase +
+                                      PostFxShaders::kGrowthCodes + PostFxShaders::kMossClumpMapRead +
                                       PostFxShaders::kMossVs + PostFxShaders::kWallPlantsVs +
                                       PostFxShaders::kWallMossVsMain;
     return source.c_str();
@@ -51,8 +54,15 @@ const char* WallMossVs() {
 
 // Vines' shared code, then what a pass does with each plant
 std::string WallVinesVsWith(const char* main) {
-    return std::string(PostFxShaders::kPlantVsBase) + PostFxShaders::kGrowthCodes + PostFxShaders::kWallPlantsVs +
-           PostFxShaders::kWallVinesVsMain + PostFxShaders::kLeafRoomVs + main;
+    return std::string(PostFxShaders::kPlantHash) + PostFxShaders::kPlantVsBase + PostFxShaders::kGrowthCodes +
+           PostFxShaders::kWallPlantsVs + PostFxShaders::kWallVinesVsMain + PostFxShaders::kLeafRoomVs + main;
+}
+
+// Where moss's plants lie in their clumps
+const char* MossClumpMapFs() {
+    static const std::string source =
+        std::string(PostFxShaders::kPlantHash) + PostFxShaders::kMossClumps + PostFxShaders::kMossClumpMapFs;
+    return source.c_str();
 }
 
 const char* WallVinesVs() {
@@ -128,6 +138,7 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uWallTris", kUnitWallTris },
     { "uLeafClaims", kUnitLeafClaims },
     { "uLeafKeep", kUnitLeafKeep },
+    { "uMossClumps", kUnitMossClumps },
     { "uFloors", kUnitFloors },
     { "uGrowth0", kUnitGrowth0 },
     { "uGrowth1", kUnitGrowth1 },
@@ -624,6 +635,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mLeafClaimsProgram{ "leaf_claims", LeafClaimsVs(), PostFxShaders::kLeafClaimsFs, 0, WallShaderDefines() },
       mLeafKeepProgram{ "leaf_keep", LeafKeepVs(), PostFxShaders::kLeafKeepFs, 0, WallShaderDefines() },
       mFloorProgram{ "floor", PostFxShaders::kFloorVs, PostFxShaders::kFloorFs, 0 },
+      mMossClumpMapProgram{ "moss_clump_map", PostFxShaders::kFullscreenVs, MossClumpMapFs(), 0 },
       mSkyProgram{ "sky", PostFxShaders::kFullscreenVs, PostFxShaders::kSkyFs, kCore | kClouds, SkyShaderDefines() },
       mSmoothLightingProgram{ "smooth_lighting", PostFxShaders::kFullscreenVs, PostFxShaders::kSmoothTermsFs,
                               kCore | kTemporal, PostFxShaders::kSmoothLightingDefines },
@@ -656,6 +668,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                  &mLeafClaimsProgram,
                  &mLeafKeepProgram,
                  &mFloorProgram,
+                 &mMossClumpMapProgram,
                  &mSkyProgram,
                  &mSmoothLightingProgram,
                  &mSmoothFogProgram,
@@ -1138,7 +1151,7 @@ void PostFxOGL::ReleaseIdleTargets() {
         }
     };
     for (Target* t : { &mOpaqueScene, &mWorldScene, &mLighting, &mLit, &mFog, &mPingA, &mPingB, &mGroundMap, &mFloorMap,
-                       &mLeafClaims, &mLeafKeep, &mOpaqueCopy, &mGraded, &mAntiAliased }) {
+                       &mMossClumpMap, &mLeafClaims, &mLeafKeep, &mOpaqueCopy, &mGraded, &mAntiAliased }) {
         release(*t);
     }
     for (Target& t : mBloomChain) {

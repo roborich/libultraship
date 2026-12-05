@@ -179,6 +179,15 @@ void main() {
 }
 )";
 
+// Four random values from 0 to 1 at a point, for plants and the passes that place them
+static const char* kPlantHash = R"(
+vec4 Hash4(vec2 p) {
+    vec4 p4 = fract(vec4(p.xyxy) * vec4(0.1031, 0.1030, 0.0973, 0.1099));
+    p4 += dot(p4, p4.wzxy + 33.33);
+    return fract((p4.xxyz + p4.yzzw) * p4.zywx);
+}
+)";
+
 // Plants are triangle strips generated from the vertex id: leaves (blades of grass or of moss) each a strip zigzagging
 // up BLADE_ROWS rows to a point, joined into one strip by repeating each leaf's first and last vertex (BLADE_VERTS in
 // all). BLADE_ROWS, BLADE_VERTS, TILES_PER_DRAW, NO_GROUND, THIN_REACH, THIN_GROWTH, FAR_BLADES and FEWER_BLADES come
@@ -202,12 +211,6 @@ const float GOLDEN_ANGLE = 2.39996;
 const int PLANT_LAWN = 0;
 const int PLANT_TOWN_GRASS = 1;
 const int PLANT_MOSS = 2;
-
-vec4 Hash4(vec2 p) {
-    vec4 p4 = fract(vec4(p.xyxy) * vec4(0.1031, 0.1030, 0.0973, 0.1099));
-    p4 += dot(p4, p4.wzxy + 33.33);
-    return fract((p4.xxyz + p4.yzzw) * p4.zywx);
-}
 
 // Smooth noise, 0 to 1: random values on a lattice of unit cells, blended across each cell
 float ValueNoise(vec2 p) {
@@ -307,7 +310,8 @@ struct Clump {
     vec2 cellKey;
     vec4 hash;
     vec2 root;
-    bool large; // Grows on its own, larger and fuller than the clumps around it
+    bool large;  // Grows on its own, larger and fuller than the clumps around it
+    bool inTile; // Its cell's origin lies in its tile: a tile's last cells may only fill out its count
 };
 
 // The ground under a clump, as the ground map has it, and how it grows plants
@@ -321,15 +325,18 @@ struct Ground {
     float fullness; // How large they grow
 };
 
-// The clump's cell, from the tile it lies in, and where in the cell it roots. A cell is the same clump whichever
-// stride draws it.
+// The clump's cell, counted on from the first cell of the world's grid the stride draws in its tile, and where in the
+// cell it roots. A cell is the same clump whichever stride draws it.
 Clump ClumpAt(int index) {
     int cellsPerTile = uTileCells * uTileCells;
     int cellIndex = index % cellsPerTile;
-    vec2 cell = vec2(cellIndex % uTileCells, cellIndex / uTileCells) * float(uCellStride);
-    vec2 cellOrigin = uTiles[index / cellsPerTile] + cell * uCell;
+    vec2 tile = uTiles[index / cellsPerTile];
+    float stride = float(uCellStride);
+    vec2 first = ceil(tile / (uCell * stride) - 0.001) * stride;
     Clump c;
-    c.cellKey = floor(cellOrigin / uCell + 0.5);
+    c.cellKey = first + vec2(cellIndex % uTileCells, cellIndex / uTileCells) * stride;
+    vec2 cellOrigin = c.cellKey * uCell;
+    c.inTile = all(lessThan(cellOrigin, tile + TILE_SIZE - 0.001));
     c.hash = Hash4(c.cellKey);
     c.root = cellOrigin + c.hash.xy * uCell;
     c.large = uLargeKeep > 0.0 && Hash4(c.cellKey + 91.7).x < uLargeKeep;
@@ -497,7 +504,8 @@ void main() {
     // Large clumps grow wherever the ground is grassy, however sparse the grass around them. The large clumps' own
     // grid grows nothing else. Moss draws in a pass of its own.
     bool grows = clump.large ? ground.fill >= 0.5 : uLargeKeep == 0.0 && clump.hash.z < uDensity * ground.chance;
-    if (!found || !grows || kind == PLANT_MOSS || reachFade <= 0.0 || blade >= BladeCount(dist, clump.large)) {
+    if (!found || !clump.inTile || !grows || kind == PLANT_MOSS || reachFade <= 0.0 ||
+        blade >= BladeCount(dist, clump.large)) {
         Collapse();
         return;
     }
@@ -535,6 +543,122 @@ void main() {
 }
 )";
 
+// Moss grows in clumps. Spots on a grid of cells an average clump across, each set off from its cell's middle, grow a
+// clump at a chance, the one at which the clumps cover the share of the surface it gives (ClumpChance); a plant grows
+// where it lies in any clump, so clumps that touch grow as one. Each clump has a shape of its own: oblong some way, its
+// outline wavering in and out. As the chance nears 1 every spot also grows a round clump that swells to fill the gaps,
+// so a surface that grows moss fully is covered. A spot grows its clump at chances above its hash's w, so where a point
+// lies in the clumps is the lowest chances at which it does. Measured in cells: clumps reach out at most CLUMP_FILL,
+// nearer than any spot more than a cell away.
+static const char* kMossClumps = R"(
+uniform float uMossClumpSpan; // World units across an average clump
+
+const float CLUMP_JITTER = 0.3;
+const vec2 CLUMP_RADII = vec2(0.4, 0.6);
+const float CLUMP_LONGEST = 2.2; // How many times longer than wide the most oblong clumps grow
+const vec2 CLUMP_LOBES = vec2(0.08, 0.07); // How far the outline wavers in and out, three times and five times around
+const vec2 CLUMP_FILLING = vec2(0.6, 1.0); // The chance over which the round clumps swell...
+const float CLUMP_FILL = 1.2;               // ...to this radius
+// The furthest a shaped clump reaches from its spot
+const float CLUMP_FURTHEST = CLUMP_RADII.y * sqrt(CLUMP_LONGEST) * (1.0 + 1.415 * (CLUMP_LOBES.x + CLUMP_LOBES.y));
+// Plants this far in from a clump's edge, as a share of its size, grow full; nearer the edge they shrink (MossGrowth).
+// A fully covered surface has no edge.
+const float CLUMP_RIM = 0.35;
+
+// How far its outline wavers out at a direction from its middle, given as the cosine and sine of its angle: three
+// lobes and five, each of a strength and turn of its own (waves, as cosine and sine parts, from -1 to 1)
+float ClumpOutline(vec2 dir, vec4 waves) {
+    float c = dir.x, s = dir.y;
+    vec2 three = vec2(c * (4.0 * c * c - 3.0), s * (3.0 - 4.0 * s * s));
+    vec2 five = vec2(c * (16.0 * c * c * c * c - 20.0 * c * c + 5.0), s * (16.0 * s * s * s * s - 20.0 * s * s + 5.0));
+    return 1.0 + CLUMP_LOBES.x * dot(three, waves.xy) + CLUMP_LOBES.y * dot(five, waves.zw);
+}
+
+// How far a point this far off a spot lies into the spot's shaped clump, as a share of the way from its edge to its
+// middle: below 0 outside it. The spot's hash picks its shape: which way it is oblong and how much, its size, and
+// its outline's lobes.
+float ClumpShapeDepth(vec2 offset, vec4 h) {
+    vec4 g = fract(h.zwxy * vec4(17.13, 31.71, 23.37, 13.91) + h.wxyz * 7.3);
+    vec4 waves = fract(g.yxwz * vec4(11.3, 19.7, 29.1, 37.9) + h.xzyw) * 2.0 - 1.0;
+    vec2 axis = vec2(cos(h.z * 6.2832), sin(h.z * 6.2832));
+    float stretch = sqrt(mix(1.0, CLUMP_LONGEST, g.x));
+    vec2 local = vec2(dot(offset, axis), dot(offset, vec2(-axis.y, axis.x))) * vec2(1.0 / stretch, stretch);
+    float dist = length(local);
+    float outline = ClumpOutline(local / max(dist, 1e-4), waves);
+    return 1.0 - dist / (mix(CLUMP_RADII.x, CLUMP_RADII.y, g.y) * outline);
+}
+
+// The lowest chance at which a spot's round clump reaches out this far, as a share of CLUMP_FILL: the smoothstep it
+// swells by, turned around. 2 for never.
+float FillChance(float reach) {
+    if (reach >= 1.0) {
+        return 2.0;
+    }
+    return mix(CLUMP_FILLING.x, CLUMP_FILLING.y, 0.5 - sin(asin(1.0 - 2.0 * reach) / 3.0));
+}
+
+// Where a point lies in the clumps: the lowest chance at which it lies in one (x), and at which it lies deep enough in
+// one to grow full (y), and how far into the rim it lies in the shaped clump it grows in first (z, 0 to 1)
+vec3 MossClumpChances(vec2 at) {
+    vec2 p = at / uMossClumpSpan;
+    vec2 home = floor(p);
+    vec3 chances = vec3(2.0, 2.0, 0.0);
+    for (int i = 0; i < 9; i++) {
+        vec2 cell = home + vec2(i % 3 - 1, i / 3 - 1);
+        vec4 h = Hash4(cell + 0.37);
+        vec2 offset = p - (cell + 0.5 + (h.xy - 0.5) * 2.0 * CLUMP_JITTER);
+        float dist = length(offset);
+        if (dist >= max(CLUMP_FURTHEST, CLUMP_FILL)) {
+            continue;
+        }
+        float shaped = dist < CLUMP_FURTHEST ? ClumpShapeDepth(offset, h) : -1.0;
+        float grows = max(h.w, shaped > 0.0 ? 0.0 : FillChance(dist / CLUMP_FILL));
+        float full = max(h.w, shaped >= CLUMP_RIM ? 0.0 : FillChance(dist / (CLUMP_FILL * (1.0 - CLUMP_RIM))));
+        if (grows < chances.x) {
+            chances.xz = vec2(grows, clamp(shaped / CLUMP_RIM, 0.0, 1.0));
+        }
+        chances.y = min(chances.y, full);
+    }
+    return chances;
+}
+)";
+
+// A square of the clump map: for each cell from uOrigin on (on a grid uCell apart), one texel at its cell modulo the
+// square's uSize, where the cell's plant's root lies in the clumps, or where its middle does
+static const char* kMossClumpMapFs = R"(
+uniform vec2 uOrigin;
+uniform float uSize;
+uniform float uCell;
+uniform float uSquare; // Which square, along the map
+uniform float uAtRoots;
+layout(location = 0) out vec4 oChances;
+void main() {
+    vec2 texel = floor(gl_FragCoord.xy) - vec2(uSquare * uSize, 0.0);
+    vec2 cellKey = uOrigin + mod(texel - uOrigin, uSize);
+    vec2 within = uAtRoots > 0.5 ? Hash4(cellKey).xy : vec2(0.5);
+    oChances = vec4(min(MossClumpChances((cellKey + within) * uCell), 1.0), 0.0);
+}
+)";
+
+// Where moss's plants lie in their clumps, from the clump map's squares (as MossClumpSquare orders them), each holding
+// the cells from its origin on, at each cell modulo its size
+static const char* kMossClumpMapRead = R"(
+uniform sampler2D uMossClumps;
+uniform vec2 uMossClumpOrigins[MOSS_CLUMP_SQUARES];
+uniform float uMossClumpCell; // World units between the cells
+
+// The lowest chances at which a cell's plant grows in its clumps, as MossClumpChances gives them; false where the
+// square doesn't hold the cell
+bool MossClumpCell(int square, vec2 cellKey, out vec3 chances) {
+    float size = float(textureSize(uMossClumps, 0).y);
+    vec2 along = cellKey - uMossClumpOrigins[square];
+    bool held = all(greaterThanEqual(along, vec2(0.0))) && all(lessThan(along, vec2(size)));
+    ivec2 texel = ivec2(mod(cellKey, size)) + ivec2(square * int(size), 0);
+    chances = held ? texelFetch(uMossClumps, texel, 0).rgb : vec3(1.0);
+    return held;
+}
+)";
+
 // Moss: short blades standing off whatever surface it grows from, a few to a clump, fanning out from it and swaying in
 // the wind. Each is narrow at its base and widens to an end split in two flat tips. Its strip runs over its outline,
 // along and across it as shares of its length: the left tip's outer and inner corners, the base's left side, the notch
@@ -542,6 +666,20 @@ void main() {
 static const char* kMossVs = R"(
 uniform vec2 uMoss; // Coverage and size
 uniform float uMossWind;
+
+// Plants near a clump's edge shrink to this
+const float CLUMP_RIM_SIZE = 0.55;
+// The share of a surface covered over which the rims grow full too, as the gaps between clumps close
+const vec2 CLUMP_CLOSING = vec2(0.5, 1.0);
+// The chance at which the clumps cover a share of a surface, at shares 0, 0.1, ... 1: measured by simulating
+// MossClumpChances over many cells, so it needs measuring again when the clumps change
+const float CLUMP_CHANCE_FOR_SHARE[11] = float[](0.0, 0.129, 0.26, 0.4, 0.543, 0.69, 0.77, 0.79, 0.807, 0.829, 0.918);
+
+float ClumpChance(float share) {
+    float at = clamp(share, 0.0, 1.0) * 10.0;
+    int i = min(int(at), 9);
+    return mix(CLUMP_CHANCE_FOR_SHARE[i], CLUMP_CHANCE_FOR_SHARE[i + 1], at - float(i));
+}
 
 const vec2 MOSS_SHAPE[7] = vec2[7](vec2(0.95, -0.28), vec2(1.0, -0.07), vec2(0.0, -0.05), vec2(0.72, 0.0),
                                    vec2(0.0, 0.05), vec2(1.0, 0.07), vec2(0.95, 0.28));
@@ -593,29 +731,40 @@ void MossBlade(vec3 root, vec3 n, vec3 light, vec2 seed, vec4 clumpHash, int bla
     Emit(pos, light * MOSS_TONES[int(r.z < 0.5)] * tint * shade, LeafNormal(across, tangent, side, pos, n, 0.4));
 }
 
-// Whether a clump grows, by its hash, where the surface gives clumps this chance and fullness, and how large
-void MossGrowth(float chance, float fullness, float hash, out bool grows, out float size) {
-    grows = hash < uMoss.x * chance;
-    size = uMoss.y * fullness;
+// Whether a plant grows, where its clumps let it grow at the lowest chances in clumpChances (as MossClumpChances gives
+// them) and the surface gives moss this share and fullness, and how large
+void MossGrowth(vec3 clumpChances, float share, float fullness, out bool grows, out float size) {
+    share *= uMoss.x;
+    float clumpChance = ClumpChance(share);
+    grows = clumpChance > clumpChances.x || share >= 1.0;
+    float full = clumpChance > clumpChances.y ? 1.0 : smoothstep(0.0, 1.0, clumpChances.z);
+    full = max(full, smoothstep(CLUMP_CLOSING.x, CLUMP_CLOSING.y, share));
+    size = uMoss.y * fullness * mix(CLUMP_RIM_SIZE, 1.0, full);
 }
 )";
 
-// Moss on the ground map: the clumps its share gives it
+// Moss on the ground map: the plants its share gives it, in their clumps; none grow in cells the clump map doesn't hold
 static const char* kGroundMossVsMain = R"(
 void main() {
     Clump clump = ThisClump();
     float reachFade = ThinScale(ClumpLevel(clump), distance(clump.root, uEye.xz));
     Ground ground;
     bool found = GroundUnder(clump.root, ground);
-    vec3 root = GroundPoint(clump, ground);
-    bool grows;
-    float size;
-    MossGrowth(ground.chance, ground.fullness, clump.hash.z, grows, size);
-    if (!found || ClumpKind(clump, ground) != PLANT_MOSS || !grows || reachFade <= 0.0) {
+    vec3 chances;
+    if (!found || !clump.inTile || ClumpKind(clump, ground) != PLANT_MOSS || reachFade <= 0.0 ||
+        !MossClumpCell(MOSS_CLUMP_GROUND, clump.cellKey, chances)) {
         Collapse();
         return;
     }
-    MossBlade(root, GroundNormal(ground), GroundColor(ground), clump.cellKey, clump.hash, ThisLeaf(), size * reachFade);
+    bool grows;
+    float size;
+    MossGrowth(chances, ground.chance, ground.fullness, grows, size);
+    if (!grows) {
+        Collapse();
+        return;
+    }
+    MossBlade(GroundPoint(clump, ground), GroundNormal(ground), GroundColor(ground), clump.cellKey, clump.hash,
+              ThisLeaf(), size * reachFade);
 }
 )";
 

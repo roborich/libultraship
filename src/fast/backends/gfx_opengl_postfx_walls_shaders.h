@@ -132,6 +132,17 @@ int WallClumpLevel(int clump) {
     return (clump & 3) == 0 ? 2 : ((clump & 1) == 0 ? 1 : 0);
 }
 
+// The clump map's square that holds a wall's plants, by the axis it faces most along
+int WallSquare(vec3 n) {
+    vec3 a = abs(n);
+    return a.x >= a.y && a.x >= a.z ? MOSS_CLUMP_WALL_X : (a.z >= a.y ? MOSS_CLUMP_WALL_Z : MOSS_CLUMP_WALL_Y);
+}
+
+// Where a point lies on its square's world plane, so a wall's triangles share one grid of clumps
+vec2 OnSquare(vec3 pos, int square) {
+    return square == MOSS_CLUMP_WALL_X ? pos.zy : (square == MOSS_CLUMP_WALL_Z ? pos.xy : pos.xz);
+}
+
 void main() {
     WallSpot spot;
     int clump;
@@ -141,10 +152,15 @@ void main() {
     }
     float amount = WallAmount(spot, KIND_MOSS);
     float reachFade = ThinScale(WallClumpLevel(clump), distance(spot.root, uEye));
-    bool grows;
+    int square = WallSquare(spot.normal);
+    vec3 chances;
+    bool grows = amount > 0.0 && reachFade > 0.0 &&
+                 MossClumpCell(square, floor(OnSquare(spot.root, square) / uMossClumpCell), chances);
     float size;
-    MossGrowth(amount, Fullness(amount), spot.hash.z, grows, size);
-    if (!grows || reachFade <= 0.0) {
+    if (grows) {
+        MossGrowth(chances, amount, Fullness(amount), grows, size);
+    }
+    if (!grows) {
         Collapse();
         return;
     }

@@ -293,9 +293,15 @@ class PostFxOGL final : public PostFxBackend {
     void SetGroundMossUniforms(Program& p, const PostFxFrame& frame);
     void SetGrassUniforms(Program& p, const PostFxFrame& frame);
     struct GrassTileGroup;
-    void DrawTileGroups(Program& p, const std::vector<GrassTileGroup>& groups, int tileCells, float cell);
+    void DrawTileGroups(Program& p, const std::vector<GrassTileGroup>& groups, float cell);
     void DrawLargeClumps(Program& p, const PostFxSettings& s);
     void DrawGrassTiles(Program& p, const std::vector<float>& tiles, int tileCells, int clumpVerts);
+    // Where moss's plants lie in their clumps, in gfx_opengl_postfx_moss.cpp
+    void DrawMossClumpMaps(const PostFxFrame& frame, bool ground, bool walls);
+    void DrawMossClumpSquare(int square, const float eye[3]);
+    void DrawMossClumpCells(int square, int axis, float from, float to);
+    bool MossClumpsCurrent(bool walls, const PostFxSettings& s) const;
+    void BindMossClumps(Program& p);
     static std::vector<float>& GroupFor(std::vector<GrassTileGroup>& groups, int stride, int blades);
     static void ClearTileGroups(std::vector<GrassTileGroup>& groups);
     static bool AnyTiles(const std::vector<GrassTileGroup>& groups);
@@ -383,13 +389,14 @@ class PostFxOGL final : public PostFxBackend {
     Program mLeafClaimsProgram;
     Program mLeafKeepProgram;
     Program mFloorProgram;
+    Program mMossClumpMapProgram;
     Program mSkyProgram;
     Program mSmoothLightingProgram;
     Program mSmoothFogProgram;
     Program mTaaProgram;
     Program mFxaaProgram;
     Program mSharpenProgram;
-    std::array<Program*, 30> mPrograms;
+    std::array<Program*, 31> mPrograms;
 
     GLuint mVao = 0;
     Texture mNoise;
@@ -491,6 +498,22 @@ class PostFxOGL final : public PostFxBackend {
     Target mGroundMap;
     // The scene's grass floors from straight above: their height, under the ground map's center
     Target mFloorMap;
+    // Where moss's plants within reach lie in their clumps, worked out once for each instead of by each of its
+    // vertices: a square of texels for the ground's plants, one at each one's root, then one for each world plane
+    // walls' plants lie nearest, which read the texel they lie in. Each square's cells wrap around it, each at its cell
+    // modulo its size, so as the camera moves only the cells coming into reach are drawn.
+    Target mMossClumpMap;
+    struct MossClumpMapKey {
+        float cell = 0.0f; // On a grid of cells this many world units apart
+        float span = 0.0f; // With clumps this many world units across
+        int size = 0;      // Texels along a square's side
+        struct Square {
+            bool held = false;    // Holds the cells from origin on
+            bool current = false; // Drawn for this frame's camera
+            float origin[2] = {}; // The first cell it holds along each side
+        };
+        std::array<Square, 4> squares; // As MossClumpSquare orders them
+    } mMossClumpMapKey;
     Target mLeafClaims;     // Where the leaves near enough to grow claim room, the strongest in each cell
     Target mLeafKeep;       // Whether the leaf holding each claim map texel keeps its room
     float mLeafRoom = 0.0f; // The room the maps were made for, 0 where there are none

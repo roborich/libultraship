@@ -5,6 +5,7 @@
 #include "fast/postfx.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace Fast {
 
@@ -23,12 +24,15 @@ constexpr int kGrassClumpsPerInstance = 16;
 constexpr float kGrassThinReach[3] = { 0.5f, 0.75f, 1.0f };
 constexpr int kGrassMaxStride = 4;
 static_assert((kGrassTileCells / kGrassMaxStride) * (kGrassTileCells / kGrassMaxStride) % kGrassClumpsPerInstance == 0);
-// Moss grows on a finer grid in the same tiles, a few blades a clump
-constexpr int kMossTileCells = 32;
+// Moss grows a few blades a plant, on a finer grid in the same tiles, its spacing a setting. Its plants are the grid's
+// clumps; its own clumps are groups of them.
 constexpr int kMossLeaves = 4;
+constexpr float kMossSpacingRange[2] = { 1.0f, 8.0f };
 // How far moss stands off its surface, for the largest it's set to grow, grown to fill in as finer levels thin out
 constexpr float kMossTallestScale = 2.0f;
-static_assert((kMossTileCells / kGrassMaxStride) * (kMossTileCells / kGrassMaxStride) % kGrassClumpsPerInstance == 0);
+// A tile's cells along a side round up to a multiple of this, so the clumps of a tile divide evenly among its instances
+constexpr int kTileCellsMultiple = 4;
+static_assert(kTileCellsMultiple * kTileCellsMultiple % kGrassClumpsPerInstance == 0);
 // Moss's blades run their strip over an outline of seven points
 static_assert(kGrassBladeVerts - 2 == 7);
 
@@ -39,6 +43,26 @@ inline int StrideAt(float dist, float reach) {
         stride *= 2;
     }
     return stride;
+}
+
+// The cells along a tile's side a stride draws, on a grid of cells this many world units apart: every cell of the grid
+// whose origin lies in the tile, then any left over to fill out the multiple, which grow nothing
+inline int TileCellsAt(float cell, int stride) {
+    const int cells = (int)std::ceil(kGrassTileSize / (cell * stride) - 1e-3f);
+    return (cells + kTileCellsMultiple - 1) / kTileCellsMultiple * kTileCellsMultiple;
+}
+
+// The moss clump map's squares, side by side: the ground's plants', then walls' on the world plane nearest theirs, by
+// the axis they face most along
+enum MossClumpSquare { kMossClumpGround, kMossClumpWallX, kMossClumpWallZ, kMossClumpWallY, kMossClumpSquares };
+
+inline float MossSpacing(const PostFxSettings& s) {
+    return std::clamp(s.mossSpacing, kMossSpacingRange[0], kMossSpacingRange[1]);
+}
+
+// World units across an average clump of moss
+inline float MossClumpSpan(const PostFxSettings& s) {
+    return std::max(s.mossClumpSize, 1.0f) * MossSpacing(s);
 }
 
 inline float MossReach(const PostFxSettings& s) {

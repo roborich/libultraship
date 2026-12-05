@@ -15,8 +15,6 @@ namespace Fast {
 
 namespace {
 
-// Moss on walls: a clump to about every cell's area of a triangle, scattered evenly over it
-constexpr float kWallMossCellArea = (kGrassTileSize / kMossTileCells) * (kGrassTileSize / kMossTileCells);
 // Vines: a spot that may root an ivy plant to about every cell's area of a triangle. Each is kVineStems stems (the main
 // one and its branches) of kVineRows rows, then its leaves, every one a triangle strip.
 constexpr float kVineCellArea = 16.0f * 16.0f;
@@ -245,13 +243,15 @@ bool PostFxOGL::WantsLeafRoom(const PostFxFrame& frame) {
 // Moss and vines on the walls within their reach that show in the camera's view
 void PostFxOGL::DrawWallPlants(const FramebufferOGL& target, const PostFxFrame& frame) {
     const PostFxSettings& s = frame.params->settings;
-    const WallPlant moss = { kPostFxWallMoss, kWallMossCellArea, MossReach(s), MossTallest(s), true };
+    // Moss: a plant to about every cell's area of a triangle, scattered evenly over it
+    const float mossCellArea = MossSpacing(s) * MossSpacing(s);
+    const WallPlant moss = { kPostFxWallMoss, mossCellArea, MossReach(s), MossTallest(s), true };
     const WallPlant vines = VinePlant(s);
     for (WallInstances* instances : { &mWallMoss, &mWallVines }) {
         instances->clumps.clear();
         instances->draws.clear();
     }
-    if (s.moss && Ready(mWallMossProgram)) {
+    if (s.moss && Ready(mWallMossProgram) && MossClumpsCurrent(true, s)) {
         FindWallInstances(frame, moss.flag, mWallMoss, [&](int tri) { AddWallClumps(frame, tri, moss, mWallMoss); });
     }
     if (s.vines && Ready(mWallVinesProgram)) {
@@ -271,6 +271,7 @@ void PostFxOGL::DrawWallPlants(const FramebufferOGL& target, const PostFxFrame& 
         SetPlantUniforms(mWallMossProgram, frame, moss.reach);
         SetMossUniforms(mWallMossProgram, frame);
         SetWallLightUniforms(mWallMossProgram, frame);
+        BindMossClumps(mWallMossProgram);
         DrawWallInstances(mWallMossProgram, frame, mWallMoss, kMossLeaves * kGrassBladeVerts, kGrassClumpsPerInstance);
     }
     if (!mWallVines.clumps.empty()) {

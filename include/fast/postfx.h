@@ -150,7 +150,9 @@ typedef struct PostFxSettings {
     float grassDistance;       // World units from the camera that grass reaches
     uint8_t moss;              // Moss growing where growth maps ask, and on grass in scenes that grow it instead
     float mossDistance;        // World units from the camera that it reaches
-    float mossCoverage;        // Share of the surface it may grow on that grows a clump, 0 to 1
+    float mossCoverage;        // Share of the surface it may grow on that its clumps cover, 0 to 1
+    float mossClumpSize;       // Plants across an average clump
+    float mossSpacing;         // World units between neighbouring plants
     float mossSize;            // World units its blades stand
     float mossWind;            // How far the wind sways its blades, 0 for still
     uint8_t vines;             // Vines climbing walls where growth maps ask

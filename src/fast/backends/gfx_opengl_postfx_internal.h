@@ -78,6 +78,7 @@ enum PostFxTextureUnit {
     kUnitWallTris = kUnitPointShadow,
     kUnitLeafClaims = kUnitCloud,
     kUnitLeafKeep = kUnitWindowMap,
+    kUnitMossClumps = kUnitFog,
     // The temporal passes' own textures, on units their programs read nothing else from
     kUnitTerm0 = kUnitLight,
     kUnitTerm1 = kUnitBounce,
