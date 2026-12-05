@@ -36,25 +36,32 @@ bool DrawsWithDefaultShader(const ColorCombiner* comb) {
 // Ground this steep or steeper is a slope grass doesn't take to
 constexpr float kMinGroundUp = 0.5f;
 
-// A triangle's facing from its lit vertices' normals, or else from its winding: the game's front faces turn
-// counter-clockwise
+// A triangle's normal from its winding: the game's front faces turn counter-clockwise. Not unit length.
+void FaceNormal(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3, float n[3]) {
+    float a[3], b[3];
+    for (int j = 0; j < 3; j++) {
+        a[j] = v2->world[j] - v1->world[j];
+        b[j] = v3->world[j] - v1->world[j];
+    }
+    n[0] = a[1] * b[2] - a[2] * b[1];
+    n[1] = a[2] * b[0] - a[0] * b[2];
+    n[2] = a[0] * b[1] - a[1] * b[0];
+}
+
+// How far a triangle faces up, from its shape: the game lights some walls as if they faced up, so its vertices'
+// normals only say which side is its front, where they're lit
 float UpFacing(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3) {
     float n[3];
+    FaceNormal(v1, v2, v3, n);
+    float lit = 0.0f;
     for (int j = 0; j < 3; j++) {
-        n[j] = v1->normal[j] + v2->normal[j] + v3->normal[j];
+        lit += n[j] * (v1->normal[j] + v2->normal[j] + v3->normal[j]);
     }
-    if (n[0] == 0.0f && n[1] == 0.0f && n[2] == 0.0f) {
-        float a[3], b[3];
-        for (int j = 0; j < 3; j++) {
-            a[j] = v2->world[j] - v1->world[j];
-            b[j] = v3->world[j] - v1->world[j];
-        }
-        n[0] = a[1] * b[2] - a[2] * b[1];
-        n[1] = a[2] * b[0] - a[0] * b[2];
-        n[2] = a[0] * b[1] - a[1] * b[0];
+    const float len = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (len == 0.0f) {
+        return 0.0f;
     }
-    float len = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-    return len > 0.0f ? n[1] / len : 0.0f;
+    return lit < 0.0f ? -n[1] / len : n[1] / len;
 }
 
 // How the game's combiner mixes and tints the ground's textures, for the forms rooms draw their ground with: one
