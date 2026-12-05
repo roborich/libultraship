@@ -78,6 +78,7 @@ enum PostFxTextureUnit {
     kUnitWallTris = kUnitPointShadow,
     kUnitLeafClaims = kUnitCloud,
     kUnitLeafKeep = kUnitWindowMap,
+    kUnitFlowers = kUnitCloud,
     kUnitMossClumps = kUnitFog,
     // The temporal passes' own textures, on units their programs read nothing else from
     kUnitTerm0 = kUnitLight,
@@ -101,6 +102,8 @@ void PostFxSetAnisotropy(float wanted);
 const char* GrassShaderDefines();
 // ...and the vines' layout, for the shaders of plants on walls
 const char* WallShaderDefines();
+// ...and the flowers', placed as plants on walls are
+const char* FlowerShaderDefines();
 // The layout and constants the window shaders are compiled with
 const char* WindowShaderDefines();
 

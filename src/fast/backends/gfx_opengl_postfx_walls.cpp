@@ -55,17 +55,17 @@ float VinePad(const PostFxSettings& s) {
     return s.vineHeight + s.vineLeafSize * 1.5f;
 }
 
-// A wall triangle as captured: its corners, its area and which way it faces
+// A wall or ground triangle as captured: its corners, its area and which way it faces
 struct WallTriangle {
     const float* corners[3];
     float area;
     float normal[3];
 };
 
-WallTriangle WallTriangleOf(const PostFxFrame& frame, int tri) {
+WallTriangle TriangleOf(const float* verts, int tri) {
     WallTriangle t;
     for (int k = 0; k < 3; k++) {
-        t.corners[k] = frame.wallVerts + ((size_t)tri * 3 + k) * kPostFxGroundVertexFloats;
+        t.corners[k] = verts + ((size_t)tri * 3 + k) * kPostFxGroundVertexFloats;
     }
     float ab[3], ac[3];
     for (int j = 0; j < 3; j++) {
@@ -80,6 +80,10 @@ WallTriangle WallTriangleOf(const PostFxFrame& frame, int tri) {
         t.normal[j] = length > 0.0f ? cross[j] / length : 0.0f;
     }
     return t;
+}
+
+WallTriangle WallTriangleOf(const PostFxFrame& frame, int tri) {
+    return TriangleOf(frame.wallVerts, tri);
 }
 
 // Whether the triangle, its bounds widened by pad, lies within reach of the eye, and how far off squared
@@ -257,15 +261,16 @@ void PostFxOGL::DrawWallPlants(const FramebufferOGL& target, const PostFxFrame& 
         instances->draws.clear();
     }
     if (s.moss && Ready(mWallMossProgram) && MossClumpsCurrent(true, s)) {
-        FindWallInstances(frame, moss.flag, mWallMoss, [&](int tri) { AddWallClumps(frame, tri, moss, mWallMoss); });
+        FindPlantInstances(frame.wallBatches, frame.wallBatchCount, moss.flag, mWallMoss,
+                           [&](int tri) { AddClumps(frame, frame.wallVerts, tri, moss, mWallMoss); });
     }
     if (s.vines && Ready(mWallVinesProgram)) {
         UpdateVineSpots(frame);
         AddVineInstances(mVineSpots, mWallVines);
     }
     if (PostFxWantsWallGrass(s) && Ready(mWallGrassProgram) && FloorMapCurrent(frame)) {
-        FindWallInstances(frame, grass.flag, mWallGrass,
-                          [&](int tri) { AddWallClumps(frame, tri, grass, mWallGrass); });
+        FindPlantInstances(frame.wallBatches, frame.wallBatchCount, grass.flag, mWallGrass,
+                           [&](int tri) { AddClumps(frame, frame.wallVerts, tri, grass, mWallGrass); });
     }
     if (mWallMoss.clumps.empty() && mWallVines.clumps.empty() && mWallGrass.clumps.empty()) {
         return;
@@ -281,7 +286,8 @@ void PostFxOGL::DrawWallPlants(const FramebufferOGL& target, const PostFxFrame& 
         SetMossUniforms(mWallMossProgram, frame);
         SetWallLightUniforms(mWallMossProgram, frame);
         BindMossClumps(mWallMossProgram);
-        DrawWallInstances(mWallMossProgram, frame, mWallMoss, kMossLeaves * kGrassBladeVerts, kGrassClumpsPerInstance);
+        DrawPlantInstances(mWallMossProgram, frame.wallBatches, mWallMoss, kMossLeaves * kGrassBladeVerts,
+                           kGrassClumpsPerInstance);
     }
     if (!mWallVines.clumps.empty()) {
         SetPlantUniforms(mWallVinesProgram, frame, vines.reach);
@@ -290,14 +296,14 @@ void PostFxOGL::DrawWallPlants(const FramebufferOGL& target, const PostFxFrame& 
         BindTexture(kUnitLeafClaims, mLeafClaims.Color().id);
         BindTexture(kUnitLeafKeep, mLeafKeep.Color().id);
         SetWallLightUniforms(mWallVinesProgram, frame);
-        DrawWallInstances(mWallVinesProgram, frame, mWallVines, kVineVerts, 1);
+        DrawPlantInstances(mWallVinesProgram, frame.wallBatches, mWallVines, kVineVerts, 1);
     }
     if (!mWallGrass.clumps.empty()) {
         SetPlantUniforms(mWallGrassProgram, frame, grass.reach);
         SetWallGrassUniforms(mWallGrassProgram, frame);
         SetWallLightUniforms(mWallGrassProgram, frame);
-        DrawWallInstances(mWallGrassProgram, frame, mWallGrass, kWallGrassBlades * kGrassBladeVerts,
-                          kGrassClumpsPerInstance);
+        DrawPlantInstances(mWallGrassProgram, frame.wallBatches, mWallGrass, kWallGrassBlades * kGrassBladeVerts,
+                           kGrassClumpsPerInstance);
     }
 }
 
@@ -338,13 +344,13 @@ void PostFxOGL::SetWallLightUniforms(Program& p, const PostFxFrame& frame) {
     glUniform1f(p.Loc("uOnWall"), 1.0f);
 }
 
-// The program's uniforms are set; its instances go to the bound buffer and draw a wall batch at a time
-void PostFxOGL::DrawWallInstances(Program& p, const PostFxFrame& frame, const WallInstances& instances, int clumpVerts,
-                                  int clumpsPerInstance) {
+// The program's uniforms are set; its instances go to the bound buffer and draw a batch at a time
+void PostFxOGL::DrawPlantInstances(Program& p, const PostFxGroundBatch* batches, const WallInstances& instances,
+                                   int clumpVerts, int clumpsPerInstance) {
     glUniform1i(p.Loc("uClumpVerts"), clumpVerts);
     glBufferData(GL_ARRAY_BUFFER, instances.clumps.size() * sizeof(int32_t), instances.clumps.data(), GL_STREAM_DRAW);
     for (const WallDraw& draw : instances.draws) {
-        const PostFxGroundMaterial& material = frame.wallBatches[draw.batch].material;
+        const PostFxGroundMaterial& material = batches[draw.batch].material;
         BindGrowthMaps(p, material);
         // Grass on walls takes its wall's colors
         BindTexture(kUnitGroundTex0, material.textures[0]);
@@ -357,29 +363,11 @@ void PostFxOGL::DrawWallInstances(Program& p, const PostFxFrame& frame, const Wa
     }
 }
 
-// The instances that draw a plant on the wall batches whose growth maps grow it, each triangle's added by add
-template <typename AddTriangle>
-void PostFxOGL::FindWallInstances(const PostFxFrame& frame, uint8_t flag, WallInstances& out, AddTriangle add) {
-    for (size_t b = 0; b < frame.wallBatchCount; b++) {
-        const PostFxGroundBatch& batch = frame.wallBatches[b];
-        if ((batch.material.wallPlants & flag) == 0) {
-            continue;
-        }
-        const size_t firstInstance = out.clumps.size() / 4;
-        for (size_t v = batch.firstVert; v + 2 < batch.firstVert + batch.vertCount; v += 3) {
-            add((int)(v / 3));
-        }
-        const size_t instances = out.clumps.size() / 4 - firstInstance;
-        if (instances > 0) {
-            out.draws.push_back({ b, firstInstance, instances });
-        }
-    }
-}
-
-// A wall triangle's clumps within reach that show: every one, or for plants that thin out, every second or fourth
-// further off
-void PostFxOGL::AddWallClumps(const PostFxFrame& frame, int tri, const WallPlant& plant, WallInstances& out) {
-    const WallTriangle t = WallTriangleOf(frame, tri);
+// A triangle's clumps within reach that show: every one, or for plants that thin out, every second or fourth further
+// off
+void PostFxOGL::AddClumps(const PostFxFrame& frame, const float* verts, int tri, const WallPlant& plant,
+                          WallInstances& out) {
+    const WallTriangle t = TriangleOf(verts, tri);
     float distSq;
     if (!WallTriangleShows(frame, t, plant.reach, plant.pad, distSq)) {
         return;
@@ -625,10 +613,6 @@ void PostFxOGL::EnsureWallBuffers() {
     if (mWallVao != 0) {
         return;
     }
-    glGenTextures(1, &mWallTris.id);
-    glBindTexture(GL_TEXTURE_2D, mWallTris.id);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glGenVertexArrays(1, &mWallVao);
     glGenBuffers(1, &mWallClumpVbo);
     glBindVertexArray(mWallVao);
@@ -637,27 +621,38 @@ void PostFxOGL::EnsureWallBuffers() {
     glVertexAttribDivisor(0, 1);
 }
 
-// Each corner in three texels, as the shader reads them: x y z u0, v0 u1 v1 and the shade's red, its green and blue.
-// Uploaded again unless this world's plants uploaded the same walls.
+// Uploaded again unless this world's plants uploaded the same walls
 void PostFxOGL::UploadWallTriangles(const PostFxFrame& frame) {
     if (mWallTrisSeen.Matches(frame)) {
         return;
     }
     mWallTrisSeen = { frame.world, frame.wallVertCount, true };
-    const size_t texels = frame.wallVertCount * kWallCornerTexels;
-    const int rows = (int)((texels + kWallTrisWidth - 1) / kWallTrisWidth);
-    mWallTexels.assign((size_t)rows * kWallTrisWidth * 4, 0.0f);
-    for (size_t v = 0; v < frame.wallVertCount; v++) {
-        const float* in = frame.wallVerts + v * kPostFxGroundVertexFloats;
-        std::copy(in, in + kPostFxGroundVertexFloats, mWallTexels.begin() + v * kWallCornerTexels * 4);
+    UploadTriangles(mWallTris, frame.wallVerts, frame.wallVertCount);
+}
+
+// Each corner in three texels, as the plants' shaders read them: x y z u0, v0 u1 v1 and the shade's red, its green and
+// blue
+void PostFxOGL::UploadTriangles(Texture& tris, const float* verts, size_t vertCount) {
+    const size_t texels = vertCount * kWallCornerTexels;
+    const int rows = std::max((int)((texels + kWallTrisWidth - 1) / kWallTrisWidth), 1);
+    mTriangleTexels.assign((size_t)rows * kWallTrisWidth * 4, 0.0f);
+    for (size_t v = 0; v < vertCount; v++) {
+        const float* in = verts + v * kPostFxGroundVertexFloats;
+        std::copy(in, in + kPostFxGroundVertexFloats, mTriangleTexels.begin() + v * kWallCornerTexels * 4);
     }
-    glBindTexture(GL_TEXTURE_2D, mWallTris.id);
-    if (mWallTris.height != rows) {
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, kWallTrisWidth, rows, 0, GL_RGBA, GL_FLOAT, mWallTexels.data());
-        mWallTris.width = kWallTrisWidth;
-        mWallTris.height = rows;
+    if (tris.id == 0) {
+        glGenTextures(1, &tris.id);
+        glBindTexture(GL_TEXTURE_2D, tris.id);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    }
+    glBindTexture(GL_TEXTURE_2D, tris.id);
+    if (tris.height != rows) {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, kWallTrisWidth, rows, 0, GL_RGBA, GL_FLOAT, mTriangleTexels.data());
+        tris.width = kWallTrisWidth;
+        tris.height = rows;
     } else {
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kWallTrisWidth, rows, GL_RGBA, GL_FLOAT, mWallTexels.data());
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kWallTrisWidth, rows, GL_RGBA, GL_FLOAT, mTriangleTexels.data());
     }
 }
 

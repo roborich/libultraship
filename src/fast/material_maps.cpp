@@ -127,8 +127,11 @@ std::shared_ptr<Fast::Texture> LoadedMap(const std::shared_future<std::shared_pt
     return map;
 }
 
-// Which of the plants that grow on walls a kind is
+// Which of the placed plants a kind is
 uint8_t WallPlantOfKind(uint8_t kind) {
+    if (kind >= kPostFxFirstFlowerKind && kind < kPostFxFirstFlowerKind + kPostFxMaxFlowers) {
+        return kPostFxFlowers;
+    }
     switch (kind) {
         case kPostFxMossKind:
             return kPostFxWallMoss;
@@ -153,7 +156,7 @@ float WrapCoord(float t, uint8_t cm) {
     return (cm & kClamp) != 0 ? std::clamp(t, 0.0f, 1.0f) : t - std::floor(t);
 }
 
-// The plants that grow on walls a growth map grows anywhere. Each texel holds two plants: an amount and a kind in red
+// The placed plants a growth map grows anywhere. Each texel holds two plants: an amount and a kind in red
 // and green, and again in blue and alpha.
 uint8_t WallPlantsIn(const Fast::Texture& growth) {
     uint8_t plants = 0;

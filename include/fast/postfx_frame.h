@@ -65,7 +65,7 @@ struct PostFxGroundMaterial {
     uint32_t growth[2];           // Each texture's growth map, 0 for none or not uploaded yet
     const Texture* growthMaps[2]; // The same maps' texels, for plants placed before they draw; null where growth is 0
     uint8_t wrap[2][2];           // Each texture's N64 wrap mode (cms, cmt), which its growth map wraps by
-    uint8_t wallPlants;           // The plants that grow on walls its growth maps grow somewhere (kPostFxWallMoss, ...)
+    uint8_t wallPlants;           // The placed plants its growth maps grow somewhere (kPostFxWallMoss, ...)
     bool lit;                     // Shaded by the game's lights, which turn its shade as they move, rather than baked
 
     bool operator==(const PostFxGroundMaterial& o) const {
@@ -87,10 +87,24 @@ constexpr uint8_t kPostFxMossKind = 10;
 constexpr uint8_t kPostFxVineKind = 12;
 constexpr uint8_t kPostFxHangingGrassKind = 13;
 constexpr uint8_t kPostFxRisingGrassKind = 14;
-// The plants that grow on walls, as flags: moss, vines and grass
+// The kinds of the flowers the game names (PostFxParams::flowerTextures), the first of up to kPostFxMaxFlowers
+constexpr uint8_t kPostFxFirstFlowerKind = 20;
+constexpr int kPostFxMaxFlowers = 4;
+// The plants that are placed on the surfaces whose growth maps grow them, as flags: moss, vines and grass on walls, and
+// flowers on the ground
 constexpr uint8_t kPostFxWallMoss = 1;
 constexpr uint8_t kPostFxWallVines = 2;
 constexpr uint8_t kPostFxWallGrass = 4;
+constexpr uint8_t kPostFxFlowers = 8;
+constexpr uint8_t kPostFxWallPlants = kPostFxWallMoss | kPostFxWallVines | kPostFxWallGrass;
+
+// The flowers' images side by side, each width / count texels wide. version changes whenever the image does.
+struct PostFxFlowerAtlas {
+    const uint8_t* rgba;
+    uint32_t width, height;
+    int count;
+    uint32_t version;
+};
 
 // A run of ground triangles sharing a material
 struct PostFxGroundBatch {
@@ -140,6 +154,7 @@ struct PostFxFrame {
     size_t wallVertCount;
     const PostFxGroundBatch* wallBatches;
     size_t wallBatchCount;
+    const PostFxFlowerAtlas* flowers; // Null until the flowers' images load, and where none do
     // params' point lights at this rendered frame's point between game ticks
     int numPointLights;
     PostFxPointLight pointLights[POSTFX_MAX_POINT_LIGHTS];
@@ -241,6 +256,11 @@ inline bool PostFxWantsGroundPlants(const PostFxSettings& s) {
 // Grass on walls grows with the grass, and is found from the floors above and below it on the ground map's floors
 inline bool PostFxWantsWallGrass(const PostFxSettings& s) {
     return s.wallGrass && PostFxGrowsGrass(s);
+}
+
+// Flowers grow with the grass, on the ground it captures
+inline bool PostFxWantsFlowers(const PostFxSettings& s) {
+    return s.flowers && s.flowerSize > 0.0f && PostFxGrowsGrass(s);
 }
 
 inline bool PostFxWantsWallPlants(const PostFxSettings& s) {

@@ -5,6 +5,7 @@
 #include "gfx_opengl_postfx_shaders.h"
 #include "gfx_opengl_postfx_grass_shaders.h"
 #include "gfx_opengl_postfx_walls_shaders.h"
+#include "gfx_opengl_postfx_flowers_shaders.h"
 #include "gfx_opengl_postfx_sky_shaders.h"
 #include "gfx_opengl_postfx_windows_shaders.h"
 #include "gfx_opengl_postfx_aa_shaders.h"
@@ -56,6 +57,13 @@ const char* WallGrassVs() {
     static const std::string source = std::string(PostFxShaders::kPlantHash) + PostFxShaders::kPlantVsBase +
                                       PostFxShaders::kGrowthCodes + PostFxShaders::kWallPlantsVs +
                                       PostFxShaders::kWallGrassVsMain;
+    return source.c_str();
+}
+
+const char* FlowerVs() {
+    static const std::string source = std::string(PostFxShaders::kPlantHash) + PostFxShaders::kPlantVsBase +
+                                      PostFxShaders::kGrowthCodes + PostFxShaders::kWallPlantsVs +
+                                      PostFxShaders::kFlowerVsMain;
     return source.c_str();
 }
 
@@ -146,6 +154,7 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uLeafClaims", kUnitLeafClaims },
     { "uLeafKeep", kUnitLeafKeep },
     { "uMossClumps", kUnitMossClumps },
+    { "uFlowers", kUnitFlowers },
     { "uFloors", kUnitFloors },
     { "uGrowth0", kUnitGrowth0 },
     { "uGrowth1", kUnitGrowth1 },
@@ -640,6 +649,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mWallMossProgram{ "wall_moss", WallMossVs(), PostFxShaders::kGrassFs, 0, WallShaderDefines() },
       mWallVinesProgram{ "wall_vines", WallVinesVs(), PostFxShaders::kGrassFs, 0, WallShaderDefines() },
       mWallGrassProgram{ "wall_grass", WallGrassVs(), PostFxShaders::kGrassFs, 0, WallShaderDefines() },
+      mFlowerProgram{ "flowers", FlowerVs(), PostFxShaders::kFlowerFs, 0, FlowerShaderDefines() },
       mLeafClaimsProgram{ "leaf_claims", LeafClaimsVs(), PostFxShaders::kLeafClaimsFs, 0, WallShaderDefines() },
       mLeafKeepProgram{ "leaf_keep", LeafKeepVs(), PostFxShaders::kLeafKeepFs, 0, WallShaderDefines() },
       mFloorProgram{ "floor", PostFxShaders::kFloorVs, PostFxShaders::kFloorFs, 0 },
@@ -674,6 +684,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                  &mWallMossProgram,
                  &mWallVinesProgram,
                  &mWallGrassProgram,
+                 &mFlowerProgram,
                  &mLeafClaimsProgram,
                  &mLeafKeepProgram,
                  &mFloorProgram,

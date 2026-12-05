@@ -216,6 +216,9 @@ void InterpreterPostFx::MapGround(const PostFxFrame* frame) {
 }
 
 void InterpreterPostFx::DrawGrass(const PostFxParams* params) {
+    if (PostFxWantsFlowers(params->settings)) {
+        mFlowers.Update(*params);
+    }
     PostFxFrame frame{};
     if (mGroundMapped && PostFxWantsPlants(*params) && BuildFrame(POSTFX_STAGE_OPAQUE_END, params, frame)) {
         mBackend->DrawPostFxGrass(GameFb(), frame);
@@ -332,6 +335,7 @@ bool InterpreterPostFx::BuildFrame(int stage, const PostFxParams* params, PostFx
     frame.fogColor[1] = rdp->fog_color.g / 255.0f;
     frame.fogColor[2] = rdp->fog_color.b / 255.0f;
     mCapture.FillFrame(frame);
+    frame.flowers = mFlowers.Atlas();
     PostFxInterpolatePointLights(frame, *params, mGfx.mInterpolationT);
     PostFxInterpolateBeams(frame, *params, mGfx.mInterpolationT);
     return true;
@@ -365,8 +369,9 @@ bool InterpreterPostFx::IsPlantSurface(const LoadedVertex* v1, const LoadedVerte
 
 bool InterpreterPostFx::LoadedTexturesGrowOnWalls() const {
     const RDP& rdp = *mGfx.mRdp;
-    return (mMaterialMaps.WallPlants(rdp.loaded_texture[0].growth_map) |
-            mMaterialMaps.WallPlants(rdp.loaded_texture[1].growth_map)) != 0;
+    return ((mMaterialMaps.WallPlants(rdp.loaded_texture[0].growth_map) |
+             mMaterialMaps.WallPlants(rdp.loaded_texture[1].growth_map)) &
+            kPostFxWallPlants) != 0;
 }
 
 // The combiner reads texture 0, texture 1 or both. The one it reads alone is captured as texture 0.
@@ -413,7 +418,7 @@ void InterpreterPostFx::AddGround(const PostFxTriangle& tri, const bool usedText
     }
     if (!tri.wall) {
         mCapture.AddGround(material, verts);
-    } else if (material.wallPlants != 0) {
+    } else if ((material.wallPlants & kPostFxWallPlants) != 0) {
         mCapture.AddWall(material, verts);
     }
 }

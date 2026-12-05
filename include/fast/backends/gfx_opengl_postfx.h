@@ -331,11 +331,13 @@ class PostFxOGL final : public PostFxBackend {
         float height;
     };
     void DrawWallPlants(const FramebufferOGL& target, const PostFxFrame& frame);
-    void DrawWallInstances(Program& p, const PostFxFrame& frame, const WallInstances& instances, int clumpVerts,
-                           int clumpsPerInstance);
+    void DrawPlantInstances(Program& p, const PostFxGroundBatch* batches, const WallInstances& instances,
+                            int clumpVerts, int clumpsPerInstance);
     template <typename AddTriangle>
-    static void FindWallInstances(const PostFxFrame& frame, uint8_t flag, WallInstances& out, AddTriangle add);
-    static void AddWallClumps(const PostFxFrame& frame, int tri, const WallPlant& plant, WallInstances& out);
+    static void FindPlantInstances(const PostFxGroundBatch* batches, size_t count, uint8_t flag, WallInstances& out,
+                                   AddTriangle add);
+    static void AddClumps(const PostFxFrame& frame, const float* verts, int tri, const WallPlant& plant,
+                          WallInstances& out);
     void UpdateVineSpots(const PostFxFrame& frame);
     void FindVineSpots(const PostFxFrame& frame, const WallPlant& plant, std::vector<VineSpot>& out);
     void AddVineSpots(const PostFxFrame& frame, size_t batch, int tri, const WallPlant& plant,
@@ -361,6 +363,14 @@ class PostFxOGL final : public PostFxBackend {
     static void SetWallLightUniforms(Program& p, const PostFxFrame& frame);
     void EnsureWallBuffers();
     void UploadWallTriangles(const PostFxFrame& frame);
+    void UploadTriangles(Texture& tris, const float* verts, size_t vertCount);
+    // Flowers on the ground, in gfx_opengl_postfx_flowers.cpp
+    bool WantsFlowers(const PostFxFrame& frame) const;
+    void DrawFlowers(const FramebufferOGL& target, const PostFxFrame& frame);
+    static WallPlant FlowerPlant(const PostFxSettings& s);
+    void SetFlowerUniforms(Program& p, const PostFxFrame& frame);
+    void UpdateFlowerAtlas(const PostFxFlowerAtlas& atlas);
+    void UploadGroundTriangles(const PostFxFrame& frame);
 
     GLuint RunWorldPass(const PostFxFrame& frame, const PostFxWorldPlan& plan, GLuint source, GLuint fog, Target& dest);
     GLuint RunDof(const PostFxFrame& frame, GLuint source, Target& dest);
@@ -394,6 +404,7 @@ class PostFxOGL final : public PostFxBackend {
     Program mWallMossProgram;
     Program mWallVinesProgram;
     Program mWallGrassProgram;
+    Program mFlowerProgram;
     Program mLeafClaimsProgram;
     Program mLeafKeepProgram;
     Program mFloorProgram;
@@ -404,7 +415,7 @@ class PostFxOGL final : public PostFxBackend {
     Program mTaaProgram;
     Program mFxaaProgram;
     Program mSharpenProgram;
-    std::array<Program*, 32> mPrograms;
+    std::array<Program*, 33> mPrograms;
 
     GLuint mVao = 0;
     Texture mNoise;
@@ -562,7 +573,7 @@ class PostFxOGL final : public PostFxBackend {
     // every how many are drawn); vine instances one plant each (the triangle, where on it the plant's top is, and the
     // height it roots at below, as float bits), chosen here from the floors under them.
     Texture mWallTris;
-    std::vector<float> mWallTexels;
+    std::vector<float> mTriangleTexels;
     struct WallPlant {
         uint8_t flag;   // The kPostFxWall plant
         float cellArea; // A clump to about every this much of a triangle's area
@@ -610,12 +621,40 @@ class PostFxOGL final : public PostFxBackend {
     };
     WallsSeen mVineSpotsSeen;
     WallsSeen mWallTrisSeen;
+    // Flowers: the ground triangles uploaded as the wall triangles are, for the world and count they were uploaded
+    // for, the instances that draw them, and the flowers' images
+    Texture mGroundTris;
+    uint32_t mGroundTrisWorld = 0;
+    size_t mGroundTrisVerts = 0;
+    WallInstances mFlowers;
+    Texture mFlowerAtlas;
+    uint32_t mFlowerAtlasVersion = 0;
     PostFxFloorIndex mFloorIndex;
     GLuint mWallVao = 0;
     GLuint mWallClumpVbo = 0;
 
     std::unique_ptr<PostFxDevTools> mDevTools;
 };
+
+// The instances that draw a plant on the batches whose growth maps grow it, each triangle's added by add
+template <typename AddTriangle>
+void PostFxOGL::FindPlantInstances(const PostFxGroundBatch* batches, size_t count, uint8_t flag, WallInstances& out,
+                                   AddTriangle add) {
+    for (size_t b = 0; b < count; b++) {
+        const PostFxGroundBatch& batch = batches[b];
+        if ((batch.material.wallPlants & flag) == 0) {
+            continue;
+        }
+        const size_t firstInstance = out.clumps.size() / 4;
+        for (size_t v = batch.firstVert; v + 2 < batch.firstVert + batch.vertCount; v += 3) {
+            add((int)(v / 3));
+        }
+        const size_t instances = out.clumps.size() / 4 - firstInstance;
+        if (instances > 0) {
+            out.draws.push_back({ b, firstInstance, instances });
+        }
+    }
+}
 
 } // namespace Fast
 #endif

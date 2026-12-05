@@ -7,6 +7,7 @@
 
 #include "fast/material_maps.h"
 #include "fast/postfx_capture.h"
+#include "fast/postfx_flowers.h"
 #include "fast/postfx_sway.h"
 
 namespace Fast {
@@ -159,6 +160,7 @@ class InterpreterPostFx {
     PostFxCaps mCaps;
     PostFxCapture mCapture;
     PostFxPlantSway mSway;
+    PostFxFlowerImages mFlowers;
     MaterialMapCache mMaterialMaps;
     int mGBufferFb = -1;        // Framebuffer the opaque world writes its G-buffer into, or -1
     bool mGBufferWrite = false; // The G-buffer takes the current draw's output

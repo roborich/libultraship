@@ -184,6 +184,9 @@ typedef struct PostFxSettings {
     uint8_t wallGrass;         // Grass on walls where growth maps ask: hanging over their tops, rising at their feet
     float wallGrassSpacing;    // World units between its tufts
     float wallGrassOverhang;   // World units hanging grass arcs out over its wall's edge
+    uint8_t flowers;           // Flowers on the ground where growth maps paint them
+    float flowerSize;          // World units an average flower stands
+    float flowerSpacing;       // World units between flowers where a growth map grows them fully
     float cloudShadowStrength; // How much of the sun a cloud overhead keeps from the ground, 0 to 1
     float cloudSize;           // Size of the clouds, relative to the default
     float cloudTallness;       // How tall the dome's heaps rise, relative to the default
@@ -262,6 +265,10 @@ typedef struct PostFxParams {
     // from the bottom of the texture up. Kept where it is for as long as the game runs.
     const char* const* swayTextures;
     int32_t numSwayTextures;
+    // The flowers growth maps can paint on the ground, one image each (paths without their alt/ prefix), in the order
+    // of their kinds from kPostFxFirstFlowerKind. Kept where it is for as long as the game runs.
+    const char* const* flowerTextures;
+    int32_t numFlowerTextures;
     float playerPos[3]; // Where blades of grass bend away from
 
     float lightDir[3]; // Unit vector pointing toward the sun/moon, world space

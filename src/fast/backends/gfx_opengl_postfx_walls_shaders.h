@@ -6,11 +6,11 @@
 
 namespace Fast::PostFxShaders {
 
-// Plants on walls whose growth maps grow them. A moss instance draws uInstanceClumps of a triangle's clumps, spread
-// evenly over it, starting from its first and taking every step'th (aClumps: triangle, first, count, step); a vine
-// instance draws one plant the backend chose (aClumps: triangle, then as float bits where on it the plant's top is and
-// the height it roots at). The triangles' corners come in uWallTris, three texels each: x y z u0, v0 u1 v1 and the lit
-// shade, then the rest of it.
+// Plants on walls whose growth maps grow them, and flowers on the ground, which are placed as they are. A moss instance
+// draws uInstanceClumps of a triangle's clumps, spread evenly over it, starting from its first and taking every step'th
+// (aClumps: triangle, first, count, step); a vine instance draws one plant the backend chose (aClumps: triangle, then
+// as float bits where on it the plant's top is and the height it roots at). The triangles' corners come in uWallTris,
+// three texels each: x y z u0, v0 u1 v1 and the lit shade, then the rest of it.
 static const char* kWallPlantsVs = R"(
 layout(location = 0) in ivec4 aClumps;
 uniform sampler2D uWallTris;
@@ -40,7 +40,8 @@ struct Corner {
 struct WallSpot {
     vec3 root;
     vec3 normal;
-    vec3 light; // The light plants there take, tinted
+    vec3 light;        // The light plants there take, tinted
+    vec3 surfaceLight; // ...before the tint
     vec2 uv0;
     vec2 uv1;
     vec2 seed;
@@ -71,9 +72,8 @@ vec2 TriangleSeed(Corner a, Corner b) {
 // go, darker than its texture looks once the post-fx sun lights it, so its plants take the light the game gives a
 // floor, as grass does: its ambient, and its sun or moon from above. Baked shade they take as it is. The post-fx sun
 // shadows them as it does their wall.
-vec3 WallLight(vec3 shade) {
-    vec3 light = uWallLit > 0.5 ? min(uAmbientColor + uLightColor * max(uLightDir.y, 0.0), vec3(1.0)) : shade;
-    return light * uTint;
+vec3 SurfaceLight(vec3 shade) {
+    return uWallLit > 0.5 ? min(uAmbientColor + uLightColor * max(uLightDir.y, 0.0), vec3(1.0)) : shade;
 }
 
 // The spot at a share of the way along the triangle's second and third sides
@@ -83,7 +83,8 @@ WallSpot SpotOn(Corner a, Corner b, Corner c, vec2 at, vec2 seed) {
     spot.root = a.pos * w.x + b.pos * w.y + c.pos * w.z;
     // Front faces turn counter-clockwise
     spot.normal = normalize(cross(b.pos - a.pos, c.pos - a.pos));
-    spot.light = WallLight(a.shade * w.x + b.shade * w.y + c.shade * w.z);
+    spot.surfaceLight = SurfaceLight(a.shade * w.x + b.shade * w.y + c.shade * w.z);
+    spot.light = spot.surfaceLight * uTint;
     spot.uv0 = a.uv0 * w.x + b.uv0 * w.y + c.uv0 * w.z;
     spot.uv1 = a.uv1 * w.x + b.uv1 * w.y + c.uv1 * w.z;
     spot.seed = seed;

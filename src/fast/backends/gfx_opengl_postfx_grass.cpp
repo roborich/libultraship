@@ -182,7 +182,7 @@ void PostFxOGL::PreparePostFxGrass(const PostFxFrame& frame) {
     RestoreState(saved);
 }
 
-// Plants grown from the ground map, and plants on walls, which need none
+// Plants grown from the ground map, and plants on walls and flowers, which need none
 void PostFxOGL::DrawPostFxGrass(int fbId, const PostFxFrame& frame) {
     FramebufferOGL* target = Framebuffer(fbId);
     if (target == nullptr || frame.params == nullptr) {
@@ -190,7 +190,8 @@ void PostFxOGL::DrawPostFxGrass(int fbId, const PostFxFrame& frame) {
     }
     const bool ground = mGroundMapValid && mGroundMapFloorsVersion == frame.params->floorsVersion;
     const bool walls = frame.wallBatchCount > 0;
-    if (!ground && !walls) {
+    const bool flowers = WantsFlowers(frame);
+    if (!ground && !walls && !flowers) {
         return;
     }
     mTime = Seconds();
@@ -202,6 +203,9 @@ void PostFxOGL::DrawPostFxGrass(int fbId, const PostFxFrame& frame) {
     }
     if (walls) {
         DrawWallPlants(*target, frame);
+    }
+    if (flowers) {
+        DrawFlowers(*target, frame);
     }
     mDevTools->EndPass(PostFxDevTools::kGrassPass);
     RestoreState(saved);
