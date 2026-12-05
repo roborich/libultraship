@@ -49,8 +49,7 @@ const int KIND_LAWN = 0;
 const int KIND_TOWN_GRASS = 1;
 const int KIND_MOSS = MOSS_KIND;
 const int KIND_VINES = VINE_KIND;
-const int KIND_HANGING_GRASS = HANGING_GRASS_KIND;
-const int KIND_RISING_GRASS = RISING_GRASS_KIND;
+const int KIND_FOOT_GRASS = FOOT_GRASS_KIND;
 // Poorer ground grows plants a little smaller, by up to this much
 const float POOR_GROUND_SHRINK = 0.3;
 
@@ -236,6 +235,12 @@ vec3 Wind(vec3 base) {
     return WIND_DIR * gust;
 }
 
+// Two directions along a surface, square to its normal and each other
+void SurfaceFrame(vec3 n, out vec3 tangent1, out vec3 tangent2) {
+    tangent1 = normalize(cross(abs(n.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), n));
+    tangent2 = cross(n, tangent1);
+}
+
 void Collapse() {
     gl_Position = vec4(0.0, 0.0, -2.0, 1.0);
     vColor = vec3(0.0);
@@ -284,22 +289,13 @@ float ThinScale(int level, float dist) {
 }
 )";
 
-// Plants on the ground map: on ground with a growth map, its amount is the share of clumps that grow. Clumps lie on a
-// grid of cells fixed in the world, uClumpVerts / BLADE_VERTS leaves a clump and uInstanceClumps clumps an instance,
-// over tiles of uTileCells by uTileCells cells, every uCellStride'th cell of the grid.
-static const char* kGroundPlantsVs = R"(
+// Reading the ground map: the ground under a point and the plants it grows
+static const char* kGroundMapRead = R"(
 uniform sampler2D uGroundColor;
 uniform sampler2D uGroundData;
 uniform sampler2D uGroundKinds;
 uniform vec3 uMapCenter;
 uniform float uMapHalfSize;
-uniform vec2 uTiles[TILES_PER_DRAW];
-uniform float uCell;
-uniform int uTileCells;
-uniform int uCellStride;
-uniform int uClumpVerts;
-uniform int uInstanceClumps;
-uniform float uLargeKeep; // Drawing large clumps on their own grid: the share of its cells that grow one, else 0
 
 // A neighbouring texel this many texels' width higher or lower is a step, which the ground's slope ignores
 const float MAX_SLOPE_STEP = 8.0;
@@ -308,15 +304,7 @@ const float MAX_SLOPE_STEP = 8.0;
 const float NEAR_RINGS[2] = float[2](3.0, 7.0);
 const int NEAR_RING_TAPS = 8;
 
-struct Clump {
-    vec2 cellKey;
-    vec4 hash;
-    vec2 root;
-    bool large;  // Grows on its own, larger and fuller than the clumps around it
-    bool inTile; // Its cell's origin lies in its tile: a tile's last cells may only fill out its count
-};
-
-// The ground under a clump, as the ground map has it, and how it grows plants
+// The ground under a point, as the ground map has it, and how it grows plants
 struct Ground {
     ivec2 texel;
     vec4 data;
@@ -326,42 +314,6 @@ struct Ground {
     float chance;   // The share of clumps that grow
     float fullness; // How large they grow
 };
-
-// The clump's cell, counted on from the first cell of the world's grid the stride draws in its tile, and where in the
-// cell it roots. A cell is the same clump whichever stride draws it.
-Clump ClumpAt(int index) {
-    int cellsPerTile = uTileCells * uTileCells;
-    int cellIndex = index % cellsPerTile;
-    vec2 tile = uTiles[index / cellsPerTile];
-    float stride = float(uCellStride);
-    vec2 first = ceil(tile / (uCell * stride) - 0.001) * stride;
-    Clump c;
-    c.cellKey = first + vec2(cellIndex % uTileCells, cellIndex / uTileCells) * stride;
-    vec2 cellOrigin = c.cellKey * uCell;
-    c.inTile = all(lessThan(cellOrigin, tile + TILE_SIZE - 0.001));
-    c.hash = Hash4(c.cellKey);
-    c.root = cellOrigin + c.hash.xy * uCell;
-    c.large = uLargeKeep > 0.0 && Hash4(c.cellKey + 91.7).x < uLargeKeep;
-    return c;
-}
-
-Clump ThisClump() {
-    return ClumpAt(gl_InstanceID * uInstanceClumps + gl_VertexID / uClumpVerts);
-}
-
-int ThisLeaf() {
-    return (gl_VertexID % uClumpVerts) / BLADE_VERTS;
-}
-
-// Every cell's clump grows out to the first share of the reach (level 0), every second cell's along each side to the
-// second (level 1), and every fourth's to the reach itself (level 2), as do large clumps
-int ClumpLevel(Clump clump) {
-    ivec2 key = ivec2(clump.cellKey);
-    if (clump.large || ((key.x & 3) == 0 && (key.y & 3) == 0)) {
-        return 2;
-    }
-    return (key.x & 1) == 0 && (key.y & 1) == 0 ? 1 : 0;
-}
 
 // The map texel under a point, false off the map's edge (whose texels have no neighbours to slope by)
 bool MapTexel(vec2 xz, out ivec2 texel) {
@@ -392,15 +344,10 @@ bool GroundUnder(vec2 xz, out Ground g) {
     return g.data.r >= NO_GROUND;
 }
 
-// Each clump is one kind, rolled against the kinds' shares of the ground under it
-int ClumpKind(Clump clump, Ground ground) {
-    float roll = Hash4(clump.cellKey + 53.1).x;
+// A plant's kind, a roll from 0 to 1 against the kinds' shares of the ground under it
+int GroundKind(Ground ground, float roll) {
     vec2 upTo = vec2(ground.kinds.g, ground.kinds.g + ground.kinds.r);
     return roll < upTo.x ? PLANT_MOSS : (roll < upTo.y ? PLANT_TOWN_GRASS : PLANT_LAWN);
-}
-
-vec3 GroundPoint(Clump clump, Ground ground) {
-    return vec3(clump.root.x, uMapCenter.y + ground.data.r, clump.root.y);
 }
 
 // The ground around a texel, its colors weighted as the ground map weighs them and their weights summed: the green
@@ -445,25 +392,97 @@ vec3 GroundNormal(Ground ground) {
 }
 )";
 
-// Blades of grass in clumps
-static const char* kGrassVsMain = R"(
+// Plants on the ground map: on ground with a growth map, its amount is the share of clumps that grow. Clumps lie on a
+// grid of cells fixed in the world, uClumpVerts / BLADE_VERTS leaves a clump and uInstanceClumps clumps an instance,
+// over tiles of uTileCells by uTileCells cells, every uCellStride'th cell of the grid.
+static const char* kGroundPlantsVs = R"(
+uniform vec2 uTiles[TILES_PER_DRAW];
+uniform float uCell;
+uniform int uTileCells;
+uniform int uCellStride;
+uniform int uClumpVerts;
+uniform int uInstanceClumps;
+uniform float uLargeKeep; // Drawing large clumps on their own grid: the share of its cells that grow one, else 0
+
+struct Clump {
+    vec2 cellKey;
+    vec4 hash;
+    vec2 root;
+    bool large;  // Grows on its own, larger and fuller than the clumps around it
+    bool inTile; // Its cell's origin lies in its tile: a tile's last cells may only fill out its count
+};
+
+// The clump's cell, counted on from the first cell of the world's grid the stride draws in its tile, and where in the
+// cell it roots. A cell is the same clump whichever stride draws it.
+Clump ClumpAt(int index) {
+    int cellsPerTile = uTileCells * uTileCells;
+    int cellIndex = index % cellsPerTile;
+    vec2 tile = uTiles[index / cellsPerTile];
+    float stride = float(uCellStride);
+    vec2 first = ceil(tile / (uCell * stride) - 0.001) * stride;
+    Clump c;
+    c.cellKey = first + vec2(cellIndex % uTileCells, cellIndex / uTileCells) * stride;
+    vec2 cellOrigin = c.cellKey * uCell;
+    c.inTile = all(lessThan(cellOrigin, tile + TILE_SIZE - 0.001));
+    c.hash = Hash4(c.cellKey);
+    c.root = cellOrigin + c.hash.xy * uCell;
+    c.large = uLargeKeep > 0.0 && Hash4(c.cellKey + 91.7).x < uLargeKeep;
+    return c;
+}
+
+Clump ThisClump() {
+    return ClumpAt(gl_InstanceID * uInstanceClumps + gl_VertexID / uClumpVerts);
+}
+
+int ThisLeaf() {
+    return (gl_VertexID % uClumpVerts) / BLADE_VERTS;
+}
+
+// Every cell's clump grows out to the first share of the reach (level 0), every second cell's along each side to the
+// second (level 1), and every fourth's to the reach itself (level 2), as do large clumps
+int ClumpLevel(Clump clump) {
+    ivec2 key = ivec2(clump.cellKey);
+    if (clump.large || ((key.x & 3) == 0 && (key.y & 3) == 0)) {
+        return 2;
+    }
+    return (key.x & 1) == 0 && (key.y & 1) == 0 ? 1 : 0;
+}
+
+// Each clump is one kind, rolled against the kinds' shares of the ground under it
+int ClumpKind(Clump clump, Ground ground) {
+    return GroundKind(ground, Hash4(clump.cellKey + 53.1).x);
+}
+
+vec3 GroundPoint(Clump clump, Ground ground) {
+    return vec3(clump.root.x, uMapCenter.y + ground.data.r, clump.root.y);
+}
+)";
+
+// Blades of grass, on the ground or on walls: each grows from its start out along its surface's normal, turned down
+// as far as it droops, leaning and carried by the wind toward its bend
+static const char* kGrassBladeVs = R"(
 uniform float uHeight;
 uniform float uWidth;
 uniform int uBlades;
 uniform float uTaper;
 uniform float uSizeVariation;
 uniform float uPatchSize;
-uniform float uLargeSize;
 uniform float uWind;
-uniform vec3 uPlayerPos;
 
-// The player's body, as the game's collision cylinder has it: blades whose tips would stand inside it lean out just
-// far enough to clear it, by no more than PUSH_MAX of their length, and blades this far above or below are left alone
-const float PLAYER_RADIUS = 12.0;
-const float PUSH_HEIGHT = 40.0;
-const float PUSH_MAX = 0.8;
 // How far a blade's tip leans out, as a share of its length: standing up, as a lawn does
 const vec2 BLADE_LEAN = vec2(0.16, 0.45);
+
+struct GrassBlade {
+    vec3 start;
+    vec3 normal;   // The way it grows from its start: its surface's
+    vec3 down;     // The way it droops toward, square to its normal
+    float droop;   // Radians it turns toward down over its length
+    vec3 bend;     // How far its tip is carried off straight, as a share of its length
+    vec3 across;
+    float len;
+    float width;
+    vec4 hash;
+};
 
 // Patches of taller and shorter grass: broad noise with finer noise over it, around 1
 float PatchScale(vec2 xz) {
@@ -484,6 +503,50 @@ int BladeCount(float dist, bool large) {
 vec3 Bend(vec3 base, vec3 outward, float lean) {
     return outward * lean + Wind(base) * uWind;
 }
+
+// Where a blade lies this far along its curve from its start, and the way it runs there: an arc that turns from its
+// normal toward down by its droop over its length
+vec3 BladeArc(GrassBlade b, float along, out vec3 dir) {
+    float curve = b.droop / max(b.len, 1e-3);
+    float turn = curve * along;
+    dir = b.normal * cos(turn) + b.down * sin(turn);
+    if (curve < 1e-4) {
+        return b.normal * along;
+    }
+    return (b.normal * sin(turn) + b.down * (1.0 - cos(turn))) / curve;
+}
+
+// The blade's strip, broad at the base and narrowing to a point: the higher the taper, the sooner. Blades lighten
+// toward their tips, some yellowing there. Their normals lean surfaceShare of the way to their surface's.
+void EmitGrassBlade(GrassBlade b, vec3 color, vec3 surfaceNormal, float surfaceShare) {
+    vec2 leaf = LeafVertex();
+    float t = leaf.x, side = leaf.y;
+    float up = 1.0 - 0.45 * min(length(b.bend), 1.5) * t;
+    vec3 dir;
+    vec3 pos = b.start + BladeArc(b, b.len * t * up, dir) + b.bend * b.len * t * t;
+    pos += b.across * side * b.width * (1.0 - pow(t, 2.0 / uTaper)) * 0.5;
+    vec3 tangent = normalize(dir * up + b.bend * 2.0 * t + 1e-4);
+    float shade = mix(0.78, 1.15, t) * (0.9 + 0.2 * b.hash.x);
+    vec3 tipTint = mix(vec3(1.0), vec3(1.12, 1.06, 0.72), t * t * b.hash.z);
+    Emit(pos, color * shade * tipTint, LeafNormal(b.across, tangent, side, pos, surfaceNormal, surfaceShare));
+}
+
+// Town grass's blades are half one of its tones and half the other, in the light given
+vec3 TownGrassColor(vec3 light, vec4 bladeHash) {
+    return light * TOWN_GRASS_TONES[int(Hash4(bladeHash.xy * 31.7).x < 0.5)];
+}
+)";
+
+// Blades of grass in clumps on the ground
+static const char* kGrassVsMain = R"(
+uniform float uLargeSize;
+uniform vec3 uPlayerPos;
+
+// The player's body, as the game's collision cylinder has it: blades whose tips would stand inside it lean out just
+// far enough to clear it, by no more than PUSH_MAX of their length, and blades this far above or below are left alone
+const float PLAYER_RADIUS = 12.0;
+const float PUSH_HEIGHT = 40.0;
+const float PUSH_MAX = 0.8;
 
 // How much further the player's legs carry a blade's tip, for one that would otherwise stand inside them
 vec3 PlayerPush(vec3 start, float len, vec3 bend, vec3 outward) {
@@ -515,33 +578,25 @@ void main() {
     vec3 groundNormal = GroundNormal(ground);
     // Weighted by how grassy, so dividing it out leaves the grass's own color, or town grass's light
     vec3 groundColor = GroundColor(ground);
-    vec2 leaf = LeafVertex();
-    float t = leaf.x, side = leaf.y;
 
-    vec4 bladeHash = Hash4(clump.cellKey * 1.37 + float(blade) * 17.13);
+    GrassBlade b;
+    b.hash = Hash4(clump.cellKey * 1.37 + float(blade) * 17.13);
     float clumpScale = uHeight * (0.65 + 0.7 * clump.hash.w) * PatchScale(clump.root) *
                        (clump.large ? uLargeSize : 1.0) * ground.fullness * reachFade;
-    float len = clumpScale * (0.55 + 0.6 * bladeHash.x);
-    float width = len * (0.09 + 0.06 * bladeHash.y) * uWidth;
+    b.len = clumpScale * (0.55 + 0.6 * b.hash.x);
+    b.width = b.len * (0.09 + 0.06 * b.hash.y) * uWidth;
     float angle = float(blade) * GOLDEN_ANGLE + clump.hash.x * 6.2832;
     vec3 outward = vec3(cos(angle), 0.0, sin(angle));
-    float twist = (bladeHash.w - 0.5) * 1.6;
-    vec3 across = normalize(vec3(-outward.z, 0.0, outward.x) * cos(twist) + vec3(0.0, sin(twist) * 0.3, 0.0));
-    vec3 start = base + outward * clumpScale * 0.35 * sqrt(bladeHash.y);
-    vec3 bend = Bend(base, outward, mix(BLADE_LEAN.x, BLADE_LEAN.y, bladeHash.z));
-    bend += PlayerPush(start, len, bend, outward);
-
-    float up = 1.0 - 0.45 * min(length(bend), 1.5) * t;
-    vec3 pos = start + groundNormal * len * t * up + bend * len * t * t;
-    // Broad at the base, narrowing to a point: the higher the taper, the sooner
-    pos += across * side * width * (1.0 - pow(t, 2.0 / uTaper)) * 0.5;
-    vec3 tangent = normalize(groundNormal * up + bend * 2.0 * t + 1e-4);
-
-    float shade = mix(0.78, 1.15, t) * (0.9 + 0.2 * bladeHash.x);
-    vec3 tipTint = mix(vec3(1.0), vec3(1.12, 1.06, 0.72), t * t * bladeHash.z);
-    vec3 color = kind == PLANT_TOWN_GRASS ? groundColor * TOWN_GRASS_TONES[int(Hash4(bladeHash.xy * 31.7).x < 0.5)]
-                                          : groundColor;
-    Emit(pos, color * shade * tipTint, LeafNormal(across, tangent, side, pos, groundNormal, 0.8));
+    float twist = (b.hash.w - 0.5) * 1.6;
+    b.across = normalize(vec3(-outward.z, 0.0, outward.x) * cos(twist) + vec3(0.0, sin(twist) * 0.3, 0.0));
+    b.start = base + outward * clumpScale * 0.35 * sqrt(b.hash.y);
+    b.normal = groundNormal;
+    b.down = vec3(0.0);
+    b.droop = 0.0;
+    b.bend = Bend(base, outward, mix(BLADE_LEAN.x, BLADE_LEAN.y, b.hash.z));
+    b.bend += PlayerPush(b.start, b.len, b.bend, outward);
+    vec3 color = kind == PLANT_TOWN_GRASS ? TownGrassColor(groundColor, b.hash) : groundColor;
+    EmitGrassBlade(b, color, groundNormal, 0.8);
 }
 )";
 
@@ -694,12 +749,6 @@ const float MOSS_TWIST = 1.2;
 const vec3 MOSS_TONES[2] = vec3[2](vec3(90.0, 110.0, 54.0) / 255.0, vec3(63.0, 81.0, 31.0) / 255.0);
 const float MOSS_BASE_SHADE = 0.6;
 const vec3 MOSS_TIP_TINT = vec3(1.15, 1.1, 0.75);
-
-// Two directions along a surface, square to its normal and each other
-void SurfaceFrame(vec3 n, out vec3 tangent1, out vec3 tangent2) {
-    tangent1 = normalize(cross(abs(n.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), n));
-    tangent2 = cross(n, tangent1);
-}
 
 void MossBlade(vec3 root, vec3 n, vec3 light, vec2 seed, vec4 clumpHash, int blade, float size) {
     vec4 h = Hash4(seed * 1.37 + float(blade) * 17.13);

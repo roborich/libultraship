@@ -45,8 +45,7 @@ static_assert(kPostFxGroundVertexFloats <= kWallCornerTexels * 4);
 constexpr int kWallKeyFloats = 7;
 // Wall triangles whose vine candidates are kept at most, before they are found again
 constexpr size_t kVineCacheTriangles = 8192;
-// Grass on walls: blades in a tuft, and the furthest above or below its spot the floor a blade roots on may lie
-constexpr int kWallGrassBlades = 3;
+// How far below its painted height grass at a wall's foot may find its floor
 constexpr float kWallGrassFurthest = 80.0f;
 
 // How far vines reach out of their triangle's bounds: down to the floor they root on, wandering off to the side, and
@@ -238,8 +237,8 @@ const char* WallShaderDefines() {
         std::to_string(kVineStems) + "\n#define VINE_MAIN_LEAVES " + std::to_string(kVineMainLeaves) +
         "\n#define VINE_BRANCH_LEAVES " + std::to_string(kVineBranchLeaves) + "\n#define IVY_LEAF_VERTS " +
         std::to_string(kIvyLeafVerts) + "\n#define LEAF_CLAIMS_SIZE " + std::to_string(kLeafClaimsSize) +
-        "\n#define WALL_TRIS_WIDTH " + std::to_string(kWallTrisWidth) + "\n#define WALL_GRASS_BLADES " +
-        std::to_string(kWallGrassBlades) + "\n#define WALL_GRASS_FURTHEST " + std::to_string(kWallGrassFurthest) + "\n";
+        "\n#define WALL_TRIS_WIDTH " + std::to_string(kWallTrisWidth) + "\n#define WALL_GRASS_FURTHEST " +
+        std::to_string(kWallGrassFurthest) + "\n";
     return defines.c_str();
 }
 
@@ -268,7 +267,7 @@ void PostFxOGL::DrawWallPlants(const FramebufferOGL& target, const PostFxFrame& 
         UpdateVineSpots(frame);
         AddVineInstances(mVineSpots, mWallVines);
     }
-    if (PostFxWantsWallGrass(s) && Ready(mWallGrassProgram) && FloorMapCurrent(frame)) {
+    if (PostFxWantsWallGrass(s) && Ready(mWallGrassProgram)) {
         FindPlantInstances(frame.wallBatches, frame.wallBatchCount, grass.flag, mWallGrass,
                            [&](int tri) { AddClumps(frame, frame.wallVerts, tri, grass, mWallGrass); });
     }
@@ -302,29 +301,34 @@ void PostFxOGL::DrawWallPlants(const FramebufferOGL& target, const PostFxFrame& 
         SetPlantUniforms(mWallGrassProgram, frame, grass.reach);
         SetWallGrassUniforms(mWallGrassProgram, frame);
         SetWallLightUniforms(mWallGrassProgram, frame);
-        DrawPlantInstances(mWallGrassProgram, frame.wallBatches, mWallGrass, kWallGrassBlades * kGrassBladeVerts,
-                           kGrassClumpsPerInstance);
+        DrawPlantInstances(mWallGrassProgram, frame.wallBatches, mWallGrass, kGrassClumpVerts, kGrassClumpsPerInstance);
     }
 }
 
-// Tufts to about every spacing's square of a triangle, as far off as the grass reaches. Blades reach from their spots
-// to floors up to kWallGrassFurthest away, and hanging ones arc out over their wall's edge.
+// Clumps as far apart as the ground's grass grows them, as far off as it reaches. Blades at a wall's foot root on
+// floors up to kWallGrassFurthest below their spots.
 PostFxOGL::WallPlant PostFxOGL::WallGrassPlant(const PostFxSettings& s) {
-    const float spacing = std::max(s.wallGrassSpacing, 1.0f);
-    const float pad = kWallGrassFurthest + std::max(s.wallGrassOverhang, 0.0f) + s.grassHeight;
-    return { kPostFxWallGrass, spacing * spacing, s.grassDistance, pad, true };
+    const float tallest = s.grassHeight * std::max(s.wallGrassLength, 1.0f) * 1.5f;
+    return { kPostFxWallGrass | kPostFxFootGrass, kGrassCell * kGrassCell, s.grassDistance,
+             kWallGrassFurthest + tallest, true };
 }
 
-// Grass on walls is the grass's own, rooted on the floors' map
+// Grass on walls is the grass's own. At a wall's foot it roots on the floors' map and takes the ground map's grass,
+// where they are current.
 void PostFxOGL::SetWallGrassUniforms(Program& p, const PostFxFrame& frame) {
     const PostFxSettings& s = frame.params->settings;
+    const bool floors = FloorMapCurrent(frame);
+    const bool ground = floors && mGroundMapValid && mGroundMapFloorsVersion == frame.params->floorsVersion;
     glUniform3fv(p.Loc("uMapCenter"), 1, mGroundMapCenter);
     glUniform1f(p.Loc("uMapHalfSize"), mGroundMapHalfSize);
-    BindTexture(kUnitFloors, mFloorMap.Color().id);
-    glUniform1f(p.Loc("uHeight"), s.grassHeight);
-    glUniform1f(p.Loc("uWidth"), s.grassWidth);
-    glUniform1f(p.Loc("uWind"), s.grassWind);
-    glUniform1f(p.Loc("uOverhang"), std::max(s.wallGrassOverhang, 0.0f));
+    glUniform1f(p.Loc("uHasFloors"), floors ? 1.0f : 0.0f);
+    glUniform1f(p.Loc("uHasGroundMap"), ground ? 1.0f : 0.0f);
+    BindTexture(kUnitFloors, floors ? mFloorMap.Color().id : 0);
+    BindTexture(kUnitGroundColor, ground ? mGroundMap.colors[0].id : 0);
+    BindTexture(kUnitGroundData, ground ? mGroundMap.colors[1].id : 0);
+    BindTexture(kUnitGroundKinds, ground ? mGroundMap.colors[2].id : 0);
+    SetGrassBladeUniforms(p, s);
+    glUniform2f(p.Loc("uWallGrass"), std::clamp(s.wallGrassDroop, 0.0f, 1.0f), std::max(s.wallGrassLength, 0.0f));
 }
 
 void PostFxOGL::SetVineUniforms(Program& p, const PostFxFrame& frame) {

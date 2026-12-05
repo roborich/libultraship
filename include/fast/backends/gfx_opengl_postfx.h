@@ -296,6 +296,7 @@ class PostFxOGL final : public PostFxBackend {
     void SetMossUniforms(Program& p, const PostFxFrame& frame);
     void SetGroundMossUniforms(Program& p, const PostFxFrame& frame);
     void SetGrassUniforms(Program& p, const PostFxFrame& frame);
+    static void SetGrassBladeUniforms(Program& p, const PostFxSettings& s);
     struct GrassTileGroup;
     void DrawTileGroups(Program& p, const std::vector<GrassTileGroup>& groups, float cell);
     void DrawLargeClumps(Program& p, const PostFxSettings& s);

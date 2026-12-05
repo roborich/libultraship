@@ -17,6 +17,9 @@ constexpr float kGrassTileSize = kGrassCell * kGrassTileCells;
 // the next by repeating its first and last vertex
 constexpr int kGrassBladeRows = 3;
 constexpr int kGrassBladeVerts = 2 * kGrassBladeRows + 3;
+// Blades in a full clump of grass
+constexpr int kGrassBlades = 8;
+constexpr int kGrassClumpVerts = kGrassBlades * kGrassBladeVerts;
 // Clumps an instance draws. A tile's clumps divide evenly among its instances, every cell of it or the fewest kept.
 constexpr int kGrassClumpsPerInstance = 16;
 // Plants thin out with distance: every cell grows a clump out to the first share of the reach, every second cell along

@@ -81,22 +81,24 @@ struct PostFxGroundMaterial {
     }
 };
 
-// The kind codes growth maps give moss and vines climbing walls, and grass hanging over a wall's top or rising at its
-// foot
+// The kind codes growth maps give the grass of lawns and of Clock Town, which grows on walls too where they're painted;
+// moss; vines climbing walls; and grass rising from the floor in front of a wall's foot up to where it's painted
+constexpr uint8_t kPostFxLawnKind = 0;
+constexpr uint8_t kPostFxTownGrassKind = 1;
 constexpr uint8_t kPostFxMossKind = 10;
 constexpr uint8_t kPostFxVineKind = 12;
-constexpr uint8_t kPostFxHangingGrassKind = 13;
-constexpr uint8_t kPostFxRisingGrassKind = 14;
+constexpr uint8_t kPostFxFootGrassKind = 14;
 // The kinds of the flowers the game names (PostFxParams::flowerTextures), the first of up to kPostFxMaxFlowers
 constexpr uint8_t kPostFxFirstFlowerKind = 20;
 constexpr int kPostFxMaxFlowers = 4;
-// The plants that are placed on the surfaces whose growth maps grow them, as flags: moss, vines and grass on walls, and
-// flowers on the ground
+// The plants that are placed on the surfaces whose growth maps grow them, as flags: moss, vines, grass and grass at
+// their feet on walls, and flowers on the ground
 constexpr uint8_t kPostFxWallMoss = 1;
 constexpr uint8_t kPostFxWallVines = 2;
 constexpr uint8_t kPostFxWallGrass = 4;
 constexpr uint8_t kPostFxFlowers = 8;
-constexpr uint8_t kPostFxWallPlants = kPostFxWallMoss | kPostFxWallVines | kPostFxWallGrass;
+constexpr uint8_t kPostFxFootGrass = 16;
+constexpr uint8_t kPostFxWallPlants = kPostFxWallMoss | kPostFxWallVines | kPostFxWallGrass | kPostFxFootGrass;
 
 // The flowers' images side by side, each width / count texels wide. version changes whenever the image does.
 struct PostFxFlowerAtlas {
@@ -253,7 +255,7 @@ inline bool PostFxWantsGroundPlants(const PostFxSettings& s) {
     return PostFxGrowsGrass(s) || s.moss;
 }
 
-// Grass on walls grows with the grass, and is found from the floors above and below it on the ground map's floors
+// Grass on walls grows with the grass
 inline bool PostFxWantsWallGrass(const PostFxSettings& s) {
     return s.wallGrass && PostFxGrowsGrass(s);
 }

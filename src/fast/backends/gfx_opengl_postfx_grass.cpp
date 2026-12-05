@@ -24,9 +24,6 @@ constexpr float kNoGroundBelow = -2.0f * kGroundMapDepthRange;
 static_assert(kNoGroundHeight < kNoGroundBelow);
 // Tiles one draw takes
 constexpr int kGrassTilesPerDraw = 128;
-// Blades in a full clump
-constexpr int kGrassBlades = 8;
-constexpr int kGrassClumpVerts = kGrassBlades * kGrassBladeVerts;
 // How much larger the clumps left grow as each finer level shrinks away around them
 constexpr float kGrassThinGrowth = 0.3f;
 // Blades the furthest clumps keep at most, from the share of the reach where they start to drop them to where they
@@ -107,8 +104,9 @@ bool AnyWallMossMayGrow(const PostFxFrame& frame) {
     return frame.params->settings.moss && AnyWallBatchGrows(frame, kPostFxWallMoss);
 }
 
-bool AnyWallGrassMayGrow(const PostFxFrame& frame) {
-    return PostFxWantsWallGrass(frame.params->settings) && AnyWallBatchGrows(frame, kPostFxWallGrass);
+// Grass at a wall's foot roots on the floors' map
+bool AnyFootGrassMayGrow(const PostFxFrame& frame) {
+    return PostFxWantsWallGrass(frame.params->settings) && AnyWallBatchGrows(frame, kPostFxFootGrass);
 }
 
 // A growth map wraps as its texture does
@@ -135,8 +133,7 @@ const char* GrassShaderDefines() {
         ".0\n#define FEWER_BLADES vec2(" + std::to_string(kGrassFewerBlades[0]) + ", " +
         std::to_string(kGrassFewerBlades[1]) + ")\n#define THIN_GROWTH " + std::to_string(kGrassThinGrowth) +
         "\n#define MOSS_KIND " + std::to_string(kPostFxMossKind) + "\n#define VINE_KIND " +
-        std::to_string(kPostFxVineKind) + "\n#define HANGING_GRASS_KIND " + std::to_string(kPostFxHangingGrassKind) +
-        "\n#define RISING_GRASS_KIND " + std::to_string(kPostFxRisingGrassKind) + "\n";
+        std::to_string(kPostFxVineKind) + "\n#define FOOT_GRASS_KIND " + std::to_string(kPostFxFootGrassKind) + "\n";
     return defines.c_str();
 }
 
@@ -158,8 +155,8 @@ void PostFxOGL::PreparePostFxGrass(const PostFxFrame& frame) {
     const bool ground = frame.groundVertCount > 0 && (AnyGrassMayGrow(frame) || AnyMossMayGrow(frame));
     const bool leaves = WantsLeafRoom(frame);
     const bool wallMoss = AnyWallMossMayGrow(frame);
-    const bool wallGrass = AnyWallGrassMayGrow(frame);
-    if (!ground && !leaves && !wallMoss && !wallGrass) {
+    const bool footGrass = AnyFootGrassMayGrow(frame);
+    if (!ground && !leaves && !wallMoss && !footGrass) {
         return;
     }
     SavedState saved = SaveState();
@@ -170,7 +167,7 @@ void PostFxOGL::PreparePostFxGrass(const PostFxFrame& frame) {
         mGroundMapValid = true;
         mGroundMapFloorsVersion = frame.params->floorsVersion;
         mFloorMapValid = true;
-    } else if (wallGrass && Ready(mFloorProgram)) {
+    } else if (footGrass && Ready(mFloorProgram)) {
         mFloorMapValid = RenderFloorMap(frame);
     }
     mFloorMapFloorsVersion = frame.params->floorsVersion;
@@ -543,15 +540,20 @@ void PostFxOGL::SetGrassUniforms(Program& p, const PostFxFrame& frame) {
     const PostFxParams& params = *frame.params;
     const PostFxSettings& s = params.settings;
     SetGroundPlantUniforms(p, frame, s.grassDistance);
+    SetGrassBladeUniforms(p, s);
+    glUniform1f(p.Loc("uLargeSize"), std::max(s.grassLargeSize, 1.0f));
+    glUniform3fv(p.Loc("uPlayerPos"), 1, params.playerPos);
+}
+
+// The blades every grass shares, on the ground and on walls
+void PostFxOGL::SetGrassBladeUniforms(Program& p, const PostFxSettings& s) {
     glUniform1f(p.Loc("uHeight"), s.grassHeight);
     glUniform1f(p.Loc("uWidth"), s.grassWidth);
     glUniform1i(p.Loc("uBlades"), (int)std::lround(s.grassBlades));
     glUniform1f(p.Loc("uTaper"), std::max(s.grassTaper, 0.1f));
     glUniform1f(p.Loc("uSizeVariation"), std::clamp(s.grassSizeVariation, 0.0f, 1.0f));
     glUniform1f(p.Loc("uPatchSize"), std::max(s.grassPatchSize, 1.0f));
-    glUniform1f(p.Loc("uLargeSize"), std::max(s.grassLargeSize, 1.0f));
     glUniform1f(p.Loc("uWind"), s.grassWind);
-    glUniform3fv(p.Loc("uPlayerPos"), 1, params.playerPos);
 }
 
 // Each group draws only the cells and leaves its tiles can show, on a grid of cells this many world units apart
