@@ -1595,8 +1595,55 @@ void Interpreter::AdjustWidthHeightForScale(uint32_t& width, uint32_t& height, u
     }
 }
 
+// How far a world-space offset moves a vertex in clip space, before the aspect ratio's adjustment
+void Interpreter::PostFxClipOffset(const float offset[3], float out[4]) const {
+    for (int j = 0; j < 4; j++) {
+        out[j] = offset[0] * mRsp->P_matrix[0][j] + offset[1] * mRsp->P_matrix[1][j] + offset[2] * mRsp->P_matrix[2][j];
+    }
+}
+
+// The corners of a triangle of a swaying plant's card, moved by the wind into out. False where the triangle isn't one,
+// leaving out as it is.
+bool Interpreter::PostFxSwayCard(LoadedVertex* const v[3], LoadedVertex out[3]) const {
+    const PostFxPlantSway& sway = mPostFx->Sway();
+    const uint32_t tile = mRdp->first_tile_index;
+    if (!sway.SwaysCards() || !mRdp->loaded_texture[mRdp->texture_tile[tile].tmem_index].sway ||
+        !(v[0]->ground && v[1]->ground && v[2]->ground)) {
+        return false;
+    }
+    // Down the tile's texture, as the triangle's texture coordinates are found for drawing
+    const auto& t = mRdp->texture_tile[tile];
+    const float rows = std::max((t.lrt - t.ult) / 4.0f + 1.0f, 1.0f);
+    float world[3][3], down[3], offsets[3][3];
+    for (int i = 0; i < 3; i++) {
+        memcpy(world[i], v[i]->world, sizeof(world[i]));
+        float texelV = v[i]->v / 32.0f;
+        if (t.shiftt != 0) {
+            texelV = t.shiftt <= 10 ? texelV / (1 << t.shiftt) : texelV * (1 << (16 - t.shiftt));
+        }
+        down[i] = (texelV - t.ult / 4.0f) / rows;
+    }
+    if (!sway.CardOffsets(world, down, offsets)) {
+        return false;
+    }
+    for (int i = 0; i < 3; i++) {
+        out[i] = *v[i];
+        float clip[4];
+        PostFxClipOffset(offsets[i], clip);
+        out[i].x += AdjXForAspectRatio(clip[0]);
+        out[i].y += clip[1];
+        out[i].z += clip[2];
+        out[i].w += clip[3];
+        for (int j = 0; j < 3; j++) {
+            out[i].world[j] += offsets[i][j];
+        }
+    }
+    return true;
+}
+
 void Interpreter::GfxSpVertex(size_t n_vertices, size_t dest_index, const F3DVtx* vertices) {
     const bool postFxWorld = mPostFx->WantsWorldPositions();
+    const bool swayModel = mPostFx->Sway().SwaysModel();
 
     for (size_t i = 0; i < n_vertices; i++, dest_index++) {
         const F3DVtx_t* v = &vertices[i].v;
@@ -1622,6 +1669,21 @@ void Interpreter::GfxSpVertex(size_t n_vertices, size_t dest_index, const F3DVtx
             world_pos[0] = v->ob[0] * mtx[0][0] + v->ob[1] * mtx[1][0] + v->ob[2] * mtx[2][0] + mtx[3][0];
             world_pos[1] = v->ob[0] * mtx[0][1] + v->ob[1] * mtx[1][1] + v->ob[2] * mtx[2][1] + mtx[3][1];
             world_pos[2] = v->ob[0] * mtx[0][2] + v->ob[1] * mtx[1][2] + v->ob[2] * mtx[2][2] + mtx[3][2];
+        }
+
+        // A swaying plant's vertex moves with the wind, world position and all, so its shadow sways too
+        if (swayModel) {
+            float offset[3], clip[4];
+            mPostFx->Sway().ModelOffset(mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1], world_pos,
+                                        offset);
+            PostFxClipOffset(offset, clip);
+            x += clip[0];
+            y += clip[1];
+            z += clip[2];
+            w += clip[3];
+            for (int j = 0; j < 3; j++) {
+                world_pos[j] += offset[j];
+            }
         }
 
         if (postFxWorld) {
@@ -1811,6 +1873,14 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
     struct LoadedVertex* v_arr[3] = { v1, v2, v3 };
 
     // if (rand()%2) return;
+
+    // A swaying plant's card draws, casts shadows and is captured where the wind has moved it
+    LoadedVertex swayed[3];
+    if (PostFxSwayCard(v_arr, swayed)) {
+        v1 = v_arr[0] = &swayed[0];
+        v2 = v_arr[1] = &swayed[1];
+        v3 = v_arr[2] = &swayed[2];
+    }
 
     const PostFxTriangle postFx = mPostFx->BeginTriangle(v1, v2, v3, is_rect || mFbActive);
 
@@ -2723,6 +2793,7 @@ void Interpreter::GfxDpLoadBlock(uint8_t tile, uint32_t uls, uint32_t ult, uint3
     }
     mRdp->loaded_texture[mRdp->texture_tile[tile].tmem_index].material_maps = mPostFx->FindMaterialMaps(texPath);
     mRdp->loaded_texture[mRdp->texture_tile[tile].tmem_index].growth_map = mPostFx->FindGrowthMap(texPath);
+    mRdp->loaded_texture[mRdp->texture_tile[tile].tmem_index].sway = mPostFx->Sway().IsSwayTexture(texPath);
 
     mRdp->textures_changed[mRdp->texture_tile[tile].tmem_index] = true;
 }
@@ -2795,6 +2866,7 @@ void Interpreter::GfxDpLoadTile(uint8_t tile, uint32_t uls, uint32_t ult, uint32
     }
     mRdp->loaded_texture[mRdp->texture_tile[tile].tmem_index].material_maps = mPostFx->FindMaterialMaps(texPath);
     mRdp->loaded_texture[mRdp->texture_tile[tile].tmem_index].growth_map = mPostFx->FindGrowthMap(texPath);
+    mRdp->loaded_texture[mRdp->texture_tile[tile].tmem_index].sway = mPostFx->Sway().IsSwayTexture(texPath);
 
     mRdp->texture_tile[tile].uls = uls;
     mRdp->texture_tile[tile].ult = ult;
@@ -3599,7 +3671,7 @@ bool gfx_postfx_handler_custom(F3DGfx** cmd0) {
     Interpreter* gfx = mInstance.lock().get();
     F3DGfx* cmd = *cmd0;
 
-    gfx->mPostFx->Run(C0(0, 8), (const PostFxParams*)cmd->words.w1);
+    gfx->mPostFx->Run(C0(0, 8), (const void*)cmd->words.w1);
     return false;
 }
 

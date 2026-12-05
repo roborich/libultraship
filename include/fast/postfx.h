@@ -8,6 +8,9 @@
 #define POSTFX_STAGE_WORLD_BEGIN 0 // Start capturing shadow casters
 #define POSTFX_STAGE_OPAQUE_END 1  // After opaque world geometry: shadows, AO, bounce light
 #define POSTFX_STAGE_WORLD_END 2   // After translucent world geometry, before the HUD: water, fog, DoF, bloom, grading
+// Around a plant the game draws as a model (an actor), whose vertices then sway in the wind: params is a PostFxSway
+#define POSTFX_STAGE_SWAY_BEGIN 3
+#define POSTFX_STAGE_SWAY_END 4
 
 #define POSTFX_MAX_WATER_PLANES 16
 #define POSTFX_MAX_POINT_LIGHTS 8
@@ -56,6 +59,13 @@ static const float kPostFxDebugLightColors[POSTFX_MAX_POINT_LIGHTS][3] = {
     { 1.0f, 0.25f, 0.25f }, { 1.0f, 0.6f, 0.1f },  { 1.0f, 1.0f, 0.2f },  { 0.3f, 1.0f, 0.3f },
     { 0.2f, 0.9f, 1.0f },   { 0.35f, 0.5f, 1.0f }, { 0.75f, 0.4f, 1.0f }, { 1.0f, 0.45f, 0.8f },
 };
+
+// A plant the game draws as a model, which sways from its model's origin up. Vertices up to base above the origin stay
+// put (a flower pot), and those height above that sway the furthest.
+typedef struct PostFxSway {
+    float base;   // World units
+    float height; // World units
+} PostFxSway;
 
 typedef struct PostFxWaterPlane {
     float minX, minZ, maxX, maxZ;
@@ -169,6 +179,8 @@ typedef struct PostFxSettings {
     float vineWind;            // How far the wind moves the leaves, 0 for still
     float vineStiffness;       // How quickly leaves bounce, 0 (slowly) to 1 (quickly)
     float vineBounce;          // How much leaves bounce rather than lean with the wind, 0 to 1
+    uint8_t plantSway;         // The game's own plants (flowers, bushes, tall grass) sway in the grass's wind
+    float plantSwayWind;       // How far the wind sways them, 0 for still
     float cloudShadowStrength; // How much of the sun a cloud overhead keeps from the ground, 0 to 1
     float cloudSize;           // Size of the clouds, relative to the default
     float cloudTallness;       // How tall the dome's heaps rise, relative to the default
@@ -243,7 +255,11 @@ typedef struct PostFxParams {
     int32_t numGrassFloorTris; // Of them
     uint32_t floorsVersion;    // Changes whenever the floors do, so ground mapped from earlier ones goes unused
     uint8_t unmappedMoss; // The scene grows moss instead of grass on grass floors where no growth map says what grows
-    float playerPos[3];   // Where blades of grass bend away from
+    // Textures of plants the scene's rooms draw as upright cards (paths without their alt/ prefix), whose cards sway
+    // from the bottom of the texture up. Kept where it is for as long as the game runs.
+    const char* const* swayTextures;
+    int32_t numSwayTextures;
+    float playerPos[3]; // Where blades of grass bend away from
 
     float lightDir[3]; // Unit vector pointing toward the sun/moon, world space
     float lightColor[3];

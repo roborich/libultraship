@@ -131,6 +131,7 @@ void InterpreterPostFx::ResetFrame() {
         ClearMaterialMaps();
     }
     mCapture.ResetFrame();
+    mSway.EndWorld();
     mJitterOn = false;
     // Something else may have drawn with their texture units since
     ForgetBoundMaps();
@@ -150,7 +151,17 @@ void InterpreterPostFx::PrepareGameFramebuffers(int gameFb, int resolvedFb) {
     backend->SetFramebufferFloat(resolvedFb, mFloatGameFb);
 }
 
-void InterpreterPostFx::Run(int stage, const PostFxParams* params) {
+void InterpreterPostFx::Run(int stage, const void* data) {
+    // Sway markers change only how vertices load, so the draws before them needn't be flushed
+    if (stage == POSTFX_STAGE_SWAY_BEGIN) {
+        mSway.BeginModel((const PostFxSway*)data);
+        return;
+    }
+    if (stage == POSTFX_STAGE_SWAY_END) {
+        mSway.EndModel();
+        return;
+    }
+    const PostFxParams* params = (const PostFxParams*)data;
     if (!mCaps.effects || params == nullptr) {
         return;
     }
@@ -185,6 +196,7 @@ void InterpreterPostFx::EndOpaqueWorld(const PostFxParams* params) {
 
 void InterpreterPostFx::EndWorld(const PostFxParams* params) {
     mCapture.EndWorld();
+    mSway.EndWorld();
     mJitterOn = false;
     PostFxFrame frame{};
     bool built = BuildFrame(POSTFX_STAGE_WORLD_END, params, frame);
@@ -220,6 +232,7 @@ void InterpreterPostFx::BeginWorld(const PostFxParams* params) {
         ViewMatrixEye(viewing, eye);
     }
     mCapture.BeginWorld(*params, mCaps, eye);
+    mSway.BeginWorld(*params, mBackend->PostFxTime());
     mWorldCount++;
     BeginJitter(params);
     mFramesSinceWorld = 0;

@@ -50,6 +50,9 @@ class PostFxOGL final : public PostFxBackend {
 
     PostFxCaps GetPostFxCaps() override;
     void ApplyPostFx(int fbId, const PostFxFrame& frame) override;
+    float PostFxTime() override {
+        return Seconds();
+    }
     void PreparePostFxGrass(const PostFxFrame& frame) override;
     void DrawPostFxGrass(int fbId, const PostFxFrame& frame) override;
     bool BeginPostFxGBuffer(int fbId, float parallaxDepth, bool materialMaps) override;

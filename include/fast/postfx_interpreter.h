@@ -7,6 +7,7 @@
 
 #include "fast/material_maps.h"
 #include "fast/postfx_capture.h"
+#include "fast/postfx_sway.h"
 
 namespace Fast {
 
@@ -70,7 +71,8 @@ class InterpreterPostFx {
 
     // A frame's display list may hold no markers, or open a world without closing it
     void ResetFrame();
-    void Run(int stage, const PostFxParams* params);
+    // A G_POSTFX marker: a world stage with its PostFxParams, or a sway marker with its PostFxSway
+    void Run(int stage, const void* data);
     // Picks the game framebuffers' color format for the coming frame
     void PrepareGameFramebuffers(int gameFb, int resolvedFb);
     // They hold floats this frame, which the window's framebuffer can't, so the game draws offscreen
@@ -84,9 +86,13 @@ class InterpreterPostFx {
     bool IsGroundMatrix(const void* addr) const {
         return mCapture.IsGroundMatrix(addr);
     }
-    // Shadow casters, the ground and the G-buffer's surfaces need world positions and normals
+    // Shadow casters, the ground, the G-buffer's surfaces and swaying plants need world positions and normals
     bool WantsWorldPositions() const {
-        return mCapture.CapturingCasters() || mCapture.CapturingGround() || mGBufferFb >= 0;
+        return mCapture.CapturingCasters() || mCapture.CapturingGround() || mGBufferFb >= 0 || mSway.On();
+    }
+    // The game's own plants: the model being drawn sways, and so do the cards of the textures it names
+    const PostFxPlantSway& Sway() const {
+        return mSway;
     }
     const MaterialMaps* FindMaterialMaps(std::string_view texPath);
     const Fast::Texture* FindGrowthMap(std::string_view texPath);
@@ -152,6 +158,7 @@ class InterpreterPostFx {
     PostFxBackend* mBackend = nullptr;
     PostFxCaps mCaps;
     PostFxCapture mCapture;
+    PostFxPlantSway mSway;
     MaterialMapCache mMaterialMaps;
     int mGBufferFb = -1;        // Framebuffer the opaque world writes its G-buffer into, or -1
     bool mGBufferWrite = false; // The G-buffer takes the current draw's output

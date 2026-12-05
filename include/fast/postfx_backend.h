@@ -10,6 +10,8 @@ class PostFxBackend {
     virtual ~PostFxBackend() = default;
 
     virtual PostFxCaps GetPostFxCaps() = 0;
+    // Seconds on the clock the plants' wind follows, so plants moved before they draw sway with the grass
+    virtual float PostFxTime() = 0;
     virtual void ApplyPostFx(int fbId, const PostFxFrame& frame) = 0;
     // Maps the frame's ground for the next frame's grass, once the world is drawn
     virtual void PreparePostFxGrass(const PostFxFrame& frame) = 0;

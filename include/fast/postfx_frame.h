@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include <algorithm>
+#include <cmath>
 
 #include "fast/postfx.h"
 
@@ -249,6 +250,24 @@ inline float PostFxGroundMapHalfSize(const PostFxSettings& s) {
 // How far around the camera walls are kept for the plants that grow on them, with the same margin. 0 with neither.
 inline float PostFxWallReach(const PostFxSettings& s) {
     return std::max(s.moss ? s.mossDistance : 0.0f, s.vines ? s.vineDistance : 0.0f) * 1.15f;
+}
+
+// The game's own plants sway in the wind
+inline bool PostFxWantsSway(const PostFxSettings& s) {
+    return s.plantSway && s.plantSwayWind > 0.0f;
+}
+
+// The way the wind blows over the ground, and how far it carries a plant's tip at a point at a time (seconds on the
+// backend's clock), as a share of the plant's height: slow gusts across the field and a faster flutter. The plants'
+// shaders' Wind() is the same.
+constexpr float kPostFxWindDir[3] = { 0.912f, 0.0f, 0.410f };
+
+inline void PostFxWind(float x, float z, float time, float out[3]) {
+    const float gust = std::sin((x * kPostFxWindDir[0] + z * kPostFxWindDir[2]) * 0.012f - time * 1.3f) * 0.6f +
+                       std::sin(x * -0.021f + z * 0.017f + time * 3.1f) * 0.25f;
+    for (int i = 0; i < 3; i++) {
+        out[i] = kPostFxWindDir[i] * gust;
+    }
 }
 
 // Whether grass, moss or vines may grow, which all need the scene's floors
