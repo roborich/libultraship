@@ -51,6 +51,53 @@ bool Decode(const Fast::Texture& tex, Image& out) {
     return true;
 }
 
+// Clear texels take the color of the opaque ones beside them, a texel further out each round, so filtering and mip
+// levels blend the image's edges with its own colors rather than the clear texels' black
+void SpreadColorIntoClear(Image& image) {
+    constexpr int kRounds = 16;
+    const int w = (int)image.width, h = (int)image.height;
+    std::vector<uint8_t> colored(image.rgba.size() / kTexelBytes);
+    for (size_t i = 0; i < colored.size(); i++) {
+        colored[i] = image.rgba[i * kTexelBytes + 3] > 0;
+    }
+    std::vector<size_t> found;
+    for (int round = 0; round < kRounds; round++) {
+        found.clear();
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                const size_t i = (size_t)y * w + x;
+                if (colored[i]) {
+                    continue;
+                }
+                int sum[3] = {}, n = 0;
+                const int nx[4] = { x - 1, x + 1, x, x }, ny[4] = { y, y, y - 1, y + 1 };
+                for (int k = 0; k < 4; k++) {
+                    const size_t j = (size_t)ny[k] * w + nx[k];
+                    if (nx[k] < 0 || nx[k] >= w || ny[k] < 0 || ny[k] >= h || !colored[j]) {
+                        continue;
+                    }
+                    for (int c = 0; c < 3; c++) {
+                        sum[c] += image.rgba[j * kTexelBytes + c];
+                    }
+                    n++;
+                }
+                if (n > 0) {
+                    for (int c = 0; c < 3; c++) {
+                        image.rgba[i * kTexelBytes + c] = (uint8_t)(sum[c] / n);
+                    }
+                    found.push_back(i);
+                }
+            }
+        }
+        if (found.empty()) {
+            break;
+        }
+        for (size_t i : found) {
+            colored[i] = 1;
+        }
+    }
+}
+
 // Copies an image into its tile of the atlas, scaled to the tile by its nearest texels
 void CopyToTile(const Image& image, std::vector<uint8_t>& atlas, uint32_t atlasWidth, uint32_t tile, uint32_t tileWidth,
                 uint32_t tileHeight) {
@@ -104,6 +151,7 @@ void PostFxFlowerImages::BuildAtlas() {
             images[i] = {};
             continue;
         }
+        SpreadColorIntoClear(images[i]);
         tileWidth = std::max(tileWidth, images[i].width);
         tileHeight = std::max(tileHeight, images[i].height);
     }

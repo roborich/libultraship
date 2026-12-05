@@ -1,7 +1,7 @@
 #pragma once
 
 // GLSL for post-fx flowers on the ground, placed over the ground's triangles as plants on walls are placed over theirs
-// (kWallPlantsVs), with the plants' shared code before it. FLOWER_VERTS and FIRST_FLOWER_KIND come from the backend.
+// (kPlacedPlantsVs), with the plants' shared code before it. FLOWER_VERTS and FIRST_FLOWER_KIND come from the backend.
 
 namespace Fast::PostFxShaders {
 
@@ -36,7 +36,7 @@ vec4 FlowerKinds(vec4 texel) {
 }
 
 // Mixed as the textures are. A texture without a map takes the other's. Kinds without an image grow none.
-vec4 FlowerAmounts(WallSpot spot) {
+vec4 FlowerAmounts(PlantSpot spot) {
     vec4 m0 = uHasGrowth.x > 0.5 ? FlowerKinds(textureLod(uGrowth0, spot.uv0, 0.0)) : vec4(0.0);
     vec4 m1 = uHasGrowth.y > 0.5 ? FlowerKinds(textureLod(uGrowth1, spot.uv1, 0.0)) : vec4(0.0);
     vec4 amounts = uHasGrowth.x > 0.5 && uHasGrowth.y > 0.5 ? mix(m0, m1, uShare) : (uHasGrowth.x > 0.5 ? m0 : m1);
@@ -56,16 +56,16 @@ int PickKind(vec4 amounts, float roll) {
 }
 
 void main() {
-    WallSpot spot;
+    PlantSpot spot;
     int clump;
-    if (!ThisWallSpot(spot, clump)) {
+    if (!ThisPlantSpot(spot, clump)) {
         Collapse();
         return;
     }
     vec4 amounts = FlowerAmounts(spot);
     vec4 bare = 1.0 - amounts;
     float chance = 1.0 - bare.x * bare.y * bare.z * bare.w;
-    float reachFade = ThinScale(WallClumpLevel(clump), distance(spot.root, uEye));
+    float reachFade = ThinScale(PlacedClumpLevel(clump), distance(spot.root, uEye));
     if (spot.hash.z >= chance || reachFade <= 0.0) {
         Collapse();
         return;

@@ -49,7 +49,7 @@ const char* GroundMossVs() {
 const char* WallMossVs() {
     static const std::string source = std::string(PostFxShaders::kPlantHash) + PostFxShaders::kPlantVsBase +
                                       PostFxShaders::kGrowthCodes + PostFxShaders::kMossClumpMapRead +
-                                      PostFxShaders::kMossVs + PostFxShaders::kWallPlantsVs +
+                                      PostFxShaders::kMossVs + PostFxShaders::kPlacedPlantsVs +
                                       PostFxShaders::kWallMossVsMain;
     return source.c_str();
 }
@@ -57,14 +57,14 @@ const char* WallMossVs() {
 const char* WallGrassVs() {
     static const std::string source = std::string(PostFxShaders::kPlantHash) + PostFxShaders::kPlantVsBase +
                                       PostFxShaders::kGrowthCodes + PostFxShaders::kGroundMapRead +
-                                      PostFxShaders::kGrassBladeVs + PostFxShaders::kWallPlantsVs +
+                                      PostFxShaders::kGrassBladeVs + PostFxShaders::kPlacedPlantsVs +
                                       PostFxShaders::kWallGrassVsMain;
     return source.c_str();
 }
 
 const char* FlowerVs() {
     static const std::string source = std::string(PostFxShaders::kPlantHash) + PostFxShaders::kPlantVsBase +
-                                      PostFxShaders::kGrowthCodes + PostFxShaders::kWallPlantsVs +
+                                      PostFxShaders::kGrowthCodes + PostFxShaders::kPlacedPlantsVs +
                                       PostFxShaders::kFlowerVsMain;
     return source.c_str();
 }
@@ -72,7 +72,7 @@ const char* FlowerVs() {
 // Vines' shared code, then what a pass does with each plant
 std::string WallVinesVsWith(const char* main) {
     return std::string(PostFxShaders::kPlantHash) + PostFxShaders::kPlantVsBase + PostFxShaders::kGrowthCodes +
-           PostFxShaders::kWallPlantsVs + PostFxShaders::kWallVinesVsMain + PostFxShaders::kLeafRoomVs + main;
+           PostFxShaders::kPlacedPlantsVs + PostFxShaders::kWallVinesVsMain + PostFxShaders::kLeafRoomVs + main;
 }
 
 // Where moss's plants lie in their clumps
@@ -153,7 +153,7 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uGroundData", kUnitGroundData },
     { "uGroundKinds", kUnitGroundKinds },
     { "uCorners", kUnitCorners },
-    { "uWallTris", kUnitWallTris },
+    { "uPlantTris", kUnitPlantTris },
     { "uLeafClaims", kUnitLeafClaims },
     { "uLeafKeep", kUnitLeafKeep },
     { "uMossClumps", kUnitMossClumps },

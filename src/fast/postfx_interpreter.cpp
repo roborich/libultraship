@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <utility>
 
 namespace Fast {
@@ -110,6 +111,11 @@ float Halton(uint32_t index, uint32_t base) {
         index /= base;
     }
     return result;
+}
+
+// The sides of the view a clip position lies beyond, as GfxSpVertex marks them for trivial rejection
+uint8_t ClipRejection(float x, float y, float z, float w) {
+    return (x < -w ? 1 : 0) | (x > w ? 2 : 0) | (y < -w ? 4 : 0) | (y > w ? 8 : 0) | (z > w ? 32 : 0);
 }
 
 } // namespace
@@ -376,9 +382,80 @@ bool InterpreterPostFx::IsPlantSurface(const LoadedVertex* v1, const LoadedVerte
 
 bool InterpreterPostFx::LoadedTexturesGrowOnWalls() const {
     const RDP& rdp = *mGfx.mRdp;
-    return ((mMaterialMaps.WallPlants(rdp.loaded_texture[0].growth_map) |
-             mMaterialMaps.WallPlants(rdp.loaded_texture[1].growth_map)) &
-            kPostFxWallPlants) != 0;
+    return ((mMaterialMaps.PlacedPlants(rdp.loaded_texture[0].growth_map) |
+             mMaterialMaps.PlacedPlants(rdp.loaded_texture[1].growth_map)) &
+            mCapture.PlacedPlants() & kPostFxWallPlants) != 0;
+}
+
+// How far a world-space offset moves a vertex in clip space, before the aspect ratio's adjustment
+void InterpreterPostFx::ClipOffset(const float offset[3], float out[4]) const {
+    const auto& p = mGfx.mRsp->P_matrix;
+    for (int j = 0; j < 4; j++) {
+        out[j] = offset[0] * p[0][j] + offset[1] * p[1][j] + offset[2] * p[2][j];
+    }
+}
+
+void InterpreterPostFx::SwayVertex(const float model[4][4], float world[3], float& x, float& y, float& z,
+                                   float& w) const {
+    float offset[3], clip[4];
+    mSway.ModelOffset(model, world, offset);
+    ClipOffset(offset, clip);
+    x += clip[0];
+    y += clip[1];
+    z += clip[2];
+    w += clip[3];
+    for (int j = 0; j < 3; j++) {
+        world[j] += offset[j];
+    }
+}
+
+// A room's triangle drawn with a texture the game names as a plant's
+bool InterpreterPostFx::SwaysCardTriangle(LoadedVertex* const v[3]) const {
+    const RDP& rdp = *mGfx.mRdp;
+    return mSway.SwaysCards() && rdp.loaded_texture[rdp.texture_tile[rdp.first_tile_index].tmem_index].sway &&
+           v[0]->ground && v[1]->ground && v[2]->ground;
+}
+
+// Where each corner lies down the tile's texture, as the triangle's texture coordinates are found for drawing
+void InterpreterPostFx::CardTextureDown(LoadedVertex* const v[3], float down[3]) const {
+    const auto& t = mGfx.mRdp->texture_tile[mGfx.mRdp->first_tile_index];
+    const float rows = std::max((t.lrt - t.ult) / 4.0f + 1.0f, 1.0f);
+    for (int i = 0; i < 3; i++) {
+        float texelV = v[i]->v / 32.0f;
+        if (t.shiftt != 0) {
+            texelV = t.shiftt <= 10 ? texelV / (1 << t.shiftt) : texelV * (1 << (16 - t.shiftt));
+        }
+        down[i] = (texelV - t.ult / 4.0f) / rows;
+    }
+}
+
+bool InterpreterPostFx::SwayCard(LoadedVertex* const v[3], LoadedVertex out[3]) const {
+    if (!SwaysCardTriangle(v)) {
+        return false;
+    }
+    float world[3][3], down[3], offsets[3][3];
+    for (int i = 0; i < 3; i++) {
+        memcpy(world[i], v[i]->world, sizeof(world[i]));
+    }
+    CardTextureDown(v, down);
+    if (!mSway.CardOffsets(world, down, offsets)) {
+        return false;
+    }
+    for (int i = 0; i < 3; i++) {
+        LoadedVertex& o = out[i];
+        o = *v[i];
+        float clip[4];
+        ClipOffset(offsets[i], clip);
+        o.x += mGfx.AdjXForAspectRatio(clip[0]);
+        o.y += clip[1];
+        o.z += clip[2];
+        o.w += clip[3];
+        o.clip_rej = ClipRejection(o.x, o.y, o.z, o.w);
+        for (int j = 0; j < 3; j++) {
+            o.world[j] += offsets[i][j];
+        }
+    }
+    return true;
 }
 
 // The combiner reads texture 0, texture 1 or both. The one it reads alone is captured as texture 0.
@@ -387,7 +464,7 @@ void InterpreterPostFx::AddGround(const PostFxTriangle& tri, const bool usedText
     uint32_t textures[2] = {};
     uint32_t growth[2] = {};
     const Fast::Texture* growthMaps[2] = {};
-    uint8_t wallPlants[2] = {};
+    uint8_t placedPlants[2] = {};
     uint8_t wrap[2][2] = {};
     for (int i = 0; i < 2; i++) {
         if (usedTextures[i] && state.mTextures[i] != nullptr) {
@@ -396,7 +473,7 @@ void InterpreterPostFx::AddGround(const PostFxTriangle& tri, const bool usedText
             textures[i] = texture.texture_id;
             growth[i] = GrowthTexture(growthMap);
             growthMaps[i] = growth[i] != 0 ? growthMap : nullptr;
-            wallPlants[i] = growth[i] != 0 ? mMaterialMaps.WallPlants(growthMap) : 0;
+            placedPlants[i] = growth[i] != 0 ? mMaterialMaps.PlacedPlants(growthMap) : 0;
             wrap[i][0] = texture.cms;
             wrap[i][1] = texture.cmt;
         }
@@ -405,7 +482,7 @@ void InterpreterPostFx::AddGround(const PostFxTriangle& tri, const bool usedText
         std::swap(textures[0], textures[1]);
         std::swap(growth[0], growth[1]);
         std::swap(growthMaps[0], growthMaps[1]);
-        std::swap(wallPlants[0], wallPlants[1]);
+        std::swap(placedPlants[0], placedPlants[1]);
         std::swap(wrap[0], wrap[1]);
         for (int i = 0; i < 3; i++) {
             std::swap(verts[i].uv[0], verts[i].uv[1]);
@@ -420,12 +497,12 @@ void InterpreterPostFx::AddGround(const PostFxTriangle& tri, const bool usedText
     for (int i = 0; i < 2; i++) {
         material.growth[i] = material.textures[i] != 0 ? growth[i] : 0;
         material.growthMaps[i] = material.textures[i] != 0 ? growthMaps[i] : nullptr;
-        material.wallPlants |= material.textures[i] != 0 ? wallPlants[i] : 0;
+        material.placedPlants |= material.textures[i] != 0 ? placedPlants[i] & mCapture.PlacedPlants() : 0;
         std::copy(wrap[i], wrap[i] + 2, material.wrap[i]);
     }
     if (!tri.wall) {
         mCapture.AddGround(material, verts);
-    } else if ((material.wallPlants & kPostFxWallPlants) != 0) {
+    } else if ((material.placedPlants & kPostFxWallPlants) != 0) {
         mCapture.AddWall(material, verts);
     }
 }

@@ -483,8 +483,6 @@ class Interpreter {
 
     void GfxSpMatrix(uint8_t params, const int32_t* addr);
     void GfxSpPopMatrix(uint32_t count);
-    void PostFxClipOffset(const float offset[3], float out[4]) const;
-    bool PostFxSwayCard(LoadedVertex* const v[3], LoadedVertex out[3]) const;
     void GfxSpVertex(size_t numVertices, size_t destIndex, const F3DVtx* vertices);
     void GfxSpModifyVertex(uint16_t vtxIdx, uint8_t where, uint32_t val);
     void GfxSpTri1(uint8_t vtx1Idx, uint8_t vtx2Idx, uint8_t vtx3Idx, bool isRect);

@@ -28,39 +28,56 @@ const char* FlowerShaderDefines() {
 bool PostFxOGL::WantsFlowers(const PostFxFrame& frame) const {
     return PostFxWantsFlowers(frame.params->settings) && frame.flowers != nullptr && frame.groundVertCount > 0 &&
            std::any_of(frame.groundBatches, frame.groundBatches + frame.groundBatchCount,
-                       [](const PostFxGroundBatch& b) { return (b.material.wallPlants & kPostFxFlowers) != 0; });
+                       [](const PostFxGroundBatch& b) { return (b.material.placedPlants & kPostFxFlowers) != 0; });
 }
 
-// The flowers on the ground within the grass's reach that show in the camera's view
+// The flowers on the ground within the grass's reach that show in the camera's view. WantsFlowers said they grow.
 void PostFxOGL::DrawFlowers(const FramebufferOGL& target, const PostFxFrame& frame) {
-    if (!WantsFlowers(frame) || !Ready(mFlowerProgram)) {
+    if (!Ready(mFlowerProgram)) {
         return;
     }
-    const WallPlant plant = FlowerPlant(frame.params->settings);
+    const PlacedPlant plant = FlowerPlant(frame.params->settings);
+    GatherFlowerGround(frame);
     mFlowers.clumps.clear();
     mFlowers.draws.clear();
-    FindPlantInstances(frame.groundBatches, frame.groundBatchCount, plant.flag, mFlowers,
-                       [&](int tri) { AddClumps(frame, frame.groundVerts, tri, plant, mFlowers); });
+    FindPlantInstances(mFlowerBatches.data(), mFlowerBatches.size(), plant.flag, mFlowers,
+                       [&](int tri) { AddClumps(frame, mFlowerVerts.data(), tri, plant, mFlowers); });
     if (mFlowers.clumps.empty()) {
         return;
     }
-    EnsureWallBuffers();
+    EnsurePlantBuffers();
     UpdateFlowerAtlas(*frame.flowers);
-    UploadGroundTriangles(frame);
+    UploadTriangles(mFlowerTris, mFlowerVerts.data(), mFlowerVerts.size() / kPostFxGroundVertexFloats);
     BeginPlantPass(target, frame);
-    BindTexture(kUnitWallTris, mGroundTris.id);
+    BindTexture(kUnitPlantTris, mFlowerTris.texture.id);
     BindTexture(kUnitFlowers, mFlowerAtlas.id);
-    glBindVertexArray(mWallVao);
-    glBindBuffer(GL_ARRAY_BUFFER, mWallClumpVbo);
+    glBindVertexArray(mPlantVao);
+    glBindBuffer(GL_ARRAY_BUFFER, mPlantClumpVbo);
     SetPlantUniforms(mFlowerProgram, frame, plant.reach);
     SetFlowerUniforms(mFlowerProgram, frame);
-    SetWallLightUniforms(mFlowerProgram, frame);
-    DrawPlantInstances(mFlowerProgram, frame.groundBatches, mFlowers, kFlowerVerts, kGrassClumpsPerInstance);
+    SetSurfaceLightUniforms(mFlowerProgram, frame);
+    DrawPlantInstances(mFlowerProgram, mFlowerBatches.data(), mFlowers, kFlowerVerts, kGrassClumpsPerInstance, false);
+}
+
+// The ground batches whose growth maps grow flowers, their triangles gathered on their own: the rest of the ground
+// isn't uploaded for them
+void PostFxOGL::GatherFlowerGround(const PostFxFrame& frame) {
+    mFlowerBatches.clear();
+    mFlowerVerts.clear();
+    for (size_t b = 0; b < frame.groundBatchCount; b++) {
+        const PostFxGroundBatch& batch = frame.groundBatches[b];
+        if ((batch.material.placedPlants & kPostFxFlowers) == 0) {
+            continue;
+        }
+        const float* first = frame.groundVerts + batch.firstVert * kPostFxGroundVertexFloats;
+        mFlowerBatches.push_back({ batch.material, mFlowerVerts.size() / kPostFxGroundVertexFloats, batch.vertCount });
+        mFlowerVerts.insert(mFlowerVerts.end(), first, first + batch.vertCount * kPostFxGroundVertexFloats);
+    }
 }
 
 // A flower to about every spacing's square of a triangle, as far off as the grass reaches, standing up to the largest
 // size above it
-PostFxOGL::WallPlant PostFxOGL::FlowerPlant(const PostFxSettings& s) {
+PostFxOGL::PlacedPlant PostFxOGL::FlowerPlant(const PostFxSettings& s) {
     const float spacing = std::max(s.flowerSpacing, 1.0f);
     return { kPostFxFlowers, spacing * spacing, s.grassDistance, s.flowerSize * 1.25f, true };
 }
@@ -93,16 +110,6 @@ void PostFxOGL::UpdateFlowerAtlas(const PostFxFlowerAtlas& atlas) {
     mFlowerAtlas.width = (int)atlas.width;
     mFlowerAtlas.height = (int)atlas.height;
     mFlowerAtlasVersion = atlas.version;
-}
-
-// Uploaded again unless this world's flowers uploaded the same ground
-void PostFxOGL::UploadGroundTriangles(const PostFxFrame& frame) {
-    if (mGroundTris.id != 0 && mGroundTrisWorld == frame.world && mGroundTrisVerts == frame.groundVertCount) {
-        return;
-    }
-    mGroundTrisWorld = frame.world;
-    mGroundTrisVerts = frame.groundVertCount;
-    UploadTriangles(mGroundTris, frame.groundVerts, frame.groundVertCount);
 }
 
 } // namespace Fast

@@ -64,9 +64,9 @@ class MaterialMapCache {
     // lookup, so grass can read growth maps without loading LabPBR maps that aren't drawn.
     const Fast::Texture* FindGrowthMap(std::string_view texPath);
     // The placed plants (kPostFxWallMoss, ...) a growth map FindGrowthMap returned grows anywhere
-    uint8_t WallPlants(const Fast::Texture* map) const {
-        auto it = mWallPlants.find(map);
-        return it != mWallPlants.end() ? it->second : 0;
+    uint8_t PlacedPlants(const Fast::Texture* map) const {
+        auto it = mPlacedPlants.find(map);
+        return it != mPlacedPlants.end() ? it->second : 0;
     }
 
   private:
@@ -97,7 +97,7 @@ class MaterialMapCache {
         std::shared_ptr<Fast::Texture> map;
     };
     std::unordered_map<std::string, GrowthEntry, PathHash, std::equal_to<>> mGrowthMaps;
-    std::unordered_map<const Fast::Texture*, uint8_t> mWallPlants;
+    std::unordered_map<const Fast::Texture*, uint8_t> mPlacedPlants;
     std::unique_ptr<MipBuilder> mBuilder;
 };
 

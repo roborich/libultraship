@@ -128,7 +128,7 @@ std::shared_ptr<Fast::Texture> LoadedMap(const std::shared_future<std::shared_pt
 }
 
 // Which of the placed plants a kind is
-uint8_t WallPlantOfKind(uint8_t kind) {
+uint8_t PlacedPlantOfKind(uint8_t kind) {
     if (kind >= kPostFxFirstFlowerKind && kind < kPostFxFirstFlowerKind + kPostFxMaxFlowers) {
         return kPostFxFlowers;
     }
@@ -158,12 +158,12 @@ float WrapCoord(float t, uint8_t cm) {
 
 // The placed plants a growth map grows anywhere. Each texel holds two plants: an amount and a kind in red
 // and green, and again in blue and alpha.
-uint8_t WallPlantsIn(const Fast::Texture& growth) {
+uint8_t PlacedPlantsIn(const Fast::Texture& growth) {
     uint8_t plants = 0;
     size_t texels = (size_t)growth.Width * growth.Height;
     for (size_t i = 0; i < texels; i++) {
         const uint8_t* texel = growth.ImageData + i * kTexelBytes;
-        plants |= (texel[0] > 0 ? WallPlantOfKind(texel[1]) : 0) | (texel[2] > 0 ? WallPlantOfKind(texel[3]) : 0);
+        plants |= (texel[0] > 0 ? PlacedPlantOfKind(texel[1]) : 0) | (texel[2] > 0 ? PlacedPlantOfKind(texel[3]) : 0);
     }
     return plants;
 }
@@ -437,9 +437,9 @@ const Fast::Texture* MaterialMapCache::FindGrowthMap(std::string_view texPath) {
         }
         entry.map = LoadedMap(entry.loading);
         entry.loading = {};
-        const uint8_t plants = entry.map != nullptr ? WallPlantsIn(*entry.map) : 0;
+        const uint8_t plants = entry.map != nullptr ? PlacedPlantsIn(*entry.map) : 0;
         if (plants != 0) {
-            mWallPlants[entry.map.get()] = plants;
+            mPlacedPlants[entry.map.get()] = plants;
         }
     }
     return entry.map.get();
@@ -448,7 +448,7 @@ const Fast::Texture* MaterialMapCache::FindGrowthMap(std::string_view texPath) {
 void MaterialMapCache::Clear() {
     mEntries.clear();
     mGrowthMaps.clear();
-    mWallPlants.clear();
+    mPlacedPlants.clear();
 }
 
 } // namespace Fast

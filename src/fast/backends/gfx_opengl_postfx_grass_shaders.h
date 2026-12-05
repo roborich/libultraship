@@ -181,15 +181,20 @@ void main() {
 // Where the ground drops away near each texel of the ground map, so grass rounds the corner over a wall's top: the way
 // out over the drops within uCornerRadius, as a unit direction scaled by how near the nearest is (1 at its edge, 0 the
 // radius away). A drop is ground lower by at least the radius and steeper than ground grows grass over the way to it.
-// Ground rising in between, or none, ends the search that way.
+// Ground rising in between, or none, ends the search that way. It looks out uCornerSteps steps of uCornerStride texels.
 static const char* kGrassCornerFs = R"(
 uniform sampler2D uGroundData;
 uniform float uTexelWorld;
 uniform float uCornerRadius;
 uniform int uCornerSteps;
+uniform int uCornerStride;
 layout(location = 0) out vec4 oCorner;
 
 const int DIRECTIONS = 8;
+const vec2 DIRECTION[DIRECTIONS] = vec2[DIRECTIONS](vec2(1.0, 0.0), vec2(0.7071068, 0.7071068), vec2(0.0, 1.0),
+                                                    vec2(-0.7071068, 0.7071068), vec2(-1.0, 0.0),
+                                                    vec2(-0.7071068, -0.7071068), vec2(0.0, -1.0),
+                                                    vec2(0.7071068, -0.7071068));
 // About 60 degrees, the steepest ground grass grows on
 const float STEEPEST_SLOPE = 1.7;
 
@@ -200,10 +205,9 @@ void main() {
     vec2 lean = vec2(0.0);
     float nearest = 0.0;
     for (int i = 0; i < DIRECTIONS && height >= NO_GROUND; i++) {
-        float angle = float(i) * 6.2832 / float(DIRECTIONS);
-        vec2 dir = vec2(cos(angle), sin(angle));
+        vec2 dir = DIRECTION[i];
         for (int step = 1; step <= uCornerSteps; step++) {
-            ivec2 at = texel + ivec2(round(dir * float(step)));
+            ivec2 at = texel + ivec2(round(dir * float(step * uCornerStride)));
             if (any(lessThan(at, ivec2(0))) || any(greaterThan(at, last))) {
                 break;
             }
@@ -267,15 +271,14 @@ float ValueNoise(vec2 p) {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
-// The way the wind blows over the ground
-const vec3 WIND_DIR = vec3(0.912, 0.0, 0.410);
 // Town grass's blades, half one tone and half the other, lit as the ground under them is; vine leaves take them too
 const vec3 TOWN_GRASS_TONES[2] = vec3[2](vec3(105.0, 129.0, 38.0) / 255.0, vec3(129.0, 137.0, 57.0) / 255.0);
 
 // The wind where a plant grows, in slow gusts across the field and a faster flutter, along its direction over the ground
+// (WIND_DIR, WIND_GUST and WIND_FLUTTER from the backend, as PostFxWind has them)
 vec3 Wind(vec3 base) {
-    float gust = sin(dot(base.xz, WIND_DIR.xz) * 0.012 - uTime * 1.3) * 0.6 +
-                 sin(dot(base.xz, vec2(-0.021, 0.017)) + uTime * 3.1) * 0.25;
+    float gust = sin(dot(base.xz, WIND_DIR.xz) * WIND_GUST.x - uTime * WIND_GUST.y) * WIND_GUST.z +
+                 sin(dot(base.xz, WIND_FLUTTER.xy) + uTime * WIND_FLUTTER.z) * WIND_FLUTTER.w;
     return WIND_DIR * gust;
 }
 
@@ -338,7 +341,6 @@ static const char* kGroundMapRead = R"(
 uniform sampler2D uGroundColor;
 uniform sampler2D uGroundData;
 uniform sampler2D uGroundKinds;
-uniform sampler2D uCorners;
 uniform vec3 uMapCenter;
 uniform float uMapHalfSize;
 
@@ -387,11 +389,6 @@ bool GroundUnder(vec2 xz, out Ground g) {
     g.chance = g.mapped ? amount : smoothstep(0.3, 0.7, grass);
     g.fullness = g.mapped ? Fullness(amount) : smoothstep(0.3, 0.8, grass);
     return g.data.r >= NO_GROUND;
-}
-
-// The way the ground drops away near a texel, scaled by how near (kGrassCornerFs)
-vec2 CornerLean(ivec2 texel) {
-    return texelFetch(uCorners, texel, 0).rg;
 }
 
 // The ground around a texel, its colors weighted as the ground map weighs them and their weights summed: the green
@@ -558,6 +555,16 @@ vec3 Bend(vec3 base, vec3 outward, float lean) {
     return outward * lean + Wind(base) * uWind;
 }
 
+// A blade's length, width and start, from its hash and its clump's size: it starts out from the clump's root along
+// outward, and lies across it along side, twisted toward up (its surface's normal)
+void ShapeBlade(inout GrassBlade b, vec3 root, float clumpScale, vec3 outward, vec3 side, vec3 up) {
+    b.len = clumpScale * (0.55 + 0.6 * b.hash.x);
+    b.width = b.len * (0.09 + 0.06 * b.hash.y) * uWidth;
+    float twist = (b.hash.w - 0.5) * 1.6;
+    b.across = normalize(side * cos(twist) + up * sin(twist) * 0.3);
+    b.start = root + outward * clumpScale * 0.35 * sqrt(b.hash.y);
+}
+
 // A normal turned toward a direction square to it, by a share of CORNER_TURN
 vec3 TurnToward(vec3 normal, vec3 toward, float share) {
     float angle = share * CORNER_TURN;
@@ -611,6 +618,8 @@ vec3 TownGrassColor(vec3 light, vec4 bladeHash) {
 static const char* kGrassVsMain = R"(
 uniform float uLargeSize;
 uniform vec3 uPlayerPos;
+uniform sampler2D uCorners;
+uniform float uHasCorners; // Grass rounds the tops of walls, with grass on walls
 
 // The player's body, as the game's collision cylinder has it: blades whose tips would stand inside it lean out just
 // far enough to clear it, by no more than PUSH_MAX of their length, and blades this far above or below are left alone
@@ -626,6 +635,11 @@ vec3 PlayerPush(vec3 start, float len, vec3 bend, vec3 outward) {
     // A tip right at the player's middle leans the way it already does
     vec2 awayDir = dist > 1e-3 ? away / dist : outward.xz;
     return vec3(awayDir.x, 0.0, awayDir.y) * min(inside / max(len, 1e-3), PUSH_MAX);
+}
+
+// The way the ground drops away near a texel, scaled by how near (kGrassCornerFs)
+vec2 CornerLean(ivec2 texel) {
+    return uHasCorners > 0.5 ? texelFetch(uCorners, texel, 0).rg : vec2(0.0);
 }
 
 void main() {
@@ -658,13 +672,9 @@ void main() {
     b.hash = Hash4(clump.cellKey * 1.37 + float(blade) * 17.13);
     float clumpScale = uHeight * (0.65 + 0.7 * clump.hash.w) * PatchScale(clump.root) *
                        (clump.large ? uLargeSize : 1.0) * ground.fullness * reachFade;
-    b.len = clumpScale * (0.55 + 0.6 * b.hash.x);
-    b.width = b.len * (0.09 + 0.06 * b.hash.y) * uWidth;
     float angle = float(blade) * GOLDEN_ANGLE + clump.hash.x * 6.2832;
     vec3 outward = vec3(cos(angle), 0.0, sin(angle));
-    float twist = (b.hash.w - 0.5) * 1.6;
-    b.across = normalize(vec3(-outward.z, 0.0, outward.x) * cos(twist) + vec3(0.0, sin(twist) * 0.3, 0.0));
-    b.start = base + outward * clumpScale * 0.35 * sqrt(b.hash.y);
+    ShapeBlade(b, base, clumpScale, outward, vec3(-outward.z, 0.0, outward.x), vec3(0.0, 1.0, 0.0));
     GrowAlong(b, normal);
     b.bend = Bend(base, outward, mix(BLADE_LEAN.x, BLADE_LEAN.y, b.hash.z));
     b.bend += PlayerPush(b.start, b.len, b.bend, outward);

@@ -65,7 +65,7 @@ struct PostFxGroundMaterial {
     uint32_t growth[2];           // Each texture's growth map, 0 for none or not uploaded yet
     const Texture* growthMaps[2]; // The same maps' texels, for plants placed before they draw; null where growth is 0
     uint8_t wrap[2][2];           // Each texture's N64 wrap mode (cms, cmt), which its growth map wraps by
-    uint8_t wallPlants;           // The placed plants its growth maps grow somewhere (kPostFxWallMoss, ...)
+    uint8_t placedPlants;         // The placed plants its growth maps grow somewhere (kPostFxWallMoss, ...)
     bool lit;                     // Shaded by the game's lights, which turn its shade as they move, rather than baked
 
     bool operator==(const PostFxGroundMaterial& o) const {
@@ -73,7 +73,7 @@ struct PostFxGroundMaterial {
                tint[0] == o.tint[0] && tint[1] == o.tint[1] && tint[2] == o.tint[2] && overlay == o.overlay &&
                growth[0] == o.growth[0] && growth[1] == o.growth[1] && wrap[0][0] == o.wrap[0][0] &&
                wrap[0][1] == o.wrap[0][1] && wrap[1][0] == o.wrap[1][0] && wrap[1][1] == o.wrap[1][1] &&
-               growthMaps[0] == o.growthMaps[0] && growthMaps[1] == o.growthMaps[1] && wallPlants == o.wallPlants &&
+               growthMaps[0] == o.growthMaps[0] && growthMaps[1] == o.growthMaps[1] && placedPlants == o.placedPlants &&
                lit == o.lit;
     }
     bool Grows() const {
@@ -267,6 +267,13 @@ inline bool PostFxWantsWallPlants(const PostFxSettings& s) {
     return s.moss || s.vines || PostFxWantsWallGrass(s);
 }
 
+// The placed plants (kPostFxWallMoss, ...) the settings grow, so surfaces whose growth maps grow only others are passed
+// over
+inline uint8_t PostFxPlacedPlantsGrown(const PostFxSettings& s) {
+    return (s.moss ? kPostFxWallMoss : 0) | (s.vines ? kPostFxWallVines : 0) |
+           (PostFxWantsWallGrass(s) ? kPostFxWallGrass : 0) | (PostFxWantsFlowers(s) ? kPostFxFlowers : 0);
+}
+
 // How far around the camera the ground is mapped for grass and moss: the further reach of those that grow, with a
 // margin for the camera to move by before the next frame's plants read the map. 0 with neither.
 inline float PostFxGroundMapHalfSize(const PostFxSettings& s) {
@@ -290,12 +297,19 @@ inline bool PostFxWantsSway(const PostFxSettings& s) {
 
 // The way the wind blows over the ground, and how far it carries a plant's tip at a point at a time (seconds on the
 // backend's clock), as a share of the plant's height: slow gusts across the field and a faster flutter. The plants'
-// shaders' Wind() is the same.
+// shaders' Wind() is built from the same numbers (GrassShaderDefines).
 constexpr float kPostFxWindDir[3] = { 0.912f, 0.0f, 0.410f };
+// Gusts: how often they come along the wind, how fast they travel and how far they carry. Flutter: how often it comes
+// along x and along z, how fast and how far.
+constexpr float kPostFxWindGust[3] = { 0.012f, 1.3f, 0.6f };
+constexpr float kPostFxWindFlutter[4] = { -0.021f, 0.017f, 3.1f, 0.25f };
 
 inline void PostFxWind(float x, float z, float time, float out[3]) {
-    const float gust = std::sin((x * kPostFxWindDir[0] + z * kPostFxWindDir[2]) * 0.012f - time * 1.3f) * 0.6f +
-                       std::sin(x * -0.021f + z * 0.017f + time * 3.1f) * 0.25f;
+    const float gust =
+        std::sin((x * kPostFxWindDir[0] + z * kPostFxWindDir[2]) * kPostFxWindGust[0] - time * kPostFxWindGust[1]) *
+            kPostFxWindGust[2] +
+        std::sin(x * kPostFxWindFlutter[0] + z * kPostFxWindFlutter[1] + time * kPostFxWindFlutter[2]) *
+            kPostFxWindFlutter[3];
     for (int i = 0; i < 3; i++) {
         out[i] = kPostFxWindDir[i] * gust;
     }

@@ -95,6 +95,12 @@ class InterpreterPostFx {
     const PostFxPlantSway& Sway() const {
         return mSway;
     }
+    // Moves a vertex of the swaying model, drawn with this model matrix, by the wind: its world position and its clip
+    // position, before the aspect ratio's adjustment
+    void SwayVertex(const float model[4][4], float world[3], float& x, float& y, float& z, float& w) const;
+    // The corners of a triangle of a swaying plant's card, moved by the wind into out. False where the triangle isn't
+    // one, leaving out as it is.
+    bool SwayCard(LoadedVertex* const v[3], LoadedVertex out[3]) const;
     const MaterialMaps* FindMaterialMaps(std::string_view texPath);
     const Fast::Texture* FindGrowthMap(std::string_view texPath);
     void ClearMaterialMaps();
@@ -132,6 +138,9 @@ class InterpreterPostFx {
     PostFxTriangle ClassifyTriangle(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3);
     bool IsPlantSurface(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3, bool& wall) const;
     bool LoadedTexturesGrowOnWalls() const;
+    void ClipOffset(const float offset[3], float out[4]) const;
+    bool SwaysCardTriangle(LoadedVertex* const v[3]) const;
+    void CardTextureDown(LoadedVertex* const v[3], float down[3]) const;
     void SelectMaterialMaps(const ColorCombiner* comb, MaterialDraw& draw, bool drawn);
     const MaterialMaps* DrawnMaps(const ColorCombiner* comb, int tex) const;
     void SelectMaterialLayer(const MaterialMaps& maps, int tex, MaterialDraw& draw, bool drawn);

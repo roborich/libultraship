@@ -185,6 +185,7 @@ void PostFxCapture::BeginWorld(const PostFxParams& params, PostFxCaps caps, cons
     // The map the ground is drawn into reaches a little past the plants; 0 where none grow there
     mGroundReach = PostFxGroundMapHalfSize(params.settings);
     mWallReach = PostFxWallReach(params.settings);
+    mPlacedPlants = PostFxPlacedPlantsGrown(params.settings);
 
     const PostFxSettings& s = params.settings;
     mCapturingCasters = caps.effects && PostFxWantsCasters(params);

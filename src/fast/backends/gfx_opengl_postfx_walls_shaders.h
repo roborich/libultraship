@@ -2,18 +2,18 @@
 
 // GLSL for post-fx plants on walls: moss, and ivy with the maps that keep its leaves apart. Each builds on the
 // plants' shared code in gfx_opengl_postfx_grass_shaders.h, and the vines' VINE_ROWS, VINE_STEMS, VINE_MAIN_LEAVES,
-// VINE_BRANCH_LEAVES, IVY_LEAF_VERTS, LEAF_CLAIMS_SIZE and WALL_TRIS_WIDTH come from the backend.
+// VINE_BRANCH_LEAVES, IVY_LEAF_VERTS, LEAF_CLAIMS_SIZE and PLANT_TRIS_WIDTH come from the backend.
 
 namespace Fast::PostFxShaders {
 
 // Plants on walls whose growth maps grow them, and flowers on the ground, which are placed as they are. A moss instance
 // draws uInstanceClumps of a triangle's clumps, spread evenly over it, starting from its first and taking every step'th
 // (aClumps: triangle, first, count, step); a vine instance draws one plant the backend chose (aClumps: triangle, then
-// as float bits where on it the plant's top is and the height it roots at). The triangles' corners come in uWallTris,
+// as float bits where on it the plant's top is and the height it roots at). The triangles' corners come in uPlantTris,
 // three texels each: x y z u0, v0 u1 v1 and the lit shade, then the rest of it.
-static const char* kWallPlantsVs = R"(
+static const char* kPlacedPlantsVs = R"(
 layout(location = 0) in ivec4 aClumps;
-uniform sampler2D uWallTris;
+uniform sampler2D uPlantTris;
 uniform sampler2D uGrowth0;
 uniform sampler2D uGrowth1;
 uniform vec2 uHasGrowth; // Texture 0's and 1's
@@ -24,7 +24,7 @@ uniform int uClumpVerts;
 uniform vec3 uAmbientColor;
 uniform vec3 uLightColor;
 uniform vec3 uLightDir;
-uniform float uWallLit;
+uniform float uSurfaceLit;
 
 // Spread over the triangle as evenly as an R2 sequence lays points
 const vec2 R2_STEP = vec2(0.7548776662, 0.5698402910);
@@ -37,7 +37,7 @@ struct Corner {
 };
 
 // Where a clump grows on its triangle
-struct WallSpot {
+struct PlantSpot {
     vec3 root;
     vec3 normal;
     vec3 light;        // The light plants there take, tinted
@@ -49,12 +49,12 @@ struct WallSpot {
     float top; // Its triangle's highest
 };
 
-vec4 WallTexel(int index) {
-    return texelFetch(uWallTris, ivec2(index % WALL_TRIS_WIDTH, index / WALL_TRIS_WIDTH), 0);
+vec4 TriangleTexel(int index) {
+    return texelFetch(uPlantTris, ivec2(index % PLANT_TRIS_WIDTH, index / PLANT_TRIS_WIDTH), 0);
 }
 
 Corner CornerAt(int index) {
-    vec4 a = WallTexel(index * 3), b = WallTexel(index * 3 + 1), c = WallTexel(index * 3 + 2);
+    vec4 a = TriangleTexel(index * 3), b = TriangleTexel(index * 3 + 1), c = TriangleTexel(index * 3 + 2);
     Corner corner;
     corner.pos = a.xyz;
     corner.uv0 = vec2(a.w, b.x);
@@ -73,12 +73,12 @@ vec2 TriangleSeed(Corner a, Corner b) {
 // floor, as grass does: its ambient, and its sun or moon from above. Baked shade they take as it is. The post-fx sun
 // shadows them as it does their wall.
 vec3 SurfaceLight(vec3 shade) {
-    return uWallLit > 0.5 ? min(uAmbientColor + uLightColor * max(uLightDir.y, 0.0), vec3(1.0)) : shade;
+    return uSurfaceLit > 0.5 ? min(uAmbientColor + uLightColor * max(uLightDir.y, 0.0), vec3(1.0)) : shade;
 }
 
 // The spot at a share of the way along the triangle's second and third sides
-WallSpot SpotOn(Corner a, Corner b, Corner c, vec2 at, vec2 seed) {
-    WallSpot spot;
+PlantSpot SpotOn(Corner a, Corner b, Corner c, vec2 at, vec2 seed) {
+    PlantSpot spot;
     vec3 w = vec3(1.0 - at.x - at.y, at);
     spot.root = a.pos * w.x + b.pos * w.y + c.pos * w.z;
     // Front faces turn counter-clockwise
@@ -100,7 +100,7 @@ void TriangleCorners(int tri, out Corner a, out Corner b, out Corner c) {
 }
 
 // This vertex's clump on its triangle, false past the triangle's last
-bool ThisWallSpot(out WallSpot spot, out int clump) {
+bool ThisPlantSpot(out PlantSpot spot, out int clump) {
     clump = aClumps.y + (gl_VertexID / uClumpVerts) * aClumps.w;
     if (clump >= aClumps.z) {
         return false;
@@ -117,13 +117,13 @@ bool ThisWallSpot(out WallSpot spot, out int clump) {
 }
 
 // Every clump grows out to the first share of the reach, every second to the second, every fourth to the reach
-int WallClumpLevel(int clump) {
+int PlacedClumpLevel(int clump) {
     return (clump & 3) == 0 ? 2 : ((clump & 1) == 0 ? 1 : 0);
 }
 
 // The amount of a kind its growth maps give a spot, mixed as the textures are. A texture without a map takes the
 // other's.
-float WallAmount(WallSpot spot, int kind) {
+float WallAmount(PlantSpot spot, int kind) {
     float m0 = uHasGrowth.x > 0.5 ? CombinedAmount(KindAmounts(textureLod(uGrowth0, spot.uv0, 0.0), kind)) : 0.0;
     float m1 = uHasGrowth.y > 0.5 ? CombinedAmount(KindAmounts(textureLod(uGrowth1, spot.uv1, 0.0), kind)) : 0.0;
     if (uHasGrowth.x > 0.5 && uHasGrowth.y > 0.5) {
@@ -148,14 +148,14 @@ vec2 OnSquare(vec3 pos, int square) {
 }
 
 void main() {
-    WallSpot spot;
+    PlantSpot spot;
     int clump;
-    if (!ThisWallSpot(spot, clump)) {
+    if (!ThisPlantSpot(spot, clump)) {
         Collapse();
         return;
     }
     float amount = WallAmount(spot, KIND_MOSS);
-    float reachFade = ThinScale(WallClumpLevel(clump), distance(spot.root, uEye));
+    float reachFade = ThinScale(PlacedClumpLevel(clump), distance(spot.root, uEye));
     int square = WallSquare(spot.normal);
     vec3 chances;
     bool grows = amount > 0.0 && reachFade > 0.0 &&
@@ -197,7 +197,7 @@ vec4 WallTexel(sampler2D tex, vec2 uv) {
 }
 
 // The wall's own color around the spot, mixed as its textures are, in the light plants there take
-vec3 WallColor(WallSpot spot) {
+vec3 WallColor(PlantSpot spot) {
     vec3 t0 = WallTexel(uGroundTex0, spot.uv0).rgb;
     vec3 t1 = uHasTex1 > 0.5 ? WallTexel(uGroundTex1, spot.uv1).rgb : t0;
     return mix(t0, t1, uShare) * spot.light;
@@ -211,7 +211,7 @@ vec3 WindAlong(vec3 base, vec3 normal) {
 
 // How near a spot lies to its wall's top edge, from 1 there to 0 the corner radius below it. The top is the ground behind
 // the wall's face on the ground map, or where the map has none there, the top of the spot's triangle.
-float NearTop(WallSpot spot) {
+float NearTop(PlantSpot spot) {
     vec3 outward = vec3(spot.normal.x, 0.0, spot.normal.z);
     if (length(outward) < 0.3) {
         return 0.0;
@@ -228,27 +228,23 @@ float NearTop(WallSpot spot) {
 
 // A blade of a clump on the wall: fanned out around the spot as the ground's are around theirs, growing out from the
 // wall, turned upright toward its top edge
-GrassBlade WallBlade(WallSpot spot, int blade, float clumpScale, vec3 normal) {
+GrassBlade WallBlade(PlantSpot spot, int blade, float clumpScale, vec3 normal) {
     GrassBlade b;
     b.hash = Hash4(spot.seed * 1.37 + float(blade) * 17.13);
-    b.len = clumpScale * (0.55 + 0.6 * b.hash.x);
-    b.width = b.len * (0.09 + 0.06 * b.hash.y) * uWidth;
     vec3 tangent1, tangent2;
     SurfaceFrame(spot.normal, tangent1, tangent2);
     float angle = float(blade) * GOLDEN_ANGLE + spot.hash.x * 6.2832;
     vec3 outward = tangent1 * cos(angle) + tangent2 * sin(angle);
-    float twist = (b.hash.w - 0.5) * 1.6;
-    b.across = normalize(cross(spot.normal, outward) * cos(twist) + spot.normal * sin(twist) * 0.3);
-    b.start = spot.root + outward * clumpScale * 0.35 * sqrt(b.hash.y);
+    ShapeBlade(b, spot.root, clumpScale, outward, cross(spot.normal, outward), spot.normal);
     GrowAlong(b, normal);
     b.bend = outward * mix(BLADE_LEAN.x, BLADE_LEAN.y, b.hash.z) + WindAlong(spot.root, spot.normal);
     return b;
 }
 
 void main() {
-    WallSpot spot;
+    PlantSpot spot;
     int clump;
-    if (!ThisWallSpot(spot, clump)) {
+    if (!ThisPlantSpot(spot, clump)) {
         Collapse();
         return;
     }
@@ -256,7 +252,7 @@ void main() {
     float town = WallAmount(spot, KIND_TOWN_GRASS);
     float amount = min(lawn + town, 1.0);
     float dist = distance(spot.root, uEye);
-    float reachFade = ThinScale(WallClumpLevel(clump), dist);
+    float reachFade = ThinScale(PlacedClumpLevel(clump), dist);
     int blade = (gl_VertexID % uClumpVerts) / BLADE_VERTS;
     if (amount <= 0.0 || spot.hash.z >= amount * uDensity || reachFade <= 0.0 || blade >= BladeCount(dist, false)) {
         Collapse();
@@ -436,7 +432,7 @@ void GrowBranch(int b) {
 
 // The plant topping out at a spot, rooted at a height below it. The backend chose the spot by the growth map's amount
 // there; false only where the wall has no way up.
-bool GrowPlant(WallSpot spot, float rootY, float scale) {
+bool GrowPlant(PlantSpot spot, float rootY, float scale) {
     plant.normal = spot.normal;
     plant.hash = spot.hash;
     plant.seed = spot.seed;
@@ -593,7 +589,7 @@ void SwingLeaf(inout Leaf l) {
 }
 
 // The spot this instance's plant tops out at
-WallSpot ThisPlantSpot() {
+PlantSpot ThisPlantSpot() {
     Corner a, b, c;
     TriangleCorners(aClumps.x, a, b, c);
     vec2 at = intBitsToFloat(aClumps.yz);
@@ -601,7 +597,7 @@ WallSpot ThisPlantSpot() {
 }
 
 // This instance's plant, and how large it grows this far off; false where none grows
-bool GrowThisPlant(out WallSpot spot, out float scale) {
+bool GrowThisPlant(out PlantSpot spot, out float scale) {
     spot = ThisPlantSpot();
     scale = 1.0 - smoothstep(uReach * 0.8, uReach, distance(spot.root, uEye));
     return scale > 0.0 && GrowPlant(spot, intBitsToFloat(aClumps.w), scale);
@@ -640,7 +636,7 @@ void VineLeaf(int leaf, int vertex, float scale, vec3 light) {
 }
 
 void main() {
-    WallSpot spot;
+    PlantSpot spot;
     float scale;
     if (!GrowThisPlant(spot, scale)) {
         Collapse();

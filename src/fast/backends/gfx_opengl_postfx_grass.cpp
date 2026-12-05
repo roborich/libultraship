@@ -70,7 +70,7 @@ int BladesAt(float dist, const PostFxSettings& s) {
 
 // Moss may grow on ground whose growth maps grow it, and on unmapped ground in scenes whose grass is moss
 bool MayGrowMoss(const PostFxGroundMaterial& material, const PostFxParams& params) {
-    return (material.wallPlants & kPostFxWallMoss) != 0 || (!material.Grows() && params.unmappedMoss);
+    return (material.placedPlants & kPostFxWallMoss) != 0 || (!material.Grows() && params.unmappedMoss);
 }
 
 // Grass may grow anywhere else, and on growth maps' other plants
@@ -97,7 +97,7 @@ bool AnyMossMayGrow(const PostFxFrame& frame) {
 
 bool AnyWallBatchGrows(const PostFxFrame& frame, uint8_t flag) {
     return std::any_of(frame.wallBatches, frame.wallBatches + frame.wallBatchCount,
-                       [flag](const PostFxGroundBatch& batch) { return (batch.material.wallPlants & flag) != 0; });
+                       [flag](const PostFxGroundBatch& batch) { return (batch.material.placedPlants & flag) != 0; });
 }
 
 bool AnyWallMossMayGrow(const PostFxFrame& frame) {
@@ -110,23 +110,33 @@ void SetGrowthWrap(GLuint texture, const uint8_t wrap[2]) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, gfx_cm_to_opengl(wrap[0]));
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, gfx_cm_to_opengl(wrap[1]));
 }
+
+// A GLSL vector of the values
+template <size_t N> std::string GlslVec(const float (&values)[N]) {
+    std::string out = "vec" + std::to_string(N) + "(";
+    for (size_t i = 0; i < N; i++) {
+        out += (i > 0 ? ", " : "") + std::to_string(values[i]);
+    }
+    return out + ")";
+}
 } // namespace
 
-// The layout the grass shader is generated for
+// The layout the grass shader is generated for, and the wind the plants sway in
 const char* GrassShaderDefines() {
     static const std::string defines =
-        "#define BLADES " + std::to_string(kGrassBlades) + "\n#define BLADE_ROWS " + std::to_string(kGrassBladeRows) +
-        "\n#define BLADE_VERTS " + std::to_string(kGrassBladeVerts) + "\n#define TILES_PER_DRAW " +
-        std::to_string(kGrassTilesPerDraw) + "\n#define TILE_SIZE " + std::to_string(kGrassTileSize) +
-        "\n#define NO_GROUND " + std::to_string(kNoGroundBelow) + "\n#define MOSS_CLUMP_SQUARES " +
-        std::to_string(kMossClumpSquares) + "\n#define MOSS_CLUMP_GROUND " + std::to_string(kMossClumpGround) +
-        "\n#define MOSS_CLUMP_WALL_X " + std::to_string(kMossClumpWallX) + "\n#define MOSS_CLUMP_WALL_Z " +
-        std::to_string(kMossClumpWallZ) + "\n#define MOSS_CLUMP_WALL_Y " + std::to_string(kMossClumpWallY) +
-        "\n#define GROWTH_COLOR_FLOOR " + std::to_string(kGrowthColorFloor) + "\n#define THIN_REACH vec3(" +
-        std::to_string(kGrassThinReach[0]) + ", " + std::to_string(kGrassThinReach[1]) + ", " +
-        std::to_string(kGrassThinReach[2]) + ")\n#define FAR_BLADES " + std::to_string(kGrassFarBlades) +
-        ".0\n#define FEWER_BLADES vec2(" + std::to_string(kGrassFewerBlades[0]) + ", " +
-        std::to_string(kGrassFewerBlades[1]) + ")\n#define THIN_GROWTH " + std::to_string(kGrassThinGrowth) +
+        "#define WIND_DIR " + GlslVec(kPostFxWindDir) + "\n#define WIND_GUST " + GlslVec(kPostFxWindGust) +
+        "\n#define WIND_FLUTTER " + GlslVec(kPostFxWindFlutter) + "\n#define BLADES " + std::to_string(kGrassBlades) +
+        "\n#define BLADE_ROWS " + std::to_string(kGrassBladeRows) + "\n#define BLADE_VERTS " +
+        std::to_string(kGrassBladeVerts) + "\n#define TILES_PER_DRAW " + std::to_string(kGrassTilesPerDraw) +
+        "\n#define TILE_SIZE " + std::to_string(kGrassTileSize) + "\n#define NO_GROUND " +
+        std::to_string(kNoGroundBelow) + "\n#define MOSS_CLUMP_SQUARES " + std::to_string(kMossClumpSquares) +
+        "\n#define MOSS_CLUMP_GROUND " + std::to_string(kMossClumpGround) + "\n#define MOSS_CLUMP_WALL_X " +
+        std::to_string(kMossClumpWallX) + "\n#define MOSS_CLUMP_WALL_Z " + std::to_string(kMossClumpWallZ) +
+        "\n#define MOSS_CLUMP_WALL_Y " + std::to_string(kMossClumpWallY) + "\n#define GROWTH_COLOR_FLOOR " +
+        std::to_string(kGrowthColorFloor) + "\n#define THIN_REACH vec3(" + std::to_string(kGrassThinReach[0]) + ", " +
+        std::to_string(kGrassThinReach[1]) + ", " + std::to_string(kGrassThinReach[2]) + ")\n#define FAR_BLADES " +
+        std::to_string(kGrassFarBlades) + ".0\n#define FEWER_BLADES vec2(" + std::to_string(kGrassFewerBlades[0]) +
+        ", " + std::to_string(kGrassFewerBlades[1]) + ")\n#define THIN_GROWTH " + std::to_string(kGrassThinGrowth) +
         "\n#define MOSS_KIND " + std::to_string(kPostFxMossKind) + "\n";
     return defines.c_str();
 }
@@ -138,6 +148,7 @@ const char* GrassShaderDefines() {
 // reason.
 void PostFxOGL::PreparePostFxGrass(const PostFxFrame& frame) {
     mGroundMapValid = false;
+    mCornerMapValid = false;
     mLeafRoom = 0.0f;
     for (MossClumpMapKey::Square& square : mMossClumpMapKey.squares) {
         square.current = false;
@@ -156,7 +167,7 @@ void PostFxOGL::PreparePostFxGrass(const PostFxFrame& frame) {
     EnsureQuad();
     if (ground && Ready(mGroundMapProgram) && Ready(mFloorProgram) && RenderGroundMap(frame)) {
         MarkGroundTiles(frame);
-        DrawGrassCorners(frame);
+        mCornerMapValid = PostFxWantsWallGrass(frame.params->settings) && DrawGrassCorners(frame);
         mGroundMapValid = true;
         mGroundMapFloorsVersion = frame.params->floorsVersion;
     }
@@ -246,24 +257,28 @@ bool PostFxOGL::RenderGroundMap(const PostFxFrame& frame) {
     return true;
 }
 
-// Where the ground drops away around the ground map's texels, within the grass's corner radius. Where it can't be
-// drawn, the grass reads it unbound, as no drops.
-void PostFxOGL::DrawGrassCorners(const PostFxFrame& frame) {
+// Where the ground drops away around the ground map's texels, within the grass's corner radius, looked for in at most
+// kGrassCornerMaxSteps steps however far that is. False where it can't be drawn.
+bool PostFxOGL::DrawGrassCorners(const PostFxFrame& frame) {
     EnsureTarget(mCornerMap, kGroundMapSize, kGroundMapSize, { GL_RG16F }, false);
     if (!mCornerMap.complete || !Ready(mGrassCornerProgram)) {
-        return;
+        return false;
     }
     const float texelWorld = 2.0f * mGroundMapHalfSize / kGroundMapSize;
     const float radius = GrassCornerRadius(frame.params->settings);
+    const float reachTexels = radius / texelWorld;
+    const int stride = std::max((int)std::ceil(reachTexels / kGrassCornerMaxSteps), 1);
     Program& p = mGrassCornerProgram;
     glUseProgram(p.id);
     glUniform1f(p.Loc("uTexelWorld"), texelWorld);
     glUniform1f(p.Loc("uCornerRadius"), radius);
-    glUniform1i(p.Loc("uCornerSteps"), std::clamp((int)std::ceil(radius / texelWorld) + 1, 1, kGrassCornerMaxSteps));
+    glUniform1i(p.Loc("uCornerStride"), stride);
+    glUniform1i(p.Loc("uCornerSteps"), std::clamp((int)std::ceil(reachTexels / stride) + 1, 1, kGrassCornerMaxSteps));
     BindTexture(kUnitGroundData, mGroundMap.colors[1].id);
     // The ground map's overlays may have left channels masked
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     DrawFullscreen(mCornerMap.fbo, kGroundMapSize, kGroundMapSize);
+    return true;
 }
 
 bool PostFxOGL::GroundMapCurrent(const PostFxFrame& frame) const {
@@ -485,7 +500,7 @@ void PostFxOGL::DrawGrass(const FramebufferOGL& target, const PostFxFrame& frame
     BindTexture(kUnitGroundColor, mGroundMap.colors[0].id);
     BindTexture(kUnitGroundData, mGroundMap.colors[1].id);
     BindTexture(kUnitGroundKinds, mGroundMap.colors[2].id);
-    BindTexture(kUnitCorners, mCornerMap.complete ? mCornerMap.Color().id : 0);
+    BindTexture(kUnitCorners, mCornerMapValid ? mCornerMap.Color().id : 0);
     glBindVertexArray(mVao);
     if (!mGrassTiles.empty()) {
         SetGrassUniforms(mGrassProgram, frame);
@@ -545,6 +560,7 @@ void PostFxOGL::SetGrassUniforms(Program& p, const PostFxFrame& frame) {
     SetGrassBladeUniforms(p, s);
     glUniform1f(p.Loc("uLargeSize"), std::max(s.grassLargeSize, 1.0f));
     glUniform3fv(p.Loc("uPlayerPos"), 1, params.playerPos);
+    glUniform1f(p.Loc("uHasCorners"), mCornerMapValid ? 1.0f : 0.0f);
 }
 
 // The blades every grass shares, on the ground and on walls

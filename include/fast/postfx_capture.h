@@ -47,6 +47,10 @@ class PostFxCapture {
     bool CapturingGround() const {
         return mCapturingGround;
     }
+    // The placed plants this world grows (kPostFxWallMoss, ...)
+    uint8_t PlacedPlants() const {
+        return mPlacedPlants;
+    }
     // Ground beyond the grass's reach isn't kept, nor walls beyond the reach of the plants that grow on them
     bool GroundInReach(const float v1[3], const float v2[3], const float v3[3], bool wall) const;
 
@@ -128,6 +132,7 @@ class PostFxCapture {
     const void* mGroundMtx = nullptr;
     float mGroundReach = 0.0f;
     float mWallReach = 0.0f;
+    uint8_t mPlacedPlants = 0;
 
     CasterList mCasters;          // Solid casters; billboards join them when the capture ends
     CasterList mBillboardCasters; // Solid casters drawn with a camera-facing matrix
