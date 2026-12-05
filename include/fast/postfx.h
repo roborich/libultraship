@@ -157,6 +157,8 @@ typedef struct PostFxSettings {
     float grassLargeClumps;    // Percent of the grid's cells that grow a large clump of their own
     float grassLargeSize;      // How much larger large clumps grow
     float grassWind;           // How far the wind sways the blades, 0 for still
+    float grassDroop;          // How far grass bends down on walls, 0 (standing straight out) to 1 (tips hanging down);
+                               // less the less steep it grows
     float grassDistance;       // World units from the camera that grass reaches
     uint8_t moss;              // Moss growing where growth maps ask, and on grass in scenes that grow it instead
     float mossDistance;        // World units from the camera that it reaches
@@ -182,8 +184,6 @@ typedef struct PostFxSettings {
     uint8_t plantSway;         // The game's own plants (flowers, bushes, tall grass) sway in the grass's wind
     float plantSwayWind;       // How far the wind sways them, 0 for still
     uint8_t wallGrass;         // Grass on walls where growth maps paint it, and rising at their feet up to it
-    float wallGrassDroop;      // How far grass on walls bends down, 0 (standing straight out) to 1 (tips hanging down)
-    float wallGrassLength;     // How long grass on walls grows, as a share of the grass's height
     uint8_t flowers;           // Flowers on the ground where growth maps paint them
     float flowerSize;          // World units an average flower stands
     float flowerSpacing;       // World units between flowers where a growth map grows them fully

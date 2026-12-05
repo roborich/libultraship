@@ -308,7 +308,7 @@ void PostFxOGL::DrawWallPlants(const FramebufferOGL& target, const PostFxFrame& 
 // Clumps as far apart as the ground's grass grows them, as far off as it reaches. Blades at a wall's foot root on
 // floors up to kWallGrassFurthest below their spots.
 PostFxOGL::WallPlant PostFxOGL::WallGrassPlant(const PostFxSettings& s) {
-    const float tallest = s.grassHeight * std::max(s.wallGrassLength, 1.0f) * 1.5f;
+    const float tallest = s.grassHeight * 1.5f;
     return { kPostFxWallGrass | kPostFxFootGrass, kGrassCell * kGrassCell, s.grassDistance,
              kWallGrassFurthest + tallest, true };
 }
@@ -328,7 +328,6 @@ void PostFxOGL::SetWallGrassUniforms(Program& p, const PostFxFrame& frame) {
     BindTexture(kUnitGroundData, ground ? mGroundMap.colors[1].id : 0);
     BindTexture(kUnitGroundKinds, ground ? mGroundMap.colors[2].id : 0);
     SetGrassBladeUniforms(p, s);
-    glUniform2f(p.Loc("uWallGrass"), std::clamp(s.wallGrassDroop, 0.0f, 1.0f), std::max(s.wallGrassLength, 0.0f));
 }
 
 void PostFxOGL::SetVineUniforms(Program& p, const PostFxFrame& frame) {

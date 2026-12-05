@@ -173,9 +173,10 @@ void main() {
 }
 )";
 
-// Grass on walls, in clumps as the ground's grass grows, where growth maps paint lawn or town grass on them: its blades
-// stand out from the wall and droop under their weight (uWallGrass: droop, length). Lawn takes the wall's own colors
-// there as the ground's lawn does the ground's, in the light plants there take.
+// Grass on walls, in clumps as the ground's grass grows, where growth maps paint lawn or town grass on them: the
+// ground's grass, standing out from the wall and drooping as steep grass does, and turning upright toward the wall's
+// top edge to meet the ground's. Lawn takes the wall's own colors there as the ground's lawn does the ground's, in the
+// light plants there take.
 // Grass at a wall's foot is the floor's grass growing taller beside the wall: rooted on the floor in front of it (the
 // floor map's, else the foot of the spot's triangle), each clump reaches up to about its spot. It takes the color and
 // kind of the grass on the ground map there, and the wall's own colors where the ground map has none.
@@ -186,7 +187,6 @@ uniform float uHasGroundMap;
 uniform sampler2D uGroundTex0;
 uniform sampler2D uGroundTex1;
 uniform float uHasTex1;
-uniform vec2 uWallGrass; // Droop, length
 
 // How far in front of the wall the floor is looked for, and how far below a spot it may lie
 const float FLOOR_PROBE = 6.0;
@@ -202,6 +202,8 @@ const float WALL_SHARE = 0.6;
 const float COLOR_SPREAD = 0.006;
 // The ground's grass weighs at least this much where blades at a wall's foot take its color
 const float GRASSY_GROUND = 0.3;
+// How far behind a wall's face the ground on its top is looked for
+const float TOP_PROBE = 4.0;
 
 // The highest floor at a point, from the map of the floors around the camera. False off the map, and with none there.
 bool FloorAt(vec2 xz, out float y) {
@@ -243,9 +245,25 @@ vec3 WindAlong(vec3 base, vec3 normal) {
     return wind - normal * dot(wind, normal);
 }
 
+// How near a spot lies to its wall's top edge, from 1 there to 0 the corner radius below it. The top is the ground behind
+// the wall's face on the ground map, or where the map has none there, the top of the spot's triangle.
+float NearTop(WallSpot spot) {
+    vec3 outward = vec3(spot.normal.x, 0.0, spot.normal.z);
+    if (length(outward) < 0.3) {
+        return 0.0;
+    }
+    float top = spot.heights.y;
+    Ground ground;
+    if (uHasGroundMap > 0.5 && GroundUnder(spot.root.xz - normalize(outward).xz * TOP_PROBE, ground)) {
+        top = uMapCenter.y + ground.data.r;
+    }
+    float below = top - spot.root.y;
+    return below < -1.0 ? 0.0 : clamp(1.0 - below / uCornerRadius, 0.0, 1.0);
+}
+
 // A blade of a clump on the wall: fanned out around the spot as the ground's are around theirs, growing out from the
-// wall and turning down as it droops, at most until it lies along the wall
-GrassBlade WallBlade(WallSpot spot, int blade, float clumpScale) {
+// wall, turned upright toward its top edge
+GrassBlade WallBlade(WallSpot spot, int blade, float clumpScale, vec3 normal) {
     GrassBlade b;
     b.hash = Hash4(spot.seed * 1.37 + float(blade) * 17.13);
     b.len = clumpScale * (0.55 + 0.6 * b.hash.x);
@@ -257,10 +275,7 @@ GrassBlade WallBlade(WallSpot spot, int blade, float clumpScale) {
     float twist = (b.hash.w - 0.5) * 1.6;
     b.across = normalize(cross(spot.normal, outward) * cos(twist) + spot.normal * sin(twist) * 0.3);
     b.start = spot.root + outward * clumpScale * 0.35 * sqrt(b.hash.y);
-    b.normal = spot.normal;
-    vec3 down = vec3(0.0, -1.0, 0.0) - spot.normal * -spot.normal.y;
-    b.down = length(down) > 1e-3 ? normalize(down) : vec3(0.0);
-    b.droop = uWallGrass.x * min(acos(clamp(-spot.normal.y, -1.0, 1.0)), 1.5708);
+    GrowAlong(b, normal);
     b.bend = outward * mix(BLADE_LEAN.x, BLADE_LEAN.y, b.hash.z) + WindAlong(spot.root, spot.normal);
     return b;
 }
@@ -278,9 +293,7 @@ GrassBlade FootBlade(WallSpot spot, int blade, vec3 outward, float ground, float
     // Turned a little to face out from the wall
     float twist = (b.hash.w - 0.5) * 0.8;
     b.across = normalize(side * cos(twist) + outward * sin(twist));
-    b.normal = vec3(0.0, 1.0, 0.0);
-    b.down = vec3(0.0);
-    b.droop = 0.0;
+    GrowAlong(b, vec3(0.0, 1.0, 0.0));
     // The wind may carry them out from the wall but not into it
     vec3 wind = Wind(b.start) * uWind;
     wind -= outward * min(dot(wind, outward), 0.0);
@@ -341,12 +354,13 @@ void main() {
         EmitGrassBlade(b, color, vec3(0.0, 1.0, 0.0), 0.8);
         return;
     }
-    float clumpScale = uHeight * uWallGrass.y * (0.65 + 0.7 * spot.hash.w) * PatchScale(spot.root.xz) *
-                       Fullness(amount) * reachFade;
-    GrassBlade b = WallBlade(spot, blade, clumpScale);
+    float clumpScale =
+        uHeight * (0.65 + 0.7 * spot.hash.w) * PatchScale(spot.root.xz) * Fullness(amount) * reachFade;
+    vec3 normal = TurnToward(spot.normal, vec3(0.0, 1.0, 0.0), NearTop(spot));
+    GrassBlade b = WallBlade(spot, blade, clumpScale, normal);
     bool isTown = spot.hash.y * wall < town;
     vec3 color = isTown ? TownGrassColor(spot.light, b.hash) : WallColor(spot);
-    EmitGrassBlade(b, color, spot.normal, WALL_SHARE);
+    EmitGrassBlade(b, color, normal, WALL_SHARE);
 }
 )";
 

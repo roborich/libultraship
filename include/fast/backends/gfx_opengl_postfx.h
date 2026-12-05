@@ -276,6 +276,7 @@ class PostFxOGL final : public PostFxBackend {
     // Grass and moss grown from the ground map, in gfx_opengl_postfx_grass.cpp
     bool EnsureGroundTargets();
     bool RenderFloorMap(const PostFxFrame& frame);
+    void DrawGrassCorners(const PostFxFrame& frame);
     bool RenderGroundMap(const PostFxFrame& frame);
     void DrawFloors(const PostFxParams& params);
     void DrawSolidGround(const PostFxFrame& frame);
@@ -410,13 +411,14 @@ class PostFxOGL final : public PostFxBackend {
     Program mLeafKeepProgram;
     Program mFloorProgram;
     Program mMossClumpMapProgram;
+    Program mGrassCornerProgram;
     Program mSkyProgram;
     Program mSmoothLightingProgram;
     Program mSmoothFogProgram;
     Program mTaaProgram;
     Program mFxaaProgram;
     Program mSharpenProgram;
-    std::array<Program*, 33> mPrograms;
+    std::array<Program*, 34> mPrograms;
 
     GLuint mVao = 0;
     Texture mNoise;
@@ -518,6 +520,8 @@ class PostFxOGL final : public PostFxBackend {
     Target mGroundMap;
     // The scene's grass floors from straight above: their height, under the ground map's center
     Target mFloorMap;
+    // Where the ground drops away near each of the ground map's texels, which grass leans out over (kGrassCornerFs)
+    Target mCornerMap;
     // Where moss's plants within reach lie in their clumps, worked out once for each instead of by each of its
     // vertices: a square of texels for the ground's plants, one at each one's root, then one for each world plane
     // walls' plants lie nearest, which read the texel they lie in. Each square's cells wrap around it, each at its cell

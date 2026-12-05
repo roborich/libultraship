@@ -180,6 +180,52 @@ void main() {
 }
 )";
 
+// Where the ground drops away near each texel of the ground map, so grass rounds the corner over a wall's top: the way
+// out over the drops within uCornerRadius, as a unit direction scaled by how near the nearest is (1 at its edge, 0 the
+// radius away). A drop is ground lower by at least the radius and steeper than ground grows grass over the way to it.
+// Ground rising in between, or none, ends the search that way.
+static const char* kGrassCornerFs = R"(
+uniform sampler2D uGroundData;
+uniform float uTexelWorld;
+uniform float uCornerRadius;
+uniform int uCornerSteps;
+layout(location = 0) out vec4 oCorner;
+
+const int DIRECTIONS = 8;
+// About 60 degrees, the steepest ground grass grows on
+const float STEEPEST_SLOPE = 1.7;
+
+void main() {
+    ivec2 texel = ivec2(gl_FragCoord.xy);
+    float height = texelFetch(uGroundData, texel, 0).r;
+    ivec2 last = textureSize(uGroundData, 0) - 1;
+    vec2 lean = vec2(0.0);
+    float nearest = 0.0;
+    for (int i = 0; i < DIRECTIONS && height >= NO_GROUND; i++) {
+        float angle = float(i) * 6.2832 / float(DIRECTIONS);
+        vec2 dir = vec2(cos(angle), sin(angle));
+        for (int step = 1; step <= uCornerSteps; step++) {
+            ivec2 at = texel + ivec2(round(dir * float(step)));
+            if (any(lessThan(at, ivec2(0))) || any(greaterThan(at, last))) {
+                break;
+            }
+            float other = texelFetch(uGroundData, at, 0).r;
+            if (other < NO_GROUND || other > height + uCornerRadius) {
+                break;
+            }
+            float dist = length(vec2(at - texel)) * uTexelWorld;
+            if (height - other > max(uCornerRadius, dist * STEEPEST_SLOPE)) {
+                float near = clamp(1.0 - (dist - 0.5 * uTexelWorld) / uCornerRadius, 0.0, 1.0);
+                lean += dir * near;
+                nearest = max(nearest, near);
+                break;
+            }
+        }
+    }
+    oCorner = vec4(length(lean) > 1e-4 ? normalize(lean) * nearest : vec2(0.0), 0.0, 0.0);
+}
+)";
+
 // Four random values from 0 to 1 at a point, for plants and the passes that place them
 static const char* kPlantHash = R"(
 vec4 Hash4(vec2 p) {
@@ -294,6 +340,7 @@ static const char* kGroundMapRead = R"(
 uniform sampler2D uGroundColor;
 uniform sampler2D uGroundData;
 uniform sampler2D uGroundKinds;
+uniform sampler2D uCorners;
 uniform vec3 uMapCenter;
 uniform float uMapHalfSize;
 
@@ -342,6 +389,11 @@ bool GroundUnder(vec2 xz, out Ground g) {
     g.chance = g.mapped ? amount : smoothstep(0.3, 0.7, grass);
     g.fullness = g.mapped ? Fullness(amount) : smoothstep(0.3, 0.8, grass);
     return g.data.r >= NO_GROUND;
+}
+
+// The way the ground drops away near a texel, scaled by how near (kGrassCornerFs)
+vec2 CornerLean(ivec2 texel) {
+    return texelFetch(uCorners, texel, 0).rg;
 }
 
 // A plant's kind, a roll from 0 to 1 against the kinds' shares of the ground under it
@@ -459,8 +511,12 @@ vec3 GroundPoint(Clump clump, Ground ground) {
 )";
 
 // Blades of grass, on the ground or on walls: each grows from its start out along its surface's normal, turned down
-// as far as it droops, leaning and carried by the wind toward its bend
+// as far as it droops, leaning and carried by the wind toward its bend. Grass droops the more the steeper it grows,
+// and near a wall's top edge it grows along a normal turned part way around the corner, so the ground's grass and
+// the wall's meet halfway.
 static const char* kGrassBladeVs = R"(
+uniform float uDroop;
+uniform float uCornerRadius;
 uniform float uHeight;
 uniform float uWidth;
 uniform int uBlades;
@@ -471,6 +527,10 @@ uniform float uWind;
 
 // How far a blade's tip leans out, as a share of its length: standing up, as a lawn does
 const vec2 BLADE_LEAN = vec2(0.16, 0.45);
+// How far its normal turns at a corner's edge, from either side: half a right angle
+const float CORNER_TURN = 0.7854;
+// Grass droops from none where its normal stands this far from straight up (1 - its height) to all of uDroop on walls
+const vec2 DROOP_STEEPNESS = vec2(0.1, 1.0);
 
 struct GrassBlade {
     vec3 start;
@@ -502,6 +562,22 @@ int BladeCount(float dist, bool large) {
 // across the field and a faster flutter
 vec3 Bend(vec3 base, vec3 outward, float lean) {
     return outward * lean + Wind(base) * uWind;
+}
+
+// A normal turned toward a direction square to it, by a share of CORNER_TURN
+vec3 TurnToward(vec3 normal, vec3 toward, float share) {
+    float angle = share * CORNER_TURN;
+    return normalize(normal * cos(angle) + toward * sin(angle));
+}
+
+// The blade grows out along a normal, drooping the steeper it is: turning toward down, at most until it lies square to
+// the normal
+void GrowAlong(inout GrassBlade b, vec3 normal) {
+    b.normal = normal;
+    vec3 down = vec3(0.0, -1.0, 0.0) + normal * normal.y;
+    b.down = length(down) > 1e-3 ? normalize(down) : vec3(0.0);
+    float steepness = smoothstep(DROOP_STEEPNESS.x, DROOP_STEEPNESS.y, 1.0 - normal.y);
+    b.droop = uDroop * steepness * min(acos(clamp(-normal.y, -1.0, 1.0)), 1.5708);
 }
 
 // Where a blade lies this far along its curve from its start, and the way it runs there: an arc that turns from its
@@ -575,7 +651,12 @@ void main() {
         return;
     }
     vec3 base = GroundPoint(clump, ground);
-    vec3 groundNormal = GroundNormal(ground);
+    vec2 corner = CornerLean(ground.texel);
+    float nearEdge = length(corner);
+    vec3 normal = GroundNormal(ground);
+    if (nearEdge > 0.0) {
+        normal = TurnToward(normal, vec3(corner.x, 0.0, corner.y) / nearEdge, nearEdge);
+    }
     // Weighted by how grassy, so dividing it out leaves the grass's own color, or town grass's light
     vec3 groundColor = GroundColor(ground);
 
@@ -590,13 +671,11 @@ void main() {
     float twist = (b.hash.w - 0.5) * 1.6;
     b.across = normalize(vec3(-outward.z, 0.0, outward.x) * cos(twist) + vec3(0.0, sin(twist) * 0.3, 0.0));
     b.start = base + outward * clumpScale * 0.35 * sqrt(b.hash.y);
-    b.normal = groundNormal;
-    b.down = vec3(0.0);
-    b.droop = 0.0;
+    GrowAlong(b, normal);
     b.bend = Bend(base, outward, mix(BLADE_LEAN.x, BLADE_LEAN.y, b.hash.z));
     b.bend += PlayerPush(b.start, b.len, b.bend, outward);
     vec3 color = kind == PLANT_TOWN_GRASS ? TownGrassColor(groundColor, b.hash) : groundColor;
-    EmitGrassBlade(b, color, groundNormal, 0.8);
+    EmitGrassBlade(b, color, normal, 0.8);
 }
 )";
 

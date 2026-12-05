@@ -75,6 +75,7 @@ enum PostFxTextureUnit {
     kUnitGroundColor = kUnitShadowMap,
     kUnitGroundData = kUnitOpaqueDepth,
     kUnitGroundKinds = kUnitPointShadowMap,
+    kUnitCorners = kUnitBloom,
     kUnitWallTris = kUnitPointShadow,
     kUnitLeafClaims = kUnitCloud,
     kUnitLeafKeep = kUnitWindowMap,

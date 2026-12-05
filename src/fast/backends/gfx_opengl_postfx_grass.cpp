@@ -164,6 +164,7 @@ void PostFxOGL::PreparePostFxGrass(const PostFxFrame& frame) {
     EnsureQuad();
     if (ground && Ready(mGroundMapProgram) && Ready(mFloorProgram) && RenderGroundMap(frame)) {
         MarkGroundTiles(frame);
+        DrawGrassCorners(frame);
         mGroundMapValid = true;
         mGroundMapFloorsVersion = frame.params->floorsVersion;
         mFloorMapValid = true;
@@ -263,6 +264,26 @@ bool PostFxOGL::RenderFloorMap(const PostFxFrame& frame) {
     glViewport(0, 0, kGroundMapSize, kGroundMapSize);
     DrawFloors(*frame.params);
     return true;
+}
+
+// Where the ground drops away around the ground map's texels, within the grass's corner radius. Where it can't be
+// drawn, the grass reads it unbound, as no drops.
+void PostFxOGL::DrawGrassCorners(const PostFxFrame& frame) {
+    EnsureTarget(mCornerMap, kGroundMapSize, kGroundMapSize, { GL_RG16F }, false);
+    if (!mCornerMap.complete || !Ready(mGrassCornerProgram)) {
+        return;
+    }
+    const float texelWorld = 2.0f * mGroundMapHalfSize / kGroundMapSize;
+    const float radius = GrassCornerRadius(frame.params->settings);
+    Program& p = mGrassCornerProgram;
+    glUseProgram(p.id);
+    glUniform1f(p.Loc("uTexelWorld"), texelWorld);
+    glUniform1f(p.Loc("uCornerRadius"), radius);
+    glUniform1i(p.Loc("uCornerSteps"), std::clamp((int)std::ceil(radius / texelWorld) + 1, 1, kGrassCornerMaxSteps));
+    BindTexture(kUnitGroundData, mGroundMap.colors[1].id);
+    // The ground map's overlays may have left channels masked
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    DrawFullscreen(mCornerMap.fbo, kGroundMapSize, kGroundMapSize);
 }
 
 bool PostFxOGL::FloorMapCurrent(const PostFxFrame& frame) const {
@@ -484,6 +505,7 @@ void PostFxOGL::DrawGrass(const FramebufferOGL& target, const PostFxFrame& frame
     BindTexture(kUnitGroundColor, mGroundMap.colors[0].id);
     BindTexture(kUnitGroundData, mGroundMap.colors[1].id);
     BindTexture(kUnitGroundKinds, mGroundMap.colors[2].id);
+    BindTexture(kUnitCorners, mCornerMap.complete ? mCornerMap.Color().id : 0);
     glBindVertexArray(mVao);
     if (!mGrassTiles.empty()) {
         SetGrassUniforms(mGrassProgram, frame);
@@ -554,6 +576,8 @@ void PostFxOGL::SetGrassBladeUniforms(Program& p, const PostFxSettings& s) {
     glUniform1f(p.Loc("uSizeVariation"), std::clamp(s.grassSizeVariation, 0.0f, 1.0f));
     glUniform1f(p.Loc("uPatchSize"), std::max(s.grassPatchSize, 1.0f));
     glUniform1f(p.Loc("uWind"), s.grassWind);
+    glUniform1f(p.Loc("uDroop"), std::clamp(s.grassDroop, 0.0f, 1.0f));
+    glUniform1f(p.Loc("uCornerRadius"), GrassCornerRadius(s));
 }
 
 // Each group draws only the cells and leaves its tiles can show, on a grid of cells this many world units apart

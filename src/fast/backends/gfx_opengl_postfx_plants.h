@@ -20,6 +20,10 @@ constexpr int kGrassBladeVerts = 2 * kGrassBladeRows + 3;
 // Blades in a full clump of grass
 constexpr int kGrassBlades = 8;
 constexpr int kGrassClumpVerts = kGrassBlades * kGrassBladeVerts;
+// Grass turns around a wall's top edge over this many times its height, on either side of it
+constexpr float kGrassCornerScale = 2.0f;
+// Ground map texels the corner map looks out at most
+constexpr int kGrassCornerMaxSteps = 8;
 // Clumps an instance draws. A tile's clumps divide evenly among its instances, every cell of it or the fewest kept.
 constexpr int kGrassClumpsPerInstance = 16;
 // Plants thin out with distance: every cell grows a clump out to the first share of the reach, every second cell along
@@ -38,6 +42,11 @@ constexpr int kTileCellsMultiple = 4;
 static_assert(kTileCellsMultiple * kTileCellsMultiple % kGrassClumpsPerInstance == 0);
 // Moss's blades run their strip over an outline of seven points
 static_assert(kGrassBladeVerts - 2 == 7);
+
+// World units over which grass turns around a wall's top edge, on either side of it
+inline float GrassCornerRadius(const PostFxSettings& s) {
+    return std::max(s.grassHeight * kGrassCornerScale, 1.0f);
+}
 
 // Every how many cells along each side can grow a clump this far off
 inline int StrideAt(float dist, float reach) {
