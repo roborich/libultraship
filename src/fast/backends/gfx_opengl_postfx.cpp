@@ -1999,8 +1999,7 @@ void PostFxOGL::RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan) {
     glUniform1f(p.Loc("uMistHeight"), std::max(s.mistHeight, 1.0f));
     glUniform1f(p.Loc("uCover"), plan.cover);
     glUniform1f(p.Loc("uCoverHeight"), std::max(s.coverHeight, 1.0f));
-    glUniform2f(p.Loc("uCoverFade"), std::max(s.coverFadeDistance, 1.0f), std::clamp(s.coverFar, 0.0f, 1.0f));
-    glUniform3fv(p.Loc("uPlayerPos"), 1, frame.params->playerPos);
+    glUniform2f(p.Loc("uCoverFade"), std::max(s.coverFadeDistance, 1.0f), std::clamp(s.coverNear, 0.0f, 1.0f));
     glUniform1f(p.Loc("uHaze"), plan.haze);
     glUniform1f(p.Loc("uMistHalo"), plan.mistHalo);
     glUniform1f(p.Loc("uPointStrength"), s.pointLightStrength);

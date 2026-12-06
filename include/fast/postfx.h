@@ -150,8 +150,8 @@ typedef struct PostFxSettings {
     uint8_t groundCover; // A thin layer of mist lying on the ground, rolling with the wind
     float coverDensity;
     float coverHeight;       // World units it reaches above the ground
-    float coverFadeDistance; // World units from the player by which it has thinned to coverFar
-    float coverFar;          // Share of it left past there, 1 for as thick everywhere
+    float coverFadeDistance; // World units from the camera over which it fades in, from coverNear to its full look
+    float coverNear;         // Share of its full look at the camera, 1 for no fade
     float haloStrength;
     float normalMapStrength;
     float specularStrength;    // Highlights and reflections from material maps

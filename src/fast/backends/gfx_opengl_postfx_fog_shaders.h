@@ -126,8 +126,7 @@ uniform float uMist;           // Scene mist times the density setting
 uniform float uMistHeight;     // How quickly it thins above the ground
 uniform float uCover;          // Ground cover: the scene's times the density setting
 uniform float uCoverHeight;    // How high it reaches above the ground at its thickest
-uniform vec2 uCoverFade;       // Distance from the player by which it has thinned, and the share of it left past there
-uniform vec3 uPlayerPos;
+uniform vec2 uCoverFade;       // World units over which it fades in, and the share of it at the camera
 uniform float uHaze;           // Glow around local lights
 uniform float uMistHalo;       // ...and how much more of it the mist around them adds
 uniform float uGodRayStrength; // 0 when off
@@ -269,12 +268,14 @@ vec2 CoverShapeAt(vec2 xz) {
     return vec2(mix(0.05, 1.95, n), mix(2.0 - COVER_TALLEST, COVER_TALLEST, pools));
 }
 
-// Full around the player out to half the fade distance, thinning to its far share by the fade distance. A look across
-// distant ground passes through far more of the cover than a look down at it nearby, so it can be thick close up without
-// burying the distance.
-float CoverFadeAt(vec2 xz) {
-    float d = distance(xz, uPlayerPos.xz);
-    return mix(1.0, uCoverFade.y, smoothstep(uCoverFade.x * 0.5, uCoverFade.x, d));
+// A look across distant ground passes through far more of the cover than a look down at it nearby, so left alone it
+// builds up without end. Instead it fades in from its near share at the camera to its full look at the fade distance,
+// and holds there. Its full look is as thick as it would be COVER_FULL away.
+const float COVER_FULL = 1500.0;
+
+float CoverFade(float dist) {
+    dist = max(dist, 1.0);
+    return COVER_FULL / dist * mix(uCoverFade.y, 1.0, min(dist / uCoverFade.x, 1.0));
 }
 
 // Along a stretch of length len whose height over the ground goes evenly from r0 to r1, the integral of the cover's
@@ -327,8 +328,7 @@ vec4 GroundCover(vec3 dir, vec2 air, float atlasTexel) {
             vec3 low = rel < prevRel ? p : prevP;
             vec2 shape = CoverShapeAt(low.xz);
             float top = uCoverHeight * shape.y;
-            float stretch =
-                uCover * COVER_EXTINCTION * shape.x * CoverFadeAt(low.xz) * CoverIntegral(prevRel, rel, len, top);
+            float stretch = uCover * COVER_EXTINCTION * shape.x * CoverIntegral(prevRel, rel, len, top);
             // Lit halfway up the layer
             low.y += top * 0.5 - min(rel, prevRel);
             center += low * stretch;
@@ -342,6 +342,7 @@ vec4 GroundCover(vec3 dir, vec2 air, float atlasTexel) {
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
     center /= depth;
+    depth *= CoverFade(end);
     vec3 light = MistAmbient() + MistLocalLight(center);
     vec3 sunLight = MistSunLight(dir);
     if (Peak(sunLight) > 0.0) {
