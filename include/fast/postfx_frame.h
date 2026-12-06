@@ -296,13 +296,16 @@ inline bool PostFxWantsSway(const PostFxSettings& s) {
 }
 
 // The way the wind blows over the ground, and how far it carries a plant's tip at a point at a time (seconds on the
-// backend's clock), as a share of the plant's height: slow gusts across the field and a faster flutter. The plants'
-// shaders' Wind() is built from the same numbers (GrassShaderDefines).
+// backend's clock), as a share of the plant's height: slow gusts across the field and a faster flutter. The backend's
+// air map is built from the same numbers (WindShaderDefines), and every shader the wind moves reads it.
 constexpr float kPostFxWindDir[3] = { 0.912f, 0.0f, 0.410f };
 // Gusts: how often they come along the wind, how fast they travel and how far they carry. Flutter: how often it comes
 // along x and along z, how fast and how far.
 constexpr float kPostFxWindGust[3] = { 0.012f, 1.3f, 0.6f };
 constexpr float kPostFxWindFlutter[4] = { -0.021f, 0.017f, 3.1f, 0.25f };
+// World units a second the air moves on average. Gusts ride along with it, so it is the speed they travel at, and the
+// air moves faster by this much again for each unit a plant bends.
+constexpr float kPostFxWindSpeed = kPostFxWindGust[1] / kPostFxWindGust[0];
 
 inline void PostFxWind(float x, float z, float time, float out[3]) {
     const float gust =

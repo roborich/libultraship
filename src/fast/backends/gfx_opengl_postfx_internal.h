@@ -95,6 +95,8 @@ enum PostFxTextureUnit {
     kUnitMossClumps = kUnitFog,
     // The fog pass's own
     kUnitMistMap = kUnitBloom,
+    // The air map, read by the plants and the fog, neither of which reads actors' motion
+    kUnitAirMap = kUnitGBufferMotion,
     // The temporal passes' own textures, on units their programs read nothing else from
     kUnitTerm0 = kUnitLight,
     kUnitTerm1 = kUnitBounce,
@@ -121,7 +123,15 @@ const char* WallShaderDefines();
 const char* FlowerShaderDefines();
 // The layout and constants the window shaders are compiled with
 const char* WindowShaderDefines();
-// The wind the fog pass's mist drifts in, as the plants sway in it, and how far the mist reaches
+// The wind the air map is drawn from (kPostFxWindDir and the rest)
+const char* WindShaderDefines();
+// World units from the camera that the air map reaches, and its texels along a side
+constexpr float kAirRange = 5000.0f;
+constexpr int kAirMapSize = 512;
+// A map of size texels a side reaching range from the eye, on whole texels of the world: world x and z of its corner,
+// world units a texel, 1 / its size in world units
+void MapRectAround(const float eye[3], float range, int size, float rect[4]);
+// The wind, and how far the mist reaches
 const char* FogShaderDefines();
 // World units from the camera that the mist reaches, and its map with it, and the map's texels along a side
 constexpr float kMistRange = 5000.0f;

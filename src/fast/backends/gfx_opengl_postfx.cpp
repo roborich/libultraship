@@ -7,6 +7,7 @@
 #include "gfx_opengl_postfx_walls_shaders.h"
 #include "gfx_opengl_postfx_flowers_shaders.h"
 #include "gfx_opengl_postfx_sky_shaders.h"
+#include "gfx_opengl_postfx_air_shaders.h"
 #include "gfx_opengl_postfx_fog_shaders.h"
 #include "gfx_opengl_postfx_windows_shaders.h"
 #include "gfx_opengl_postfx_aa_shaders.h"
@@ -31,49 +32,49 @@ const char* GroundMapFs() {
     return source.c_str();
 }
 
+// What every plant's vertex shader starts with: they all bend with the air
+std::string PlantVsBase() {
+    return std::string(PostFxShaders::kPlantHash) + PostFxShaders::kAirRead + PostFxShaders::kPlantVsBase;
+}
+
 const char* GrassVs() {
-    static const std::string source = std::string(PostFxShaders::kPlantHash) + PostFxShaders::kPlantVsBase +
-                                      PostFxShaders::kGrowthCodes + PostFxShaders::kGroundMapRead +
+    static const std::string source = PlantVsBase() + PostFxShaders::kGrowthCodes + PostFxShaders::kGroundMapRead +
                                       PostFxShaders::kGroundPlantsVs + PostFxShaders::kGrassBladeVs +
                                       PostFxShaders::kGrassVsMain;
     return source.c_str();
 }
 
 const char* GroundMossVs() {
-    static const std::string source = std::string(PostFxShaders::kPlantHash) + PostFxShaders::kPlantVsBase +
-                                      PostFxShaders::kGrowthCodes + PostFxShaders::kGroundMapRead +
+    static const std::string source = PlantVsBase() + PostFxShaders::kGrowthCodes + PostFxShaders::kGroundMapRead +
                                       PostFxShaders::kGroundPlantsVs + PostFxShaders::kMossClumpMapRead +
                                       PostFxShaders::kMossVs + PostFxShaders::kGroundMossVsMain;
     return source.c_str();
 }
 
 const char* WallMossVs() {
-    static const std::string source = std::string(PostFxShaders::kPlantHash) + PostFxShaders::kPlantVsBase +
-                                      PostFxShaders::kGrowthCodes + PostFxShaders::kMossClumpMapRead +
+    static const std::string source = PlantVsBase() + PostFxShaders::kGrowthCodes + PostFxShaders::kMossClumpMapRead +
                                       PostFxShaders::kMossVs + PostFxShaders::kPlacedPlantsVs +
                                       PostFxShaders::kWallColorVs + PostFxShaders::kWallMossVsMain;
     return source.c_str();
 }
 
 const char* WallGrassVs() {
-    static const std::string source = std::string(PostFxShaders::kPlantHash) + PostFxShaders::kPlantVsBase +
-                                      PostFxShaders::kGrowthCodes + PostFxShaders::kGroundMapRead +
+    static const std::string source = PlantVsBase() + PostFxShaders::kGrowthCodes + PostFxShaders::kGroundMapRead +
                                       PostFxShaders::kGrassBladeVs + PostFxShaders::kPlacedPlantsVs +
                                       PostFxShaders::kWallColorVs + PostFxShaders::kWallGrassVsMain;
     return source.c_str();
 }
 
 const char* FlowerVs() {
-    static const std::string source = std::string(PostFxShaders::kPlantHash) + PostFxShaders::kPlantVsBase +
-                                      PostFxShaders::kGrowthCodes + PostFxShaders::kPlacedPlantsVs +
-                                      PostFxShaders::kFlowerVsMain;
+    static const std::string source =
+        PlantVsBase() + PostFxShaders::kGrowthCodes + PostFxShaders::kPlacedPlantsVs + PostFxShaders::kFlowerVsMain;
     return source.c_str();
 }
 
 // Vines' shared code, then what a pass does with each plant
 std::string WallVinesVsWith(const char* main) {
-    return std::string(PostFxShaders::kPlantHash) + PostFxShaders::kPlantVsBase + PostFxShaders::kGrowthCodes +
-           PostFxShaders::kPlacedPlantsVs + PostFxShaders::kWallVinesVsMain + PostFxShaders::kLeafRoomVs + main;
+    return PlantVsBase() + PostFxShaders::kGrowthCodes + PostFxShaders::kPlacedPlantsVs +
+           PostFxShaders::kWallVinesVsMain + PostFxShaders::kLeafRoomVs + main;
 }
 
 // Where moss's plants lie in their clumps
@@ -179,6 +180,7 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uWorldImage", kUnitWorldImage },
     { "uTerrainMap", kUnitTerrain },
     { "uMistMap", kUnitMistMap },
+    { "uAirMap", kUnitAirMap },
 };
 
 constexpr int kMinShadowMapSize = 512;
@@ -650,9 +652,11 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mLightSourcesProgram{ "light_sources", PostFxShaders::kFullscreenVs, PostFxShaders::kOpaqueCompositeFs,
                             kCore | kLights | kGBuffer | kWindows, kLightSourcesDefines },
       mFogProgram{ "fog", PostFxShaders::kFullscreenVs, PostFxShaders::kFogFs,
-                   kCore | kShadows | kLights | kClouds | kBeams | kWindows | kWater | kMist, FogShaderDefines() },
-      mMistMapProgram{ "mist_map", PostFxShaders::kFullscreenVs, PostFxShaders::kMistMapFs, kCore | kWater | kMist,
-                       FogShaderDefines() },
+                   kCore | kShadows | kLights | kClouds | kBeams | kWindows | kWater | kAir | kMist,
+                   FogShaderDefines() },
+      mMistMapProgram{ "mist_map", PostFxShaders::kFullscreenVs, PostFxShaders::kMistMapFs,
+                       kCore | kWater | kAir | kMist, FogShaderDefines() },
+      mAirMapProgram{ "air_map", PostFxShaders::kFullscreenVs, PostFxShaders::kAirMapFs, 0, WindShaderDefines() },
       mWorldProgram{ "world", PostFxShaders::kFullscreenVs, PostFxShaders::kWorldFs,
                      kCore | kShadows | kLights | kGBuffer | kWater },
       mDofProgram{ "dof", PostFxShaders::kFullscreenVs, PostFxShaders::kDofFs, kCore },
@@ -692,6 +696,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                  &mLightSourcesProgram,
                  &mFogProgram,
                  &mMistMapProgram,
+                 &mAirMapProgram,
                  &mWorldProgram,
                  &mDofProgram,
                  &mBloomPrefilterProgram,
@@ -921,13 +926,17 @@ void PostFxOGL::CompileProgram(Program& p) {
     std::string header = std::string(kVersionHeader) + kSharedDefines + p.defines;
     std::string vs = header + p.vsBody;
     std::string fs = header;
-    const std::pair<Prelude, const char*> preludes[] = {
-        { kCore, PostFxShaders::kPreludeCore },       { kShadows, PostFxShaders::kPreludeShadows },
-        { kLights, PostFxShaders::kPreludeLights },   { kGBuffer, PostFxShaders::kPreludeGBuffer },
-        { kClouds, PostFxShaders::kPreludeClouds },   { kBeams, PostFxShaders::kPreludeBeams },
-        { kWindows, PostFxShaders::kPreludeWindows }, { kWater, PostFxShaders::kPreludeWater },
-        { kMist, PostFxShaders::kPreludeMist },       { kTemporal, PostFxShaders::kPreludeTemporal }
-    };
+    const std::pair<Prelude, const char*> preludes[] = { { kCore, PostFxShaders::kPreludeCore },
+                                                         { kShadows, PostFxShaders::kPreludeShadows },
+                                                         { kLights, PostFxShaders::kPreludeLights },
+                                                         { kGBuffer, PostFxShaders::kPreludeGBuffer },
+                                                         { kClouds, PostFxShaders::kPreludeClouds },
+                                                         { kBeams, PostFxShaders::kPreludeBeams },
+                                                         { kWindows, PostFxShaders::kPreludeWindows },
+                                                         { kWater, PostFxShaders::kPreludeWater },
+                                                         { kAir, PostFxShaders::kAirRead },
+                                                         { kMist, PostFxShaders::kPreludeMist },
+                                                         { kTemporal, PostFxShaders::kPreludeTemporal } };
     if (p.preludes & kWindows) {
         fs += WindowShaderDefines();
     }
@@ -1193,8 +1202,8 @@ void PostFxOGL::ReleaseIdleTargets() {
         }
     };
     for (Target* t :
-         { &mOpaqueScene, &mWorldScene, &mLighting, &mLit, &mFog, &mMistMap, &mPingA, &mPingB, &mGroundMap, &mFloorMap,
-           &mCornerMap, &mMossClumpMap, &mLeafClaims, &mLeafKeep, &mOpaqueCopy, &mGraded, &mAntiAliased }) {
+         { &mOpaqueScene, &mWorldScene, &mLighting, &mLit, &mFog, &mMistMap, &mAirMap, &mPingA, &mPingB, &mGroundMap,
+           &mFloorMap, &mCornerMap, &mMossClumpMap, &mLeafClaims, &mLeafKeep, &mOpaqueCopy, &mGraded, &mAntiAliased }) {
         release(*t);
     }
     for (Target& t : mBloomChain) {
@@ -2240,6 +2249,7 @@ void PostFxOGL::Apply(const FramebufferOGL& target, const PostFxFrame& frame) {
             RunWorldStage(target, frame, plan);
             EndStage(target, frame, saved);
         }
+        StepAir(frame, PostFxWantsPlants(*frame.params) || plan.mist > 0.0f || plan.cover > 0.0f);
         mGBufferValid = mMapsValid = mSurfaceNormalsValid = mMotionValid = false;
         mKeptValid = false;
         mFloatLight = false;

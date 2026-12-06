@@ -116,19 +116,18 @@ void SetGrowthWrap(GLuint texture, const uint8_t wrap[2]) {
 // The layout the grass shader is generated for, and the wind the plants sway in
 const char* GrassShaderDefines() {
     static const std::string defines =
-        "#define WIND_DIR " + GlslVec(kPostFxWindDir) + "\n#define WIND_GUST " + GlslVec(kPostFxWindGust) +
-        "\n#define WIND_FLUTTER " + GlslVec(kPostFxWindFlutter) + "\n#define BLADES " + std::to_string(kGrassBlades) +
-        "\n#define BLADE_ROWS " + std::to_string(kGrassBladeRows) + "\n#define BLADE_VERTS " +
-        std::to_string(kGrassBladeVerts) + "\n#define TILES_PER_DRAW " + std::to_string(kGrassTilesPerDraw) +
-        "\n#define TILE_SIZE " + std::to_string(kGrassTileSize) + "\n#define NO_GROUND " +
-        std::to_string(kNoGroundBelow) + "\n#define MOSS_CLUMP_SQUARES " + std::to_string(kMossClumpSquares) +
-        "\n#define MOSS_CLUMP_GROUND " + std::to_string(kMossClumpGround) + "\n#define MOSS_CLUMP_WALL_X " +
-        std::to_string(kMossClumpWallX) + "\n#define MOSS_CLUMP_WALL_Z " + std::to_string(kMossClumpWallZ) +
-        "\n#define MOSS_CLUMP_WALL_Y " + std::to_string(kMossClumpWallY) + "\n#define GROWTH_COLOR_FLOOR " +
-        std::to_string(kGrowthColorFloor) + "\n#define THIN_REACH vec3(" + std::to_string(kGrassThinReach[0]) + ", " +
-        std::to_string(kGrassThinReach[1]) + ", " + std::to_string(kGrassThinReach[2]) + ")\n#define FAR_BLADES " +
-        std::to_string(kGrassFarBlades) + ".0\n#define FEWER_BLADES vec2(" + std::to_string(kGrassFewerBlades[0]) +
-        ", " + std::to_string(kGrassFewerBlades[1]) + ")\n#define THIN_GROWTH " + std::to_string(kGrassThinGrowth) +
+        std::string(WindShaderDefines()) + "#define BLADES " + std::to_string(kGrassBlades) + "\n#define BLADE_ROWS " +
+        std::to_string(kGrassBladeRows) + "\n#define BLADE_VERTS " + std::to_string(kGrassBladeVerts) +
+        "\n#define TILES_PER_DRAW " + std::to_string(kGrassTilesPerDraw) + "\n#define TILE_SIZE " +
+        std::to_string(kGrassTileSize) + "\n#define NO_GROUND " + std::to_string(kNoGroundBelow) +
+        "\n#define MOSS_CLUMP_SQUARES " + std::to_string(kMossClumpSquares) + "\n#define MOSS_CLUMP_GROUND " +
+        std::to_string(kMossClumpGround) + "\n#define MOSS_CLUMP_WALL_X " + std::to_string(kMossClumpWallX) +
+        "\n#define MOSS_CLUMP_WALL_Z " + std::to_string(kMossClumpWallZ) + "\n#define MOSS_CLUMP_WALL_Y " +
+        std::to_string(kMossClumpWallY) + "\n#define GROWTH_COLOR_FLOOR " + std::to_string(kGrowthColorFloor) +
+        "\n#define THIN_REACH vec3(" + std::to_string(kGrassThinReach[0]) + ", " + std::to_string(kGrassThinReach[1]) +
+        ", " + std::to_string(kGrassThinReach[2]) + ")\n#define FAR_BLADES " + std::to_string(kGrassFarBlades) +
+        ".0\n#define FEWER_BLADES vec2(" + std::to_string(kGrassFewerBlades[0]) + ", " +
+        std::to_string(kGrassFewerBlades[1]) + ")\n#define THIN_GROWTH " + std::to_string(kGrassThinGrowth) +
         "\n#define MOSS_KIND " + std::to_string(kPostFxMossKind) + "\n";
     return defines.c_str();
 }
@@ -522,6 +521,7 @@ void PostFxOGL::BeginPlantPass(const FramebufferOGL& target, const PostFxFrame& 
 // What every plant reads
 void PostFxOGL::SetPlantUniforms(Program& p, const PostFxFrame& frame, float reach) {
     SetViewUniforms(p, frame);
+    SetAirUniforms(p);
     glUniform1f(p.Loc("uFogOn"), frame.fogMul != 0.0f ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uDensity"), std::clamp(frame.params->settings.grassDensity, 0.0f, 1.0f));
     glUniform1f(p.Loc("uReach"), reach);

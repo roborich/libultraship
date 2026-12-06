@@ -5,8 +5,7 @@
 
 namespace Fast::PostFxShaders {
 
-// What the mist lies on and how the wind moves it, for the mist map and the fog pass. Needs kCore and kWater.
-// WIND_DIR and WIND_GUST come from the backend (FogShaderDefines).
+// What the mist lies on and how the air moves it, for the mist map and the fog pass. Needs kCore, kWater and kAir.
 static const char* kPreludeMist = R"(
 uniform sampler2D uNoiseTex;
 uniform sampler2D uTerrainMap;
@@ -65,13 +64,10 @@ float CoverFloor(vec3 p) {
     return WaterOver(p, p.y >= t.x - FLOOR_MARGIN ? t.x + uCoverCanopy * t.w : t.y);
 }
 
-// The wind carries the mist along, and each gust pushes it on a little and lets it settle back as it passes, in step
-// with the grass (WIND_DIR and WIND_GUST, as Wind() in the grass has them)
-const float GUST_PUSH = 60.0; // World units a full gust carries the mist
-
-vec2 MistFlow(vec2 xz, float speed) {
-    float gust = sin(dot(xz, WIND_DIR.xz) * WIND_GUST.x - uTime * WIND_GUST.y) * WIND_GUST.z;
-    return WIND_DIR.xz * (uTime * speed + gust * GUST_PUSH) * uMistDrift;
+// How far the air has carried mist that moves at a share of its speed. Each layer's shapes drift at their own share,
+// and the gusts that bend the grass hurry all of them along as they pass.
+vec2 MistCarried(vec2 xz, float share) {
+    return AirAt(xz).carried * (share * uMistDrift);
 }
 )";
 
@@ -84,7 +80,7 @@ uniform vec4 uMistMapRect; // World x and z of its corner, world units a texel, 
 
 out vec4 fragColor;
 
-const float MIST_DRIFT = 12.0;     // World units a second the wisps drift
+const float MIST_SHARE = 0.15;     // Share of the air's speed the wisps drift at
 const float MIST_BANK_DRIFT = 0.5; // ...and the banks, relative to them
 
 // Water lifts the floors where it lies over them
@@ -109,7 +105,7 @@ void main() {
     }
     floors = vec2(WaterLevel(xz, floors.x), WaterLevel(xz, floors.y));
     // Broad banks drift slower than the wind; the wind combs them into wisps, curled by a slower swirl
-    vec2 flow = MistFlow(xz, MIST_DRIFT);
+    vec2 flow = MistCarried(xz, MIST_SHARE);
     float banks = smoothstep(0.25, 0.75, LatticeNoise((xz - flow * MIST_BANK_DRIFT) / 900.0));
     vec2 q = xz - flow;
     vec2 curl = vec2(LatticeNoise(q / 520.0 + 3.1), LatticeNoise(q / 520.0 + 71.7)) - 0.5;
@@ -252,7 +248,7 @@ vec4 MarchMist(vec3 dir, vec2 air, float noise, float atlasTexel) {
 // of which the height over the ground changes evenly.
 const float COVER_RANGE = 6000.0;
 const float COVER_EXTINCTION = 1.0 / 100.0; // At full density, at the ground
-const float COVER_DRIFT = 28.0;            // World units a second the streaks drift
+const float COVER_SHARE = 0.5;             // Share of the air's speed the streaks drift at
 const float COVER_POOL_DRIFT = 0.25;       // ...and the patches, relative to them
 const float COVER_TALLEST = 1.4;           // Tallest patch, relative to the cover's height
 const int COVER_POINTS = 5;
@@ -260,7 +256,7 @@ const float COVER_ALONG[COVER_POINTS] = float[](0.0, 0.6, 0.87, 0.97, 1.0);
 
 // x = density, about 1 on average, y = height, relative to the setting
 vec2 CoverShapeAt(vec2 xz) {
-    vec2 flow = MistFlow(xz, COVER_DRIFT);
+    vec2 flow = MistCarried(xz, COVER_SHARE);
     float pools = LatticeNoise((xz - flow * COVER_POOL_DRIFT) / 700.0 + 9.1);
     vec2 q = xz - flow;
     // Streaks are drawn out along the wind and bent by a slower curl

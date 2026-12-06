@@ -3,6 +3,7 @@
 #include "gfx_opengl_postfx_devtools.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -19,6 +20,10 @@ PostFxDevTools::PostFxDevTools() {
     }
     if (const char* dir = std::getenv("LUS_POSTFX_CAPTURE_DIR")) {
         mCaptureDir = dir;
+    }
+    // A run of frames close together, to see things move
+    if (const char* every = std::getenv("LUS_POSTFX_CAPTURE_EVERY")) {
+        mSequenceEvery = (uint32_t)std::max(std::atoi(every), 0);
     }
 }
 
@@ -71,8 +76,12 @@ void PostFxDevTools::EndStage(PostFxOGL& fx, const FramebufferOGL& target, const
     if (frame.stage == POSTFX_STAGE_WORLD_END) {
         LogTimings();
         if ((fx.mFrame % kReportPeriod) == 0) {
-            DumpCapture(fx, target);
+            DumpCapture(fx, target, "capture_" + std::to_string(fx.mFrame / kReportPeriod));
             LogFrame(frame);
+        } else if (mSequenceEvery > 0 && (fx.mFrame % mSequenceEvery) == 0) {
+            char name[32];
+            snprintf(name, sizeof(name), "frame_%06u", fx.mFrame);
+            DumpCapture(fx, target, name);
         }
     }
     GLenum err = glGetError();
@@ -183,7 +192,7 @@ void PostFxDevTools::LogTimings() {
     }
 }
 
-void PostFxDevTools::DumpCapture(PostFxOGL& fx, const FramebufferOGL& target) {
+void PostFxDevTools::DumpCapture(PostFxOGL& fx, const FramebufferOGL& target, const std::string& name) {
     fx.CaptureScene(target, fx.mWorldScene, true, false);
     int w = fx.mWorldScene.Color().width, h = fx.mWorldScene.Color().height;
     std::vector<uint8_t> pixels((size_t)w * h * 4);
@@ -198,7 +207,7 @@ void PostFxDevTools::DumpCapture(PostFxOGL& fx, const FramebufferOGL& target) {
     header[15] = (h >> 8) & 0xFF;
     header[16] = 32;
     header[17] = 8;
-    std::string path = mCaptureDir + "/capture_" + std::to_string(fx.mFrame / kReportPeriod) + ".tga";
+    std::string path = mCaptureDir + "/" + name + ".tga";
     std::ofstream file(path, std::ios::binary);
     file.write((const char*)header, sizeof(header));
     file.write((const char*)pixels.data(), pixels.size());
@@ -213,7 +222,7 @@ void PostFxDevTools::EndTiming(StageTimer& t) {
 void PostFxDevTools::LogTimings() {
 }
 
-void PostFxDevTools::DumpCapture(PostFxOGL& fx, const FramebufferOGL& target) {
+void PostFxDevTools::DumpCapture(PostFxOGL& fx, const FramebufferOGL& target, const std::string& name) {
 }
 #endif
 

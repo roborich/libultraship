@@ -48,10 +48,11 @@ class PostFxDevTools {
     void EndTiming(StageTimer& t);
     double AverageMs(TimerId id) const;
     void LogTimings();
-    void DumpCapture(PostFxOGL& fx, const FramebufferOGL& target);
+    void DumpCapture(PostFxOGL& fx, const FramebufferOGL& target, const std::string& name);
 
     std::string mShaderDir;
     std::string mCaptureDir;
+    uint32_t mSequenceEvery = 0; // Frames between the frames of a captured sequence, 0 for none
     uint32_t mReloadCheckCounter = 0;
     int mErrorsReported = 0;
     StageTimer mTimers[kTimerCount];

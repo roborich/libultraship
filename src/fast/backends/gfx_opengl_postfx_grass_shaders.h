@@ -281,12 +281,10 @@ float ValueNoise(vec2 p) {
 // Town grass's blades, half one tone and half the other, lit as the ground under them is; vine leaves take them too
 const vec3 TOWN_GRASS_TONES[2] = vec3[2](vec3(105.0, 129.0, 38.0) / 255.0, vec3(129.0, 137.0, 57.0) / 255.0);
 
-// The wind where a plant grows, in slow gusts across the field and a faster flutter, along its direction over the ground
-// (WIND_DIR, WIND_GUST and WIND_FLUTTER from the backend, as PostFxWind has them)
+// How far the air leans a plant's tip where it grows, as a share of its height (kAirRead)
 vec3 Wind(vec3 base) {
-    float gust = sin(dot(base.xz, WIND_DIR.xz) * WIND_GUST.x - uTime * WIND_GUST.y) * WIND_GUST.z +
-                 sin(dot(base.xz, WIND_FLUTTER.xy) + uTime * WIND_FLUTTER.z) * WIND_FLUTTER.w;
-    return WIND_DIR * gust;
+    vec2 bend = AirAt(base.xz).bend;
+    return vec3(bend.x, 0.0, bend.y);
 }
 
 // Two directions along a surface, square to its normal and each other

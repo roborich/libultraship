@@ -50,8 +50,9 @@ class PostFxOGL final : public PostFxBackend {
 
     PostFxCaps GetPostFxCaps() override;
     void ApplyPostFx(int fbId, const PostFxFrame& frame) override;
+    // The air's clock, which steps once a world (StepAir)
     float PostFxTime() override {
-        return Seconds();
+        return mAirTime;
     }
     void PreparePostFxGrass(const PostFxFrame& frame) override;
     void DrawPostFxGrass(int fbId, const PostFxFrame& frame) override;
@@ -87,7 +88,8 @@ class PostFxOGL final : public PostFxBackend {
         kWindows = 1 << 6,  // Needs kCore
         kWater = 1 << 7,    // Needs kCore
         kTemporal = 1 << 8, // Needs kCore
-        kMist = 1 << 9,     // Needs kCore and kWater
+        kMist = 1 << 9,     // Needs kCore, kWater and kAir
+        kAir = 1 << 10,
     };
 
     struct Program {
@@ -279,6 +281,10 @@ class PostFxOGL final : public PostFxBackend {
     void SetTerrainUniforms(Program& p, float canopy);
     void SetMistUniforms(Program& p, const PostFxFrame& frame);
     void RunMistMap(const PostFxFrame& frame);
+    // The air the plants bend with and the mist drifts in, in gfx_opengl_postfx_air.cpp
+    void StepAir(const PostFxFrame& frame, bool wanted);
+    void DrawAirMap(const PostFxFrame& frame);
+    void SetAirUniforms(Program& p);
     // Grass and moss grown from the ground map, in gfx_opengl_postfx_grass.cpp
     bool EnsureGroundTargets();
     bool DrawGrassCorners(const PostFxFrame& frame);
@@ -400,6 +406,7 @@ class PostFxOGL final : public PostFxBackend {
     Program mLightSourcesProgram; // The opaque composite with the Light Sources debug view
     Program mFogProgram;
     Program mMistMapProgram;
+    Program mAirMapProgram;
     Program mWorldProgram;
     Program mDofProgram;
     Program mBloomPrefilterProgram;
@@ -425,7 +432,7 @@ class PostFxOGL final : public PostFxBackend {
     Program mTaaProgram;
     Program mFxaaProgram;
     Program mSharpenProgram;
-    std::array<Program*, 35> mPrograms;
+    std::array<Program*, 36> mPrograms;
 
     GLuint mVao = 0;
     Texture mNoise;
@@ -459,6 +466,9 @@ class PostFxOGL final : public PostFxBackend {
     Target mFog;                // Half resolution: rgb = light scattered by the air, a = transmittance
     Target mMistMap;            // The mist around the camera from above (kMistMapFs), drawn before the fog
     float mMistMapRect[4] = {}; // World x and z of its corner, world units a texel, 1 / its size in world units
+    Target mAirMap;             // The air around the camera from above (kAirMapFs), drawn at each world's end
+    float mAirMapRect[4] = {};  // As mMistMapRect
+    float mAirTime = 0.0f;      // Seconds, as Seconds() gives them, that the air map was drawn for
     Target mPingA, mPingB;
     // The lighting terms and the fog, each blended with its last frames'; the image TAA gathered over the last frames
     History mLightingHistory;

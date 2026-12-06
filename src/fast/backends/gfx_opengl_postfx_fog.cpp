@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cmath>
 #include <string>
 #include <vector>
 
@@ -35,9 +34,8 @@ float MidHeight(const PostFxTerrainMap& map) {
 } // namespace
 
 const char* FogShaderDefines() {
-    static const std::string defines = "#define WIND_DIR " + GlslVec(kPostFxWindDir) + "\n#define WIND_GUST " +
-                                       GlslVec(kPostFxWindGust) + "\n#define MIST_RANGE " + std::to_string(kMistRange) +
-                                       "\n";
+    static const std::string defines =
+        std::string(WindShaderDefines()) + "#define MIST_RANGE " + std::to_string(kMistRange) + "\n";
     return defines.c_str();
 }
 
@@ -96,6 +94,7 @@ void PostFxOGL::SetMistUniforms(Program& p, const PostFxFrame& frame) {
     const PostFxSettings& s = frame.params->settings;
     UpdateTerrainMap(*frame.params);
     SetTerrainUniforms(p, s.grass ? s.grassHeight * kCoverCanopy : 0.0f);
+    SetAirUniforms(p);
     BindTexture(kUnitNoise, mNoise.id);
     glUniform1f(p.Loc("uMistGroundY"), frame.params->mistGroundY);
     glUniform1f(p.Loc("uMistDrift"), s.mistDrift);
@@ -103,14 +102,8 @@ void PostFxOGL::SetMistUniforms(Program& p, const PostFxFrame& frame) {
     SetWaterUniforms(p, *frame.params);
 }
 
-// The mist map is centered on the eye, on whole texels of the world, so the mist stays put as the camera moves
 void PostFxOGL::RunMistMap(const PostFxFrame& frame) {
-    const float texel = 2.0f * kMistRange / kMistMapSize;
-    for (int axis = 0; axis < 2; axis++) {
-        mMistMapRect[axis] = (std::floor(frame.eye[axis * 2] / texel) - kMistMapSize / 2) * texel;
-    }
-    mMistMapRect[2] = texel;
-    mMistMapRect[3] = 1.0f / (kMistMapSize * texel);
+    MapRectAround(frame.eye, kMistRange, kMistMapSize, mMistMapRect);
     Program& p = mMistMapProgram;
     SetViewUniforms(p, frame);
     SetMistUniforms(p, frame);
