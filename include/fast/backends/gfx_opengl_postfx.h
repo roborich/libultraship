@@ -87,6 +87,7 @@ class PostFxOGL final : public PostFxBackend {
         kWindows = 1 << 6,  // Needs kCore
         kWater = 1 << 7,    // Needs kCore
         kTemporal = 1 << 8, // Needs kCore
+        kMist = 1 << 9,     // Needs kCore and kWater
     };
 
     struct Program {
@@ -273,6 +274,11 @@ class PostFxOGL final : public PostFxBackend {
     void FinishImage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxWorldPlan& plan, GLuint source,
                      GLuint bloom);
     void RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan);
+    // The map of the scene's ground the mist lies on, in gfx_opengl_postfx_fog.cpp
+    void UpdateTerrainMap(const PostFxParams& params);
+    void SetTerrainUniforms(Program& p, float canopy);
+    void SetMistUniforms(Program& p, const PostFxFrame& frame);
+    void RunMistMap(const PostFxFrame& frame);
     // Grass and moss grown from the ground map, in gfx_opengl_postfx_grass.cpp
     bool EnsureGroundTargets();
     bool DrawGrassCorners(const PostFxFrame& frame);
@@ -393,6 +399,7 @@ class PostFxOGL final : public PostFxBackend {
     Program mOpaqueCompositeProgram;
     Program mLightSourcesProgram; // The opaque composite with the Light Sources debug view
     Program mFogProgram;
+    Program mMistMapProgram;
     Program mWorldProgram;
     Program mDofProgram;
     Program mBloomPrefilterProgram;
@@ -418,7 +425,7 @@ class PostFxOGL final : public PostFxBackend {
     Program mTaaProgram;
     Program mFxaaProgram;
     Program mSharpenProgram;
-    std::array<Program*, 34> mPrograms;
+    std::array<Program*, 35> mPrograms;
 
     GLuint mVao = 0;
     Texture mNoise;
@@ -446,10 +453,12 @@ class PostFxOGL final : public PostFxBackend {
     Target mWorldScene;  // color + depth copy at the world stage
     // Half resolution MRT: lightning, sun and depth, bounce and AO, point light shadows, and window light while any
     Target mLighting;
-    Target mLit;              // The lit opaque world, and the share of its light that reflections leave on top
-    bool mKeptValid = false;  // mLit's share is from this frame
-    bool mFloatLight = false; // The game framebuffer holds this frame's lit world, unclipped
-    Target mFog;              // Half resolution: rgb = light scattered by the air, a = transmittance
+    Target mLit;                // The lit opaque world, and the share of its light that reflections leave on top
+    bool mKeptValid = false;    // mLit's share is from this frame
+    bool mFloatLight = false;   // The game framebuffer holds this frame's lit world, unclipped
+    Target mFog;                // Half resolution: rgb = light scattered by the air, a = transmittance
+    Target mMistMap;            // The mist around the camera from above (kMistMapFs), drawn before the fog
+    float mMistMapRect[4] = {}; // World x and z of its corner, world units a texel, 1 / its size in world units
     Target mPingA, mPingB;
     // The lighting terms and the fog, each blended with its last frames'; the image TAA gathered over the last frames
     History mLightingHistory;
@@ -641,6 +650,12 @@ class PostFxOGL final : public PostFxBackend {
     Texture mFlowerAtlas;
     uint32_t mFlowerAtlasVersion = 0;
     PostFxFloorIndex mFloorIndex;
+    // The scene's ground from above (PostFxTerrainMap), heights relative to mTerrainBaseY, built from the floors once
+    Texture mTerrain;
+    float mTerrainRect[4] = {}; // World x and z of its corner, then 1 / its size along each
+    float mTerrainBaseY = 0.0f;
+    uint32_t mTerrainVersion = 0;
+    bool mTerrainBuilt = false;
     GLuint mPlantVao = 0;
     GLuint mPlantClumpVbo = 0;
 

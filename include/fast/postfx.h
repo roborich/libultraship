@@ -145,7 +145,11 @@ typedef struct PostFxSettings {
     float puddleAmount;
     float lightningStrength;
     float mistDensity;
-    float mistHeight; // World units over which the mist thins out above the ground
+    float mistHeight;    // World units over which the mist thins out above the ground
+    float mistDrift;     // How fast the mist drifts and swirls with the wind, 1 as tuned, 0 for still
+    uint8_t groundCover; // A thin layer of mist lying on the ground, rolling with the wind
+    float coverDensity;
+    float coverHeight; // World units it reaches above the ground
     float haloStrength;
     float normalMapStrength;
     float specularStrength;    // Highlights and reflections from material maps
@@ -293,7 +297,8 @@ typedef struct PostFxParams {
     uint8_t stormy;       // Lightning can strike in this scene
 
     float mist;            // 0-1, how misty this scene is at this time of day
-    float mistGroundY;     // Height the ground mist settles at
+    float mistGroundY;     // Height the ground mist settles at in a scene with no floors to lay it on
+    float groundCover;     // 0-1, how much mist lies close on the ground
     float haze;            // 0-1, how much the air glows around local lights
     float shaftHaze;       // How hazy the open air is for god rays: 0 clear, 1 a misty morning
     float dimming;         // Indoors, how far everything is put in shadow from the scene's main light

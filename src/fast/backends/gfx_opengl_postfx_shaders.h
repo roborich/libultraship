@@ -463,30 +463,33 @@ float PointReach(int i) {
     return uPointRadius[i] * uPointRange[i];
 }
 
-// Glow in the air around each local light: the light scattered along the view ray up to the first surface, with a
-// soft core so it stays bright near the light and fades over its range. Integrated exactly, so it never flickers.
+// Glow in the air around a local light: its light scattered along the view ray up to the first surface, with a soft
+// core so it stays bright near the light and fades over its range. Integrated exactly, so it never flickers.
+float HaloGlow(int i, vec3 dir, float sceneDist) {
+    float r = uPointRadius[i];
+    vec3 toLight = uPointPos[i] - uEye;
+    float along = dot(toLight, dir);
+    float h2 = max(dot(toLight, toLight) - along * along, 0.0);
+    if (h2 >= r * r) {
+        return 0.0;
+    }
+    float halfChord = sqrt(r * r - h2);
+    float s0 = max(-along, -halfChord);
+    float s1 = min(sceneDist - along, halfChord);
+    if (s1 <= s0) {
+        return 0.0;
+    }
+    float core = clamp(r * 0.06, 8.0, 60.0);
+    float k = sqrt(h2 + core * core);
+    return core * (atan(s1 / k) - atan(s0 / k)) / k * (1.0 - h2 / (r * r)) * 0.25;
+}
+
 vec3 Halos(vec3 dir, float sceneDist) {
     vec3 total = vec3(0.0);
     for (int i = 0; i < uPointCount; i++) {
-        float r = uPointRadius[i];
-        vec3 toLight = uPointPos[i] - uEye;
-        float along = dot(toLight, dir);
-        float h2 = max(dot(toLight, toLight) - along * along, 0.0);
-        if (h2 >= r * r) {
-            continue;
-        }
-        float halfChord = sqrt(r * r - h2);
-        float s0 = max(-along, -halfChord);
-        float s1 = min(sceneDist - along, halfChord);
-        if (s1 <= s0) {
-            continue;
-        }
-        float core = clamp(r * 0.06, 8.0, 60.0);
-        float k = sqrt(h2 + core * core);
-        float glow = core * (atan(s1 / k) - atan(s0 / k)) / k;
-        total += uPointColor[i] * glow * (1.0 - h2 / (r * r));
+        total += uPointColor[i] * HaloGlow(i, dir, sceneDist);
     }
-    return total * 0.25;
+    return total;
 }
 )";
 
@@ -1261,191 +1264,6 @@ void main() {
 #else
     fragColor = vec4(DebugView(result, l, local, s.mapped, pos.xyz, s.mat), 1.0);
 #endif
-}
-)";
-
-// World stage, pass 0: ground mist, the glow of local lights, searchlight beams and window light in the air and
-// volumetric sun light, at half resolution.
-// rgb = light scattered toward the eye, a = transmittance (how much of the scene still shows through).
-static const char* kFogFs = R"(
-uniform sampler2D uSceneDepth;
-uniform sampler2DShadow uShadowMap;
-uniform float uMist;           // Scene mist times the density setting
-uniform float uMistGroundY;    // Where the mist settles
-uniform float uMistHeight;     // How quickly it thins above the ground
-uniform float uHaze;           // Glow around local lights
-uniform float uGodRayStrength; // 0 when off
-uniform float uShaftHaze;      // How hazy the air is for god rays: 0 for clear air, 1 for a hazy morning
-uniform float uShadowDistance;
-uniform sampler2D uNoiseTex;
-
-out vec4 fragColor;
-
-const float MIST_RANGE = 5000.0;            // Farther away the game's own fog takes over
-const float MIST_EXTINCTION = 1.0 / 1800.0; // At full density, at the ground
-const float MIST_REFERENCE_HEIGHT = 70.0;   // Mist height the density setting is tuned at
-const float MIST_TOP = 4.6;                 // Mist heights above the ground where the layer has thinned to 1%
-
-// A layer hugging the ground that drifts and thins in patches
-// ValueNoise from lattice values in a texture: the filter does the blend, with its weights eased the same way
-float LatticeNoise(vec2 p) {
-    const float NOISE_SIZE = 256.0;
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    return textureLod(uNoiseTex, (i + f + 0.5) / NOISE_SIZE, 0.0).r;
-}
-
-float MistDensity(vec3 p) {
-    float layer = exp(-max(p.y - uMistGroundY, 0.0) / uMistHeight);
-    vec2 drift = uTime * vec2(9.0, 4.0);
-    float n = LatticeNoise((p.xz + drift) / 420.0) * 0.65 +
-              LatticeNoise((p.xz - drift * 1.7) / 130.0 + p.y / 200.0) * 0.35;
-    // Flattening the layer packs the same mist closer to the ground; raising it spreads it out more gently
-    float ratio = MIST_REFERENCE_HEIGHT / uMistHeight;
-    float thickness = ratio > 1.0 ? ratio : sqrt(ratio);
-    return uMist * MIST_EXTINCTION * thickness * layer * mix(0.15, 1.85, n);
-}
-
-// The stretch of a ray's span in the air (x = start, y = end) that lies under the top of the mist layer
-vec2 MistSpan(vec3 dir, vec2 air) {
-    float top = uMistGroundY + MIST_TOP * uMistHeight;
-    float toTop = top - uEye.y;
-    if (abs(dir.y) < 1e-5) {
-        return toTop > 0.0 ? air : vec2(0.0);
-    }
-    float t = toTop / dir.y;
-    // Looking down from above the layer the ray enters it at t; looking up from inside it leaves at t
-    vec2 span = dir.y < 0.0 ? vec2(max(t, air.x), air.y) : vec2(air.x, min(t, air.y));
-    return span.y > span.x ? span : vec2(0.0);
-}
-
-// Mist lit like the surfaces around it: ambient light from all around, and the sun through its shadow map
-vec4 MarchMist(vec3 dir, vec2 air, float noise, float atlasTexel) {
-    const int STEPS = 12;
-    vec2 span = MistSpan(dir, vec2(air.x, min(air.y, MIST_RANGE)));
-    if (span.y <= span.x) {
-        return vec4(0.0, 0.0, 0.0, 1.0);
-    }
-    float stepLen = (span.y - span.x) / float(STEPS);
-    vec3 ambient = mix(uAmbientColor, uFogColor, 0.5);
-    bool sun = uHasSun > 0.5 && uLightDir.y > 0.0;
-    vec3 sunLight = uLightColor * Phase(0.45, dot(dir, uLightDir)) * 0.5;
-    vec3 scatter = vec3(0.0);
-    float trans = 1.0;
-    for (int i = 0; i < STEPS; i++) {
-        vec3 p = uEye + dir * (span.x + stepLen * (float(i) + noise));
-        float density = MistDensity(p);
-        if (density < 1e-7) {
-            continue;
-        }
-        vec3 light = ambient;
-        if (sun) {
-            float shadow = uShadowsValid > 0.5 ? FarCascadeTap(uShadowMap, p, atlasTexel) : 1.0;
-            light += sunLight * shadow * CloudShadow(p);
-        }
-        float absorbed = 1.0 - exp(-density * stepLen);
-        scatter += trans * absorbed * light;
-        trans *= 1.0 - absorbed;
-    }
-    return vec4(scatter, trans);
-}
-
-// God rays: sun light scattered toward the eye by a haze in the air, where trees, buildings and clouds don't shade it.
-// The haze thins with height above the ground, high enough to fill the air under trees.
-const float SHAFT_RANGE = 4000.0;           // Shafts are marched this far, where the near shadows can show them
-const float SHAFT_FAR_RANGE = 10000.0;      // ...then only cloud shadows, more coarsely, up to here
-const float SHAFT_HAZE_HEIGHT = 700.0;      // Height over which the haze thins by e
-const float SHAFT_EXTINCTION = 1.0 / 3500.0; // At full haze, at the ground
-const float SHAFT_FAR_HAZE = 0.35;          // Share of the haze left past the shafts, where the game's fog takes over
-
-float ShaftHazeDensity(vec3 p) {
-    return uShaftHaze * SHAFT_EXTINCTION * exp(-max(p.y - uMistGroundY, 0.0) / SHAFT_HAZE_HEIGHT);
-}
-
-// Sun reaching a point in the air past trees and buildings: the near cascade where it covers the point, so the shadows
-// of trees and posts resolve into shafts, then the far one. The cascades are orthographic, so a point along the ray
-// has its coordinates in each blended from those of the ray's ends.
-float ShaftShadow(vec3 nearUvz, vec3 farUvz, float atlasTexel) {
-    const float NEAR_BIAS = 0.0005;
-    if (CascadeEdge(nearUvz) > 0.0) {
-        return AtlasTap(uShadowMap, 0, nearUvz.xy, nearUvz.z - NEAR_BIAS, atlasTexel);
-    }
-    return CascadeEdge(farUvz) > 0.0 ? AtlasTap(uShadowMap, 1, farUvz.xy, farUvz.z - FAR_CASCADE_BIAS, atlasTexel)
-                                     : 1.0;
-}
-
-// rgb = light scattered toward the eye, a = transmittance. Steps crowd toward the eye, where shafts are sharpest.
-// Cloud shadows change over thousands of units, so across the near steps they blend between the two ends.
-// Only the stretch of each step in the air (from air.x to air.y along the ray) holds any haze.
-vec4 GodRays(vec3 dir, vec2 air, float noise, float atlasTexel) {
-    const int STEPS = 16;
-    const int FAR_STEPS = 6;
-    vec3 sun = uLightColor * ShaftPhase(dir, uLightDir, 0.2) * uGodRayStrength;
-    vec3 ambient = uAmbientColor * 0.1;
-    vec3 scatter = vec3(0.0);
-    float trans = 1.0;
-    float nearEnd = min(air.y, min(SHAFT_RANGE, uShadowDistance));
-    vec3 end = uEye + dir * nearEnd;
-    vec3 nearUvz[2] = vec3[](ShadowCoord(0, uEye), ShadowCoord(0, end));
-    vec3 farUvz[2] = vec3[](ShadowCoord(1, uEye), ShadowCoord(1, end));
-    vec2 clouds = vec2(CloudShadow(uEye), CloudShadow(end));
-    float prevT = 0.0;
-    for (int i = 0; i < STEPS; i++) {
-        float f = (float(i) + noise) / float(STEPS);
-        float t = nearEnd * f * f;
-        float along = f * f;
-        float absorbed = 1.0 - exp(-ShaftHazeDensity(uEye + dir * t) * max(t - max(prevT, air.x), 0.0));
-        float lit = ShaftShadow(mix(nearUvz[0], nearUvz[1], along), mix(farUvz[0], farUvz[1], along), atlasTexel) *
-                    mix(clouds.x, clouds.y, along);
-        scatter += trans * absorbed * (sun * lit + ambient);
-        trans *= 1.0 - absorbed;
-        prevT = t;
-    }
-    // Past the near shadows, gaps in the clouds still light the haze in broad beams
-    float farEnd = min(air.y, SHAFT_FAR_RANGE);
-    float farStep = (farEnd - nearEnd) / float(FAR_STEPS);
-    for (int i = 0; i < FAR_STEPS && farStep > 0.0; i++) {
-        vec3 p = uEye + dir * (nearEnd + farStep * (float(i) + noise));
-        float inAir = clamp(nearEnd + farStep * float(i + 1) - air.x, 0.0, farStep);
-        float absorbed = 1.0 - exp(-ShaftHazeDensity(p) * SHAFT_FAR_HAZE * inAir);
-        scatter += trans * absorbed * (sun * CloudShadow(p) + ambient);
-        trans *= 1.0 - absorbed;
-    }
-    return vec4(scatter, trans);
-}
-
-void main() {
-    ivec2 p = ivec2(gl_FragCoord.xy) * 2;
-    fragColor = vec4(0.0, 0.0, 0.0, 1.0);
-    if (OutsideViewport(vec2(p) + 0.5)) {
-        return;
-    }
-    float depth = texelFetch(uSceneDepth, clamp(p, ivec2(0), ivec2(uTexSize) - 1), 0).r;
-    ViewRay ray = RayThrough(vec2(p) + 0.5, depth);
-    float noise = FrameNoise(gl_FragCoord.xy);
-    float atlasTexel = 1.0 / float(textureSize(uShadowMap, 0).x);
-    // The depth buffer holds the ground beneath the water, but light only scatters in the air above it
-    int plane;
-    ray.dist = WaterDistance(ray.dir, ray.dist, plane);
-    vec2 air = vec2(WaterExit(ray.dir, ray.dist), ray.dist);
-
-    if (uMist > 0.0) {
-        fragColor = MarchMist(ray.dir, air, noise, atlasTexel);
-    }
-    if (uHaze > 0.0) {
-        fragColor.rgb += Halos(ray.dir, ray.dist) * uHaze;
-    }
-    if (uGodRayStrength > 0.0 && uShaftHaze > 0.0) {
-        vec4 rays = GodRays(ray.dir, air, noise, atlasTexel);
-        fragColor = vec4(fragColor.rgb * rays.a + rays.rgb, fragColor.a * rays.a);
-    }
-    if (uBeamCount > 0) {
-        fragColor.rgb += Beams(ray.dir, ray.dist);
-    }
-    if (uWindowCount > 0) {
-        fragColor.rgb += WindowShafts(ray.dir, ray.dist, noise);
-    }
 }
 )";
 

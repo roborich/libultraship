@@ -111,14 +111,6 @@ void SetGrowthWrap(GLuint texture, const uint8_t wrap[2]) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, gfx_cm_to_opengl(wrap[1]));
 }
 
-// A GLSL vector of the values
-template <size_t N> std::string GlslVec(const float (&values)[N]) {
-    std::string out = "vec" + std::to_string(N) + "(";
-    for (size_t i = 0; i < N; i++) {
-        out += (i > 0 ? ", " : "") + std::to_string(values[i]);
-    }
-    return out + ")";
-}
 } // namespace
 
 // The layout the grass shader is generated for, and the wind the plants sway in

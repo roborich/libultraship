@@ -3,6 +3,7 @@
 #include "fast/postfx_frame.h"
 
 #include <cmath>
+#include <string>
 
 namespace Fast {
 
@@ -42,6 +43,15 @@ inline Vec3 Normalize(Vec3 v) {
     return std::isfinite(len) && len > 1e-6f ? Vec3{ v.x / len, v.y / len, v.z / len } : Vec3{ 0.0f, 1.0f, 0.0f };
 }
 
+// A GLSL vector of the values
+template <size_t N> std::string GlslVec(const float (&values)[N]) {
+    std::string out = "vec" + std::to_string(N) + "(";
+    for (size_t i = 0; i < N; i++) {
+        out += (i > 0 ? ", " : "") + std::to_string(values[i]);
+    }
+    return out + ")";
+}
+
 // Texture units, each read under one sampler name
 enum PostFxTextureUnit {
     kUnitScene,
@@ -67,6 +77,7 @@ enum PostFxTextureUnit {
     kUnitCloud,
     kUnitWindowLight,
     kUnitWindowMap,
+    kUnitTerrain,
     kUnitCount,
     // The grass passes' own textures, on units their programs read nothing else from
     kUnitGroundTex0 = kUnitScene,
@@ -82,6 +93,8 @@ enum PostFxTextureUnit {
     kUnitLeafKeep = kUnitWindowMap,
     kUnitFlowers = kUnitCloud,
     kUnitMossClumps = kUnitFog,
+    // The fog pass's own
+    kUnitMistMap = kUnitBloom,
     // The temporal passes' own textures, on units their programs read nothing else from
     kUnitTerm0 = kUnitLight,
     kUnitTerm1 = kUnitBounce,
@@ -108,6 +121,11 @@ const char* WallShaderDefines();
 const char* FlowerShaderDefines();
 // The layout and constants the window shaders are compiled with
 const char* WindowShaderDefines();
+// The wind the fog pass's mist drifts in, as the plants sway in it, and how far the mist reaches
+const char* FogShaderDefines();
+// World units from the camera that the mist reaches, and its map with it, and the map's texels along a side
+constexpr float kMistRange = 5000.0f;
+constexpr int kMistMapSize = 512;
 
 // Whether any of a box may show in a view (column-major clip matrix). A depth-clamped view flattens what lies outside
 // its depth range onto it instead of dropping it, so only its sides cull.

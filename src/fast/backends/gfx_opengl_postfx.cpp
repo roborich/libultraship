@@ -7,6 +7,7 @@
 #include "gfx_opengl_postfx_walls_shaders.h"
 #include "gfx_opengl_postfx_flowers_shaders.h"
 #include "gfx_opengl_postfx_sky_shaders.h"
+#include "gfx_opengl_postfx_fog_shaders.h"
 #include "gfx_opengl_postfx_windows_shaders.h"
 #include "gfx_opengl_postfx_aa_shaders.h"
 #include "gfx_opengl_postfx_internal.h"
@@ -176,6 +177,8 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uHistorySurface", kUnitHistorySurface },
     { "uOpaqueImage", kUnitOpaqueImage },
     { "uWorldImage", kUnitWorldImage },
+    { "uTerrainMap", kUnitTerrain },
+    { "uMistMap", kUnitMistMap },
 };
 
 constexpr int kMinShadowMapSize = 512;
@@ -211,6 +214,9 @@ constexpr float kPointShadowBiasNear = 30.0f;
 
 // Mist fainter than this, and halos fainter than their own threshold, are not worth their passes
 constexpr float kMinMist = 0.05f;
+constexpr float kMinCover = 0.02f;
+// How much more the air glows around a light in mist at its usual density
+constexpr float kMistHalo = 1.0f;
 constexpr float kMinHaze = 0.01f;
 // Local lights stand out more in a dim scene. Gauged from the ambient light, which is the same on both sides of a
 // shadow edge: at this luma and above they are added as they are, and up to four times stronger below it.
@@ -535,9 +541,11 @@ struct PostFxWorldPlan {
     bool godRays;
     bool beams;
     bool windowShafts;
-    float mist;   // 0 when too faint to draw
-    float haze;   // Glow around local lights, likewise
-    bool fogPass; // Mist, god rays and beams, with the halos, at half resolution
+    float mist;     // 0 when too faint to draw
+    float cover;    // Ground cover, likewise
+    float haze;     // Glow around local lights, likewise
+    float mistHalo; // More of it where mist hangs around the lights
+    bool fogPass;   // Mist, god rays and beams, with the halos, at half resolution
     bool worldPass;
     bool depthOfField;
     bool bloom;
@@ -557,6 +565,7 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
     const PostFxSettings& s = params.settings;
     bool localLights = s.pointLights && frame.numPointLights > 0;
     float mist = s.groundMist ? params.mist * s.mistDensity : 0.0f;
+    float cover = s.groundCover ? params.groundCover * s.coverDensity : 0.0f;
     float haze = s.lightHalos && localLights ? params.haze * s.haloStrength : 0.0f;
 
     PostFxWorldPlan plan{};
@@ -565,11 +574,13 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
     plan.materials = mapsValid && frame.specularMaps && s.specularStrength > 0.0f;
     plan.godRays = s.godRays && shadowsValid && params.hasSun && s.godRayStrength > 0.0f && params.shaftHaze > 0.0f;
     plan.mist = mist > kMinMist ? mist : 0.0f;
+    plan.cover = cover > kMinCover ? cover : 0.0f;
     plan.haze = haze > kMinHaze ? haze : 0.0f;
+    plan.mistHalo = s.lightHalos && localLights && plan.mist > 0.0f ? s.haloStrength * kMistHalo : 0.0f;
     plan.beams = s.beams && s.beamStrength > 0.0f && frame.numBeams > 0;
     plan.windowShafts = windowMapsValid && s.windowShaftStrength > 0.0f;
-    plan.fogPass =
-        plan.mist > 0.0f || plan.godRays || plan.beams || plan.windowShafts || s.debugView == POSTFX_DEBUG_FOG;
+    plan.fogPass = plan.mist > 0.0f || plan.cover > 0.0f || plan.godRays || plan.beams || plan.windowShafts ||
+                   s.debugView == POSTFX_DEBUG_FOG;
     plan.worldPass = plan.water || plan.wet || plan.materials || plan.fogPass || plan.haze > 0.0f;
     plan.depthOfField = s.depthOfField;
     plan.bloom = s.bloom && s.bloomStrength > 0.0f;
@@ -639,7 +650,9 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mLightSourcesProgram{ "light_sources", PostFxShaders::kFullscreenVs, PostFxShaders::kOpaqueCompositeFs,
                             kCore | kLights | kGBuffer | kWindows, kLightSourcesDefines },
       mFogProgram{ "fog", PostFxShaders::kFullscreenVs, PostFxShaders::kFogFs,
-                   kCore | kShadows | kLights | kClouds | kBeams | kWindows | kWater },
+                   kCore | kShadows | kLights | kClouds | kBeams | kWindows | kWater | kMist, FogShaderDefines() },
+      mMistMapProgram{ "mist_map", PostFxShaders::kFullscreenVs, PostFxShaders::kMistMapFs, kCore | kWater | kMist,
+                       FogShaderDefines() },
       mWorldProgram{ "world", PostFxShaders::kFullscreenVs, PostFxShaders::kWorldFs,
                      kCore | kShadows | kLights | kGBuffer | kWater },
       mDofProgram{ "dof", PostFxShaders::kFullscreenVs, PostFxShaders::kDofFs, kCore },
@@ -678,6 +691,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                  &mOpaqueCompositeProgram,
                  &mLightSourcesProgram,
                  &mFogProgram,
+                 &mMistMapProgram,
                  &mWorldProgram,
                  &mDofProgram,
                  &mBloomPrefilterProgram,
@@ -908,11 +922,11 @@ void PostFxOGL::CompileProgram(Program& p) {
     std::string vs = header + p.vsBody;
     std::string fs = header;
     const std::pair<Prelude, const char*> preludes[] = {
-        { kCore, PostFxShaders::kPreludeCore },        { kShadows, PostFxShaders::kPreludeShadows },
-        { kLights, PostFxShaders::kPreludeLights },    { kGBuffer, PostFxShaders::kPreludeGBuffer },
-        { kClouds, PostFxShaders::kPreludeClouds },    { kBeams, PostFxShaders::kPreludeBeams },
-        { kWindows, PostFxShaders::kPreludeWindows },  { kWater, PostFxShaders::kPreludeWater },
-        { kTemporal, PostFxShaders::kPreludeTemporal }
+        { kCore, PostFxShaders::kPreludeCore },       { kShadows, PostFxShaders::kPreludeShadows },
+        { kLights, PostFxShaders::kPreludeLights },   { kGBuffer, PostFxShaders::kPreludeGBuffer },
+        { kClouds, PostFxShaders::kPreludeClouds },   { kBeams, PostFxShaders::kPreludeBeams },
+        { kWindows, PostFxShaders::kPreludeWindows }, { kWater, PostFxShaders::kPreludeWater },
+        { kMist, PostFxShaders::kPreludeMist },       { kTemporal, PostFxShaders::kPreludeTemporal }
     };
     if (p.preludes & kWindows) {
         fs += WindowShaderDefines();
@@ -1178,8 +1192,9 @@ void PostFxOGL::ReleaseIdleTargets() {
             DestroyTarget(t);
         }
     };
-    for (Target* t : { &mOpaqueScene, &mWorldScene, &mLighting, &mLit, &mFog, &mPingA, &mPingB, &mGroundMap, &mFloorMap,
-                       &mCornerMap, &mMossClumpMap, &mLeafClaims, &mLeafKeep, &mOpaqueCopy, &mGraded, &mAntiAliased }) {
+    for (Target* t :
+         { &mOpaqueScene, &mWorldScene, &mLighting, &mLit, &mFog, &mMistMap, &mPingA, &mPingB, &mGroundMap, &mFloorMap,
+           &mCornerMap, &mMossClumpMap, &mLeafClaims, &mLeafKeep, &mOpaqueCopy, &mGraded, &mAntiAliased }) {
         release(*t);
     }
     for (Target& t : mBloomChain) {
@@ -1961,19 +1976,23 @@ void PostFxOGL::DrawLitWorld(const FramebufferOGL& target, const PostFxFrame& fr
     }
 }
 
-// Mist, volumetric sun light and the glow of local lights in the air, at half resolution into mFog
+// Mist, ground cover, volumetric sun light and the glow of local lights in the air, at half resolution into mFog
 void PostFxOGL::RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan) {
     const PostFxSettings& s = frame.params->settings;
     Program& p = mFogProgram;
     BindTexture(kUnitDepth, mWorldScene.depth.id);
-    BindTexture(kUnitNoise, mNoise.id);
+    BindTexture(kUnitMistMap, mMistMap.Color().id);
     SetViewUniforms(p, frame);
+    SetMistUniforms(p, frame);
     SetShadowUniforms(p, frame);
     SetPointLightUniforms(p, frame);
     glUniform1f(p.Loc("uMist"), plan.mist);
-    glUniform1f(p.Loc("uMistGroundY"), frame.params->mistGroundY);
     glUniform1f(p.Loc("uMistHeight"), std::max(s.mistHeight, 1.0f));
+    glUniform1f(p.Loc("uCover"), plan.cover);
+    glUniform1f(p.Loc("uCoverHeight"), std::max(s.coverHeight, 1.0f));
     glUniform1f(p.Loc("uHaze"), plan.haze);
+    glUniform1f(p.Loc("uMistHalo"), plan.mistHalo);
+    glUniform1f(p.Loc("uPointStrength"), s.pointLightStrength);
     glUniform1f(p.Loc("uGodRayStrength"), plan.godRays ? s.godRayStrength : 0.0f);
     glUniform1f(p.Loc("uShaftHaze"), frame.params->shaftHaze);
     glUniform1f(p.Loc("uShadowDistance"), s.shadowDistance);
@@ -1983,7 +2002,6 @@ void PostFxOGL::RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan) {
         SetBeamUniforms(p, frame);
     }
     SetWindowUniforms(p, plan.windowShafts ? s.windowShaftStrength : 0.0f);
-    SetWaterUniforms(p, *frame.params);
     DrawFullscreen(mFog.fbo, mFog.Color().width, mFog.Color().height);
 }
 
@@ -2123,6 +2141,7 @@ bool PostFxOGL::EnsureWorldTargets(const FramebufferOGL& target, const PostFxWor
     ensure(mWorldScene, mWidth, mHeight, { target.color_format }, true);
     if (plan.fogPass) {
         ensure(mFog, halfWidth, halfHeight, { GL_RGBA16F }, false);
+        ensure(mMistMap, kMistMapSize, kMistMapSize, { GL_RGBA16F }, false);
     }
     if (plan.worldPass || plan.depthOfField) {
         ensure(mPingA, mWidth, mHeight, { GL_RGBA16F }, false);
@@ -2142,7 +2161,7 @@ bool PostFxOGL::EnsureWorldTargets(const FramebufferOGL& target, const PostFxWor
 }
 
 void PostFxOGL::RunWorldStage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxWorldPlan& plan) {
-    bool ready = Ready(mFinalProgram) && (!plan.fogPass || Ready(mFogProgram)) &&
+    bool ready = Ready(mFinalProgram) && (!plan.fogPass || (Ready(mFogProgram) && Ready(mMistMapProgram))) &&
                  (!plan.worldPass || Ready(mWorldProgram)) && (!plan.depthOfField || Ready(mDofProgram)) &&
                  (!plan.bloom || (Ready(mBloomPrefilterProgram) && Ready(mBloomDownProgram) && Ready(mBloomUpProgram)));
     if (!ready || !EnsureWorldTargets(target, plan)) {
@@ -2153,6 +2172,7 @@ void PostFxOGL::RunWorldStage(const FramebufferOGL& target, const PostFxFrame& f
     GLuint image = mWorldScene.Color().id;
     GLuint fog = 0;
     if (plan.fogPass) {
+        RunMistMap(frame);
         RunFog(frame, plan);
         fog = SmoothFog(frame);
     }
