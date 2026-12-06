@@ -96,9 +96,10 @@ PostFxDevTools::TimerId PostFxDevTools::PassTimer(Pass pass) {
             return kGrassTimer;
         case kGroundMapPass:
             return kGroundMapTimer;
-        default:
+        case kAirPass:
             return kAirTimer;
     }
+    return kAirTimer;
 }
 
 const char* PostFxDevTools::PassName(Pass pass) {
@@ -107,9 +108,10 @@ const char* PostFxDevTools::PassName(Pass pass) {
             return "grass";
         case kGroundMapPass:
             return "ground map";
-        default:
+        case kAirPass:
             return "air";
     }
+    return "unknown";
 }
 
 void PostFxDevTools::BeginPass(Pass pass) {
@@ -201,9 +203,8 @@ void PostFxDevTools::LogTimings() {
     }
     auto now = std::chrono::steady_clock::now();
     double seconds = std::chrono::duration<double>(now - mLastReport).count();
-    SPDLOG_INFO("PostFx: opaque stage {:.2f} ms, world stage {:.2f} ms, grass {:.2f} ms, ground map {:.2f} ms, air "
-                "{:.2f} ms (GPU "
-                "avg over {} frames), {:.0f} fps",
+    SPDLOG_INFO("PostFx: opaque stage {:.2f} ms, world stage {:.2f} ms, grass {:.2f} ms, ground map {:.2f} ms, "
+                "air {:.2f} ms (GPU avg over {} frames), {:.0f} fps",
                 AverageMs(kOpaqueTimer), AverageMs(kWorldTimer), AverageMs(kGrassTimer), AverageMs(kGroundMapTimer),
                 AverageMs(kAirTimer), mTimers[kOpaqueTimer].samples, mFramesSinceReport / std::max(seconds, 1e-6));
     mLastReport = now;

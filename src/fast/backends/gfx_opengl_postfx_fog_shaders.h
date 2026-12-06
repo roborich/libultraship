@@ -39,15 +39,15 @@ float FloorUnder(float y, vec2 floors) {
     return y >= floors.x - FLOOR_MARGIN ? floors.x : floors.y;
 }
 
-// Mist lies on the water, not on the bed under it, where the water lies under p
-float WaterOver(vec3 p, float ground) {
+// Mist lies on the water, not on the bed under it: the highest water over xz above the ground and no higher than top
+float WaterOver(vec2 xz, float ground, float top) {
     for (int i = 0; i < 16; i++) {
         if (i >= uNumWater) {
             break;
         }
         vec4 r = uWaterRect[i];
         float y = uWaterY[i];
-        if (y > ground && y <= p.y + FLOOR_MARGIN && p.x >= r.x && p.x <= r.z && p.z >= r.y && p.z <= r.w) {
+        if (y > ground && y <= top && xz.x >= r.x && xz.x <= r.z && xz.y >= r.y && xz.y <= r.w) {
             ground = y;
         }
     }
@@ -61,7 +61,7 @@ float CoverFloor(vec3 p) {
         return uMistGroundY;
     }
     vec4 t = TerrainAt(p.xz);
-    return WaterOver(p, p.y >= t.x - FLOOR_MARGIN ? t.x + uCoverCanopy * t.w : t.y);
+    return WaterOver(p.xz, p.y >= t.x - FLOOR_MARGIN ? t.x + uCoverCanopy * t.w : t.y, p.y + FLOOR_MARGIN);
 }
 
 // How far the wind has carried mist that moves at a share of its speed. Each layer's shapes drift at their own share,
@@ -85,19 +85,8 @@ const float MIST_SHARE = 0.15;     // Share of the air's speed the wisps drift a
 const float MIST_BANK_DRIFT = 0.5; // ...and the banks, relative to them
 const float MIST_CHURN_THIN = 0.5; // Where Link has stirred the air all the way up, the mist is this much thinner
 
-// Water lifts the floors where it lies over them
-float WaterLevel(vec2 xz, float ground) {
-    for (int i = 0; i < 16; i++) {
-        if (i >= uNumWater) {
-            break;
-        }
-        vec4 r = uWaterRect[i];
-        if (xz.x >= r.x && xz.x <= r.z && xz.y >= r.y && xz.y <= r.w) {
-            ground = max(ground, uWaterY[i]);
-        }
-    }
-    return ground;
-}
+// Water lifts the floors wherever it lies over them
+const float ANY_HEIGHT = 1e30;
 
 void main() {
     vec2 xz = uMistMapRect.xy + gl_FragCoord.xy * uMistMapRect.z;
@@ -105,7 +94,7 @@ void main() {
     if (uTerrainOn > 0.5) {
         floors = TerrainAt(xz).zy;
     }
-    floors = vec2(WaterLevel(xz, floors.x), WaterLevel(xz, floors.y));
+    floors = vec2(WaterOver(xz, floors.x, ANY_HEIGHT), WaterOver(xz, floors.y, ANY_HEIGHT));
     // Broad banks drift slower than the wind; the wind combs them into wisps, curled by a slower swirl
     Air air = AirAt(xz);
     vec2 flow = MistCarried(air, MIST_SHARE);
@@ -318,7 +307,6 @@ float CoverShadow(vec3 p, float atlasTexel) {
     }
     return FarCascadeTap(uShadowMap, p + uLightDir * uShadowTexel[1] * lift, atlasTexel);
 }
-
 
 // The cover lies thin enough that the light reaching it changes little along the stretches a ray crosses it in, so it is
 // lit once, where most of what the ray meets of it lies

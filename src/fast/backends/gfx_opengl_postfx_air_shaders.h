@@ -72,8 +72,8 @@ void main() {
 
 // The stir map: a little fluid around Link that he pushes as he moves and his blade sweeps as he swings, stepped each
 // frame. It flows around him, curls into eddies in his wake and settles over a second or two. Its state holds xy = the
-// air's velocity, world units a second, and zw = how far it has swept what drifts in it, which settles back more slowly;
-// its churn, how stirred up the ground cover is, is carried along with it and settles too.
+// air's velocity, world units a second, and zw = how far it has swept what drifts in it, which settles back more
+// slowly; its churn, how stirred up the ground cover is, is carried along with it and settles too.
 
 // Step 1: carry everything along with the air, settle it, keep its swirls turning, and let Link push it
 static const char* kStirAdvectFs = R"(

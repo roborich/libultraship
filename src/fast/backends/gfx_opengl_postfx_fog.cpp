@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <spdlog/spdlog.h>
@@ -21,14 +22,15 @@ namespace {
 // grass is drawn as it does the grass
 constexpr float kCoverCanopy = 0.8f;
 
-// Middle of the map's heights, which it holds relative to, so that half floats keep them to within a unit or two
-float MidHeight(const PostFxTerrainMap& map) {
+// Lowest and highest of the map's heights. It holds them relative to their middle, so that half floats keep them to
+// within a unit or two where they span under 8192 units, and two or four where they span more.
+std::pair<float, float> HeightRange(const PostFxTerrainMap& map) {
     float lo = 1e30f, hi = -1e30f;
     for (size_t i = 0; i < map.texels.size(); i += PostFxTerrainMap::kChannels) {
         lo = std::min(lo, map.texels[i + PostFxTerrainMap::kLowest]);
         hi = std::max(hi, map.texels[i + PostFxTerrainMap::kHighest]);
     }
-    return (lo + hi) * 0.5f;
+    return { lo, hi };
 }
 
 } // namespace
@@ -52,7 +54,8 @@ void PostFxOGL::UpdateTerrainMap(const PostFxParams& params) {
         mTerrain.width = mTerrain.height = 0;
         return;
     }
-    mTerrainBaseY = MidHeight(map);
+    auto [lowY, highY] = HeightRange(map);
+    mTerrainBaseY = (lowY + highY) * 0.5f;
     std::vector<float> relative(map.texels);
     for (size_t i = 0; i < relative.size(); i += PostFxTerrainMap::kChannels) {
         for (int c : { PostFxTerrainMap::kHighest, PostFxTerrainMap::kLowest, PostFxTerrainMap::kSmooth }) {
@@ -75,8 +78,8 @@ void PostFxOGL::UpdateTerrainMap(const PostFxParams& params) {
     mTerrainRect[2] = 1.0f / (map.width * map.texelSize);
     mTerrainRect[3] = 1.0f / (map.height * map.texelSize);
     float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
-    SPDLOG_INFO("PostFx: terrain map {}x{} at {:.1f} units a texel from {} floors in {:.1f} ms", map.width, map.height,
-                map.texelSize, params.numFloorTris, ms);
+    SPDLOG_INFO("PostFx: terrain map {}x{} at {:.1f} units a texel, {:.0f} units high, from {} floors in {:.1f} ms",
+                map.width, map.height, map.texelSize, highY - lowY, params.numFloorTris, ms);
 }
 
 // canopy: how high the grass stands where it grows, which the ground cover lies on
@@ -92,7 +95,6 @@ void PostFxOGL::SetTerrainUniforms(Program& p, float canopy) {
 // What the mist lies on and how the wind moves it, for the mist map and the fog pass
 void PostFxOGL::SetMistUniforms(Program& p, const PostFxFrame& frame) {
     const PostFxSettings& s = frame.params->settings;
-    UpdateTerrainMap(*frame.params);
     SetTerrainUniforms(p, s.grass ? s.grassHeight * kCoverCanopy : 0.0f);
     SetAirUniforms(p);
     BindTexture(kUnitNoise, mNoise.id);

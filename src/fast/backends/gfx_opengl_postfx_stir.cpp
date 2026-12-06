@@ -19,9 +19,10 @@ constexpr float kMaxStirStep = 1.0f / 20.0f;
 // Passes of two Jacobi steps each, going on from the last frame's pressure. Passes cost the driver more than the GPU.
 constexpr int kPressurePasses = 2;
 static_assert(kPressurePasses % 2 == 0, "The pressure ends in mStirPressure[0], where the next frame goes on from");
-// Slower than this, Link stirs nothing; this long after he last stirred it, the air has settled and stops stepping
+// Slower than this, Link stirs nothing; this long after he last stirred it, the air has settled and stops stepping.
+// Long enough for the slowest of it, the churn (CHURN_LIFE), to fade past showing in the cover, so stopping can't pop.
 constexpr float kStillSpeed = 5.0f;
-constexpr float kSettleSeconds = 10.0f;
+constexpr float kSettleSeconds = 20.0f;
 // Link running, world units a second: his feet stir the cover all the way up
 constexpr float kRunSpeed = 120.0f;
 // Height of his feet over his floor at which he pushes the air at the ground by e less
@@ -94,8 +95,8 @@ void PostFxOGL::AdvectStir(const PostFxFrame& frame, float dt, const float prevR
     const Target& prev = mStir[mStirCurrent];
     Program& p = mStirAdvectProgram;
     glUseProgram(p.id);
-    BindTexture(kUnitStirPrev, prev.colors[0].id);
-    BindTexture(kUnitStirPrevChurn, prev.colors[1].id);
+    BindTexture(kUnitStirIn, prev.colors[0].id);
+    BindTexture(kUnitStirInChurn, prev.colors[1].id);
     glUniform4fv(p.Loc("uStirRect"), 1, mStirRect);
     glUniform4fv(p.Loc("uStirPrevRect"), 1, prevRect);
     glUniform1f(p.Loc("uStirDt"), dt);
@@ -117,7 +118,7 @@ void PostFxOGL::AdvectStir(const PostFxFrame& frame, float dt, const float prevR
 void PostFxOGL::SolveStirPressure(const float prevRect[4]) {
     Program& p = mStirPressureProgram;
     glUseProgram(p.id);
-    BindTexture(kUnitStirPrev, mStirWork.colors[0].id);
+    BindTexture(kUnitStirIn, mStirWork.colors[0].id);
     glUniform4fv(p.Loc("uStirRect"), 1, mStirRect);
     for (int i = 0; i < kPressurePasses; i++) {
         bool fromLastFrame = i == 0;
@@ -138,8 +139,8 @@ void PostFxOGL::ProjectStir() {
     int next = 1 - mStirCurrent;
     Program& p = mStirProjectProgram;
     glUseProgram(p.id);
-    BindTexture(kUnitStirPrev, mStirWork.colors[0].id);
-    BindTexture(kUnitStirPrevChurn, mStirWork.colors[1].id);
+    BindTexture(kUnitStirIn, mStirWork.colors[0].id);
+    BindTexture(kUnitStirInChurn, mStirWork.colors[1].id);
     BindTexture(kUnitStirPressure, mStirPressure[0].Color().id);
     glUniform4fv(p.Loc("uStirRect"), 1, mStirRect);
     DrawFullscreen(mStir[next].fbo, kStirMapSize, kStirMapSize);

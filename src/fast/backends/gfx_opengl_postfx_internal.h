@@ -97,12 +97,12 @@ enum PostFxTextureUnit {
     kUnitMistMap = kUnitBloom,
     // The air map, read by the plants and the fog, neither of which reads actors' motion
     kUnitAirMap = kUnitGBufferMotion,
-    // ...and the stir map with it, on units only debug views and the opaque composite read
+    // ...and the stir map with it, on units neither reads anything else from
     kUnitStirMap = kUnitShadowRaw,
     kUnitStirChurn = kUnitKept,
     // The stir map's steps' own
-    kUnitStirPrev = kUnitScene,
-    kUnitStirPrevChurn = kUnitDepth,
+    kUnitStirIn = kUnitScene,
+    kUnitStirInChurn = kUnitDepth,
     kUnitStirPressure = kUnitLight,
     // The temporal passes' own textures, on units their programs read nothing else from
     kUnitTerm0 = kUnitLight,

@@ -183,10 +183,10 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uAirMap", kUnitAirMap },
     { "uStirMap", kUnitStirMap },
     { "uStirChurn", kUnitStirChurn },
-    { "uStirPrev", kUnitStirPrev },
-    { "uStirPrevChurn", kUnitStirPrevChurn },
-    { "uStirWork", kUnitStirPrev },
-    { "uStirWorkChurn", kUnitStirPrevChurn },
+    { "uStirPrev", kUnitStirIn },
+    { "uStirPrevChurn", kUnitStirInChurn },
+    { "uStirWork", kUnitStirIn },
+    { "uStirWorkChurn", kUnitStirInChurn },
     { "uStirPressure", kUnitStirPressure },
 };
 
@@ -555,6 +555,7 @@ struct PostFxWorldPlan {
     float haze;     // Glow around local lights, likewise
     float mistHalo; // More of it where mist hangs around the lights
     bool fogPass;   // Mist, god rays and beams, with the halos, at half resolution
+    bool mistMap;   // The mist and god rays read the mist map (kMistMapFs)
     bool worldPass;
     bool depthOfField;
     bool bloom;
@@ -590,6 +591,7 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
     plan.windowShafts = windowMapsValid && s.windowShaftStrength > 0.0f;
     plan.fogPass = plan.mist > 0.0f || plan.cover > 0.0f || plan.godRays || plan.beams || plan.windowShafts ||
                    s.debugView == POSTFX_DEBUG_FOG;
+    plan.mistMap = plan.fogPass && (plan.mist > 0.0f || plan.godRays);
     plan.worldPass = plan.water || plan.wet || plan.materials || plan.fogPass || plan.haze > 0.0f;
     plan.depthOfField = s.depthOfField;
     plan.bloom = s.bloom && s.bloomStrength > 0.0f;
@@ -2166,6 +2168,8 @@ bool PostFxOGL::EnsureWorldTargets(const FramebufferOGL& target, const PostFxWor
     ensure(mWorldScene, mWidth, mHeight, { target.color_format }, true);
     if (plan.fogPass) {
         ensure(mFog, halfWidth, halfHeight, { GL_RGBA16F }, false);
+    }
+    if (plan.mistMap) {
         ensure(mMistMap, kMistMapSize, kMistMapSize, { GL_RGBA16F }, false);
     }
     if (plan.worldPass || plan.depthOfField) {
@@ -2186,8 +2190,9 @@ bool PostFxOGL::EnsureWorldTargets(const FramebufferOGL& target, const PostFxWor
 }
 
 void PostFxOGL::RunWorldStage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxWorldPlan& plan) {
-    bool ready = Ready(mFinalProgram) && (!plan.fogPass || (Ready(mFogProgram) && Ready(mMistMapProgram))) &&
-                 (!plan.worldPass || Ready(mWorldProgram)) && (!plan.depthOfField || Ready(mDofProgram)) &&
+    bool ready = Ready(mFinalProgram) && (!plan.fogPass || Ready(mFogProgram)) &&
+                 (!plan.mistMap || Ready(mMistMapProgram)) && (!plan.worldPass || Ready(mWorldProgram)) &&
+                 (!plan.depthOfField || Ready(mDofProgram)) &&
                  (!plan.bloom || (Ready(mBloomPrefilterProgram) && Ready(mBloomDownProgram) && Ready(mBloomUpProgram)));
     if (!ready || !EnsureWorldTargets(target, plan)) {
         return;
@@ -2197,7 +2202,10 @@ void PostFxOGL::RunWorldStage(const FramebufferOGL& target, const PostFxFrame& f
     GLuint image = mWorldScene.Color().id;
     GLuint fog = 0;
     if (plan.fogPass) {
-        RunMistMap(frame);
+        UpdateTerrainMap(*frame.params);
+        if (plan.mistMap) {
+            RunMistMap(frame);
+        }
         RunFog(frame, plan);
         fog = SmoothFog(frame);
     }
