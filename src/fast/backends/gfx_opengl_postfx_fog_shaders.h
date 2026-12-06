@@ -110,11 +110,11 @@ void main() {
     floors = vec2(WaterLevel(xz, floors.x), WaterLevel(xz, floors.y));
     // Broad banks drift slower than the wind; the wind combs them into wisps, curled by a slower swirl
     vec2 flow = MistFlow(xz, MIST_DRIFT);
-    float banks = smoothstep(0.3, 0.7, LatticeNoise((xz - flow * MIST_BANK_DRIFT) / 900.0));
+    float banks = smoothstep(0.25, 0.75, LatticeNoise((xz - flow * MIST_BANK_DRIFT) / 900.0));
     vec2 q = xz - flow;
     vec2 curl = vec2(LatticeNoise(q / 520.0 + 3.1), LatticeNoise(q / 520.0 + 71.7)) - 0.5;
     float wisps = LatticeNoise((q + curl * 320.0) / 170.0);
-    float thickness = mix(0.1, 1.9, banks * 0.6 + wisps * 0.4);
+    float thickness = mix(0.2, 1.8, banks * 0.55 + wisps * 0.45);
     fragColor = vec4(floors - uEye.y, thickness, banks);
 }
 )";
@@ -169,7 +169,7 @@ vec3 MistSunLight(vec3 dir) {
 const float MIST_EXTINCTION = 1.0 / 1800.0; // At full density, at the ground
 const float MIST_REFERENCE_HEIGHT = 70.0;   // Mist height the density setting is tuned at
 const float MIST_TOP = 4.6;                 // Mist heights above the ground where the layer has thinned to 1%
-const float MIST_TALLEST_BANK = 1.5;        // Tallest bank, relative to the mist height
+const float MIST_TALLEST_BANK = 1.4;        // Tallest bank, relative to the mist height
 
 // The mist map (kMistMapFs) where a point lies: x = the floor the mist lies on where the point is over it, y = the lower
 // floor under bridges and roofs, z = its thickness, w = where its banks gather
@@ -212,7 +212,7 @@ vec2 MistSpan(vec3 dir, vec2 air) {
 
 // Toward the end of its range the mist thins out instead of stopping at a line
 float MistRangeFade(float t) {
-    return 1.0 - smoothstep(MIST_RANGE * 0.6, MIST_RANGE, t);
+    return 1.0 - smoothstep(MIST_RANGE * 0.85, MIST_RANGE, t);
 }
 
 vec4 MarchMist(vec3 dir, vec2 air, float noise, float atlasTexel) {
@@ -251,7 +251,7 @@ vec4 MarchMist(vec3 dir, vec2 air, float noise, float atlasTexel) {
 // integrated exactly over stretches of the ray, crowded toward the ray's end where the ray meets the ground, along each
 // of which the height over the ground changes evenly.
 const float COVER_RANGE = 6000.0;
-const float COVER_EXTINCTION = 1.0 / 160.0; // At full density, at the ground
+const float COVER_EXTINCTION = 1.0 / 100.0; // At full density, at the ground
 const float COVER_DRIFT = 28.0;            // World units a second the streaks drift
 const float COVER_POOL_DRIFT = 0.25;       // ...and the patches, relative to them
 const float COVER_TALLEST = 1.4;           // Tallest patch, relative to the cover's height
@@ -267,8 +267,8 @@ vec2 CoverShapeAt(vec2 xz) {
     vec2 wind = vec2(dot(q, WIND_DIR.xz), dot(q, vec2(-WIND_DIR.z, WIND_DIR.x)));
     float curl = LatticeNoise(q / 350.0 + 5.3) - 0.5;
     float streaks = LatticeNoise(vec2(wind.x / 240.0, (wind.y + curl * 180.0) / 60.0));
-    float n = smoothstep(0.15, 0.85, streaks * 0.55 + pools * 0.45);
-    return vec2(mix(0.1, 1.9, n), mix(2.0 - COVER_TALLEST, COVER_TALLEST, pools));
+    float n = smoothstep(0.2, 0.8, streaks * 0.55 + pools * 0.45);
+    return vec2(mix(0.05, 1.95, n), mix(2.0 - COVER_TALLEST, COVER_TALLEST, pools));
 }
 
 // Along a stretch of length len whose height over the ground goes evenly from r0 to r1, the integral of the cover's
