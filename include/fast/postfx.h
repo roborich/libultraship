@@ -149,7 +149,9 @@ typedef struct PostFxSettings {
     float mistDrift;     // How fast the mist drifts and swirls with the wind, 1 as tuned, 0 for still
     uint8_t groundCover; // A thin layer of mist lying on the ground, rolling with the wind
     float coverDensity;
-    float coverHeight; // World units it reaches above the ground
+    float coverHeight;       // World units it reaches above the ground
+    float coverFadeDistance; // World units from the player by which it has thinned to coverFar
+    float coverFar;          // Share of it left past there, 1 for as thick everywhere
     float haloStrength;
     float normalMapStrength;
     float specularStrength;    // Highlights and reflections from material maps

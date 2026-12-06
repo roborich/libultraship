@@ -126,6 +126,8 @@ uniform float uMist;           // Scene mist times the density setting
 uniform float uMistHeight;     // How quickly it thins above the ground
 uniform float uCover;          // Ground cover: the scene's times the density setting
 uniform float uCoverHeight;    // How high it reaches above the ground at its thickest
+uniform vec2 uCoverFade;       // Distance from the player by which it has thinned, and the share of it left past there
+uniform vec3 uPlayerPos;
 uniform float uHaze;           // Glow around local lights
 uniform float uMistHalo;       // ...and how much more of it the mist around them adds
 uniform float uGodRayStrength; // 0 when off
@@ -267,6 +269,14 @@ vec2 CoverShapeAt(vec2 xz) {
     return vec2(mix(0.05, 1.95, n), mix(2.0 - COVER_TALLEST, COVER_TALLEST, pools));
 }
 
+// Full around the player out to half the fade distance, thinning to its far share by the fade distance. A look across
+// distant ground passes through far more of the cover than a look down at it nearby, so it can be thick close up without
+// burying the distance.
+float CoverFadeAt(vec2 xz) {
+    float d = distance(xz, uPlayerPos.xz);
+    return mix(1.0, uCoverFade.y, smoothstep(uCoverFade.x * 0.5, uCoverFade.x, d));
+}
+
 // Along a stretch of length len whose height over the ground goes evenly from r0 to r1, the integral of the cover's
 // profile, which falls as (1 - r / top)^2 from 1 at the ground to 0 at its top
 float CoverIntegral(float r0, float r1, float len, float top) {
@@ -317,7 +327,8 @@ vec4 GroundCover(vec3 dir, vec2 air, float atlasTexel) {
             vec3 low = rel < prevRel ? p : prevP;
             vec2 shape = CoverShapeAt(low.xz);
             float top = uCoverHeight * shape.y;
-            float stretch = uCover * COVER_EXTINCTION * shape.x * CoverIntegral(prevRel, rel, len, top);
+            float stretch =
+                uCover * COVER_EXTINCTION * shape.x * CoverFadeAt(low.xz) * CoverIntegral(prevRel, rel, len, top);
             // Lit halfway up the layer
             low.y += top * 0.5 - min(rel, prevRel);
             center += low * stretch;
