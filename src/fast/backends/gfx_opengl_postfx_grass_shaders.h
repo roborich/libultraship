@@ -103,8 +103,9 @@ void main() {
 // path drawn over a grass floor clears the grass under it. Without a growth map, the ground must lie on a grass floor,
 // and its green texels are the grass. With one, any floor will do and the map says where grass grows; the ground's
 // color is weighted by how green it is, a little even where it isn't, so that bare ground's own color is kept and the
-// green around it outweighs it. Town grass and moss have colors of their own, so theirs is only the ground's light.
-// Some scenes grow moss instead of grass where there is no growth map (uUnmappedMoss).
+// green around it outweighs it. Town grass and moss have colors of their own, so theirs is only the ground's light,
+// unless moss takes its surface's color (uMossSurfaceColor). Some scenes grow moss instead of grass where there is no
+// growth map (uUnmappedMoss).
 static const char* kGroundMapFs = R"(
 in vec2 vUv0;
 in vec2 vUv1;
@@ -120,6 +121,7 @@ uniform float uShare;
 uniform vec3 uTint;
 uniform float uOverlay;
 uniform float uUnmappedMoss;
+uniform float uMossSurfaceColor;
 uniform sampler2D uFloors;
 layout(location = 0) out vec4 oColor;
 layout(location = 1) out vec4 oData;
@@ -170,7 +172,8 @@ void main() {
     float grass = Grassiness(albedo);
     float weight = (grows ? mix(mix(GROWTH_COLOR_FLOOR, 1.0, grass), 1.0, ownColors) : grass) * cover;
     // Plants with colors of their own keep only the light: the tint the textures are multiplied by, and the shade
-    vec3 surface = mix(albedo, uTint, ownColors);
+    float lightOnly = shares.x + (uMossSurfaceColor > 0.5 ? 0.0 : shares.y);
+    vec3 surface = mix(albedo, uTint, lightOnly);
     oColor = vec4(surface * vShade * weight, cover);
     // An overlay's alpha is what it blends by; its own isn't kept
     oData = vec4(vHeight, weight, growth.x * cover, overlay ? cover : (grows ? 1.0 : 0.0));
@@ -812,6 +815,7 @@ bool MossClumpCell(int square, vec2 cellKey, out vec3 chances) {
 static const char* kMossVs = R"(
 uniform vec2 uMoss; // Coverage and size
 uniform float uMossWind;
+uniform float uMossSurfaceColor;
 
 // Plants near a clump's edge shrink to this
 const float CLUMP_RIM_SIZE = 0.55;
@@ -834,10 +838,14 @@ const int MOSS_NOTCH = 3;
 const vec2 MOSS_LEAN = vec2(0.25, 0.7);
 const float MOSS_TWIST = 1.2;
 // The greens of Great Bay Coast's grass, its light and its middle, half the blades one and half the other, lit as the
-// surface under them is. Blades darken toward their base and lean yellow toward their tips.
+// surface under them is. Blades darken toward their base and lean yellow toward their tips. Moss that takes its
+// surface's color (uMossSurfaceColor, its color then given with the light) keeps only the greens' brightnesses, and its
+// tips lighten without yellowing.
 const vec3 MOSS_TONES[2] = vec3[2](vec3(90.0, 110.0, 54.0) / 255.0, vec3(63.0, 81.0, 31.0) / 255.0);
+const float MOSS_SURFACE_TONES[2] = float[2](1.0, 0.72);
 const float MOSS_BASE_SHADE = 0.6;
 const vec3 MOSS_TIP_TINT = vec3(1.15, 1.1, 0.75);
+const vec3 MOSS_SURFACE_TIP_TINT = vec3(1.1);
 
 void MossBlade(vec3 root, vec3 n, vec3 light, vec2 seed, vec4 clumpHash, int blade, float size) {
     vec4 h = Hash4(seed * 1.37 + float(blade) * 17.13);
@@ -866,9 +874,12 @@ void MossBlade(vec3 root, vec3 n, vec3 light, vec2 seed, vec4 clumpHash, int bla
     vec3 tangent = normalize(dir + bend * 2.0 * shape.x);
 
     float shade = mix(MOSS_BASE_SHADE, 1.0, shape.x) * (0.9 + 0.2 * h.x);
-    vec3 tint = mix(vec3(1.0), MOSS_TIP_TINT, shape.x * shape.x);
+    bool surfaceColor = uMossSurfaceColor > 0.5;
+    int toneIndex = int(r.z < 0.5);
+    vec3 tone = surfaceColor ? vec3(MOSS_SURFACE_TONES[toneIndex]) : MOSS_TONES[toneIndex];
+    vec3 tint = mix(vec3(1.0), surfaceColor ? MOSS_SURFACE_TIP_TINT : MOSS_TIP_TINT, shape.x * shape.x);
     float side = clamp(shape.y / MOSS_SHAPE[BLADE_POINTS - 1].y, -1.0, 1.0);
-    Emit(pos, light * MOSS_TONES[int(r.z < 0.5)] * tint * shade, LeafNormal(across, tangent, side, pos, n, 0.4));
+    Emit(pos, light * tone * tint * shade, LeafNormal(across, tangent, side, pos, n, 0.4));
 }
 
 // Whether a plant grows, where its clumps let it grow at the lowest chances in clumpChances (as MossClumpChances gives

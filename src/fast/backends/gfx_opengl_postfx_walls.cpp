@@ -282,7 +282,7 @@ void PostFxOGL::DrawWallPlants(const FramebufferOGL& target, const PostFxFrame& 
         SetSurfaceLightUniforms(mWallMossProgram, frame);
         BindMossClumps(mWallMossProgram);
         DrawPlantInstances(mWallMossProgram, frame.wallBatches, mWallMoss, kMossLeaves * kGrassBladeVerts,
-                           kGrassClumpsPerInstance, false);
+                           kGrassClumpsPerInstance, s.mossSurfaceColor != 0);
     }
     if (!mWallVines.clumps.empty()) {
         SetPlantUniforms(mWallVinesProgram, frame, vines.reach);
@@ -337,7 +337,7 @@ void PostFxOGL::SetSurfaceLightUniforms(Program& p, const PostFxFrame& frame) {
 }
 
 // The program's uniforms are set; its instances go to the bound buffer and draw a batch at a time. Plants that take
-// their surface's colors (grass on walls) read its textures.
+// their surface's colors (grass on walls, and moss set to) read its textures.
 void PostFxOGL::DrawPlantInstances(Program& p, const PostFxGroundBatch* batches, const PlantInstances& instances,
                                    int clumpVerts, int clumpsPerInstance, bool surfaceColors) {
     glUniform1i(p.Loc("uClumpVerts"), clumpVerts);

@@ -50,7 +50,7 @@ const char* WallMossVs() {
     static const std::string source = std::string(PostFxShaders::kPlantHash) + PostFxShaders::kPlantVsBase +
                                       PostFxShaders::kGrowthCodes + PostFxShaders::kMossClumpMapRead +
                                       PostFxShaders::kMossVs + PostFxShaders::kPlacedPlantsVs +
-                                      PostFxShaders::kWallMossVsMain;
+                                      PostFxShaders::kWallColorVs + PostFxShaders::kWallMossVsMain;
     return source.c_str();
 }
 
@@ -58,7 +58,7 @@ const char* WallGrassVs() {
     static const std::string source = std::string(PostFxShaders::kPlantHash) + PostFxShaders::kPlantVsBase +
                                       PostFxShaders::kGrowthCodes + PostFxShaders::kGroundMapRead +
                                       PostFxShaders::kGrassBladeVs + PostFxShaders::kPlacedPlantsVs +
-                                      PostFxShaders::kWallGrassVsMain;
+                                      PostFxShaders::kWallColorVs + PostFxShaders::kWallGrassVsMain;
     return source.c_str();
 }
 

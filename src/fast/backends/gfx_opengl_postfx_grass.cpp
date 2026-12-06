@@ -389,6 +389,7 @@ void PostFxOGL::DrawGroundBatches(const PostFxFrame& frame, bool overlays) {
         glUniform1f(p.Loc("uHasTex1"), m.textures[1] != 0 ? 1.0f : 0.0f);
         glUniform1f(p.Loc("uOverlay"), m.overlay ? 1.0f : 0.0f);
         glUniform1f(p.Loc("uUnmappedMoss"), frame.params->unmappedMoss ? 1.0f : 0.0f);
+        glUniform1f(p.Loc("uMossSurfaceColor"), frame.params->settings.mossSurfaceColor ? 1.0f : 0.0f);
         glDrawArrays(GL_TRIANGLES, (GLint)batch.firstVert, (GLsizei)batch.vertCount);
     }
 }
@@ -546,6 +547,7 @@ void PostFxOGL::SetMossUniforms(Program& p, const PostFxFrame& frame) {
     const PostFxSettings& s = frame.params->settings;
     glUniform2f(p.Loc("uMoss"), std::clamp(s.mossCoverage, 0.0f, 1.0f), s.mossSize);
     glUniform1f(p.Loc("uMossWind"), s.mossWind);
+    glUniform1f(p.Loc("uMossSurfaceColor"), s.mossSurfaceColor ? 1.0f : 0.0f);
 }
 
 void PostFxOGL::SetGroundMossUniforms(Program& p, const PostFxFrame& frame) {

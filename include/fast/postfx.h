@@ -167,6 +167,7 @@ typedef struct PostFxSettings {
     float mossSpacing;         // World units between neighbouring plants
     float mossSize;            // World units its blades stand
     float mossWind;            // How far the wind sways its blades, 0 for still
+    uint8_t mossSurfaceColor;  // Moss takes the color of the surface it grows on instead of greens of its own
     uint8_t vines;             // Vines climbing walls where growth maps ask
     float vineDistance;        // World units from the camera that they reach
     float vineDensity;         // Share of the spots where growth maps ask for vines that root one, 0 to 1

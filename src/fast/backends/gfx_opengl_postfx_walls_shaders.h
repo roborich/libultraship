@@ -133,6 +133,30 @@ float WallAmount(PlantSpot spot, int kind) {
 }
 )";
 
+// The colors of walls under plants that take them (grass, and moss that takes its surface's color), from the textures
+// their batches bind
+static const char* kWallColorVs = R"(
+uniform sampler2D uGroundTex0;
+uniform sampler2D uGroundTex1;
+uniform float uHasTex1;
+
+// Texels around a spot, as a share of its texture, whose color its blades average
+const float COLOR_SPREAD = 0.006;
+
+vec4 WallTexel(sampler2D tex, vec2 uv) {
+    vec2 d = vec2(COLOR_SPREAD, -COLOR_SPREAD);
+    return 0.25 * (textureLod(tex, uv + d.xx, 0.0) + textureLod(tex, uv + d.xy, 0.0) +
+                   textureLod(tex, uv + d.yx, 0.0) + textureLod(tex, uv + d.yy, 0.0));
+}
+
+// The wall's own color around the spot, mixed as its textures are, in the light plants there take
+vec3 WallColor(PlantSpot spot) {
+    vec3 t0 = WallTexel(uGroundTex0, spot.uv0).rgb;
+    vec3 t1 = uHasTex1 > 0.5 ? WallTexel(uGroundTex1, spot.uv1).rgb : t0;
+    return mix(t0, t1, uShare) * spot.light;
+}
+)";
+
 // Moss on walls
 static const char* kWallMossVsMain = R"(
 
@@ -168,8 +192,9 @@ void main() {
         Collapse();
         return;
     }
-    MossBlade(spot.root, spot.normal, spot.light, spot.seed, spot.hash, (gl_VertexID % uClumpVerts) / BLADE_VERTS,
-             size * reachFade);
+    vec3 color = uMossSurfaceColor > 0.5 ? WallColor(spot) : spot.light;
+    MossBlade(spot.root, spot.normal, color, spot.seed, spot.hash, (gl_VertexID % uClumpVerts) / BLADE_VERTS,
+              size * reachFade);
 }
 )";
 
@@ -179,31 +204,13 @@ void main() {
 // light plants there take.
 static const char* kWallGrassVsMain = R"(
 uniform float uHasGroundMap;
-uniform sampler2D uGroundTex0;
-uniform sampler2D uGroundTex1;
-uniform float uHasTex1;
 
 // Blades on walls take their wall's sun shadows by leaning their normals this far toward its, as moss does
 const float WALL_SHARE = 0.6;
 // ...and those shadowed as the ground's grass is, as far as it does
 const float GROUND_SHARE = 0.8;
-// Texels around a spot, as a share of its texture, whose color its blades average
-const float COLOR_SPREAD = 0.006;
 // How far behind a wall's face the ground on its top is looked for
 const float TOP_PROBE = 4.0;
-
-vec4 WallTexel(sampler2D tex, vec2 uv) {
-    vec2 d = vec2(COLOR_SPREAD, -COLOR_SPREAD);
-    return 0.25 * (textureLod(tex, uv + d.xx, 0.0) + textureLod(tex, uv + d.xy, 0.0) +
-                   textureLod(tex, uv + d.yx, 0.0) + textureLod(tex, uv + d.yy, 0.0));
-}
-
-// The wall's own color around the spot, mixed as its textures are, in the light plants there take
-vec3 WallColor(PlantSpot spot) {
-    vec3 t0 = WallTexel(uGroundTex0, spot.uv0).rgb;
-    vec3 t1 = uHasTex1 > 0.5 ? WallTexel(uGroundTex1, spot.uv1).rgb : t0;
-    return mix(t0, t1, uShare) * spot.light;
-}
 
 // The wind along the wall, so it never carries blades into it
 vec3 WindAlong(vec3 base, vec3 normal) {
