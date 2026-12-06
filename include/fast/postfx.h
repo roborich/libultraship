@@ -152,6 +152,8 @@ typedef struct PostFxSettings {
     float coverHeight;       // World units it reaches above the ground
     float coverFadeDistance; // World units from the camera over which it fades in, from coverNear to its full look
     float coverNear;         // Share of its full look at the camera, 1 for no fade
+    uint8_t stirAir;         // Link stirs the air he moves through: the mist, the ground cover and the plants follow
+    float stirStrength;      // How hard he stirs it, 1 as tuned
     float haloStrength;
     float normalMapStrength;
     float specularStrength;    // Highlights and reflections from material maps
@@ -252,6 +254,17 @@ typedef struct PostFxSky {
     PostFxBeam beams[POSTFX_MAX_BEAMS];
 } PostFxSky;
 
+// What Link does to the air around him this game tick: he pushes it aside as he moves, and his blade sweeps it along
+typedef struct PostFxStir {
+    float pos[3];          // His feet
+    float vel[3];          // World units a second, over the last tick
+    float radius;          // World units around him that his body pushes the air
+    float floorY;          // The floor under him
+    uint8_t swinging;      // His blade swept from bladeFrom to bladeTo over the last tick
+    float bladeFrom[2][3]; // Base, then tip
+    float bladeTo[2][3];
+} PostFxStir;
+
 typedef struct PostFxParams {
     // Mtx* used for the main camera's projection and viewing matrices this frame. Resolved through the frame
     // interpolation replacements so the post passes match the geometry exactly.
@@ -280,6 +293,7 @@ typedef struct PostFxParams {
     const char* const* flowerTextures;
     int32_t numFlowerTextures;
     float playerPos[3]; // Where blades of grass bend away from
+    PostFxStir stir;
 
     float lightDir[3]; // Unit vector pointing toward the sun/moon, world space
     float lightColor[3];

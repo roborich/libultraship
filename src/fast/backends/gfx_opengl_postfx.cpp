@@ -181,6 +181,13 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uTerrainMap", kUnitTerrain },
     { "uMistMap", kUnitMistMap },
     { "uAirMap", kUnitAirMap },
+    { "uStirMap", kUnitStirMap },
+    { "uStirChurn", kUnitStirChurn },
+    { "uStirPrev", kUnitStirPrev },
+    { "uStirPrevChurn", kUnitStirPrevChurn },
+    { "uStirWork", kUnitStirPrev },
+    { "uStirWorkChurn", kUnitStirPrevChurn },
+    { "uStirPressure", kUnitStirPressure },
 };
 
 constexpr int kMinShadowMapSize = 512;
@@ -657,6 +664,9 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mMistMapProgram{ "mist_map", PostFxShaders::kFullscreenVs, PostFxShaders::kMistMapFs,
                        kCore | kWater | kAir | kMist, FogShaderDefines() },
       mAirMapProgram{ "air_map", PostFxShaders::kFullscreenVs, PostFxShaders::kAirMapFs, 0, WindShaderDefines() },
+      mStirAdvectProgram{ "stir_advect", PostFxShaders::kFullscreenVs, PostFxShaders::kStirAdvectFs, 0 },
+      mStirPressureProgram{ "stir_pressure", PostFxShaders::kFullscreenVs, PostFxShaders::kStirPressureFs, 0 },
+      mStirProjectProgram{ "stir_project", PostFxShaders::kFullscreenVs, PostFxShaders::kStirProjectFs, 0 },
       mWorldProgram{ "world", PostFxShaders::kFullscreenVs, PostFxShaders::kWorldFs,
                      kCore | kShadows | kLights | kGBuffer | kWater },
       mDofProgram{ "dof", PostFxShaders::kFullscreenVs, PostFxShaders::kDofFs, kCore },
@@ -697,6 +707,9 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                  &mFogProgram,
                  &mMistMapProgram,
                  &mAirMapProgram,
+                 &mStirAdvectProgram,
+                 &mStirPressureProgram,
+                 &mStirProjectProgram,
                  &mWorldProgram,
                  &mDofProgram,
                  &mBloomPrefilterProgram,
@@ -1202,8 +1215,10 @@ void PostFxOGL::ReleaseIdleTargets() {
         }
     };
     for (Target* t :
-         { &mOpaqueScene, &mWorldScene, &mLighting, &mLit, &mFog, &mMistMap, &mAirMap, &mPingA, &mPingB, &mGroundMap,
-           &mFloorMap, &mCornerMap, &mMossClumpMap, &mLeafClaims, &mLeafKeep, &mOpaqueCopy, &mGraded, &mAntiAliased }) {
+         { &mOpaqueScene,     &mWorldScene,     &mLighting,  &mLit,         &mFog,       &mMistMap,      &mAirMap,
+           &mPingA,           &mPingB,          &mGroundMap, &mFloorMap,    &mCornerMap, &mMossClumpMap, &mLeafClaims,
+           &mLeafKeep,        &mOpaqueCopy,     &mGraded,    &mAntiAliased, &mStir[0],   &mStir[1],      &mStirWork,
+           &mStirPressure[0], &mStirPressure[1] }) {
         release(*t);
     }
     for (Target& t : mBloomChain) {

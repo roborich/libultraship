@@ -97,6 +97,13 @@ enum PostFxTextureUnit {
     kUnitMistMap = kUnitBloom,
     // The air map, read by the plants and the fog, neither of which reads actors' motion
     kUnitAirMap = kUnitGBufferMotion,
+    // ...and the stir map with it, on units only debug views and the opaque composite read
+    kUnitStirMap = kUnitShadowRaw,
+    kUnitStirChurn = kUnitKept,
+    // The stir map's steps' own
+    kUnitStirPrev = kUnitScene,
+    kUnitStirPrevChurn = kUnitDepth,
+    kUnitStirPressure = kUnitLight,
     // The temporal passes' own textures, on units their programs read nothing else from
     kUnitTerm0 = kUnitLight,
     kUnitTerm1 = kUnitBounce,
@@ -131,6 +138,9 @@ constexpr int kAirMapSize = 512;
 // A map of size texels a side reaching range from the eye, on whole texels of the world: world x and z of its corner,
 // world units a texel, 1 / its size in world units
 void MapRectAround(const float eye[3], float range, int size, float rect[4]);
+// World units from Link that the stir map reaches, and its texels along a side
+constexpr float kStirRange = 400.0f;
+constexpr int kStirMapSize = 160;
 // The wind, and how far the mist reaches
 const char* FogShaderDefines();
 // World units from the camera that the mist reaches, and its map with it, and the map's texels along a side

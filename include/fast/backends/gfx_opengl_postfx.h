@@ -285,6 +285,13 @@ class PostFxOGL final : public PostFxBackend {
     void StepAir(const PostFxFrame& frame, bool wanted);
     void DrawAirMap(const PostFxFrame& frame);
     void SetAirUniforms(Program& p);
+    // Link stirring the air around him, in gfx_opengl_postfx_stir.cpp
+    void StepStir(const PostFxFrame& frame, bool wanted);
+    bool EnsureStirTargets();
+    void AdvectStir(const PostFxFrame& frame, float dt, const float prevRect[4]);
+    void SolveStirPressure(const float prevRect[4]);
+    void ProjectStir();
+    void SetStirUniforms(Program& p);
     // Grass and moss grown from the ground map, in gfx_opengl_postfx_grass.cpp
     bool EnsureGroundTargets();
     bool DrawGrassCorners(const PostFxFrame& frame);
@@ -407,6 +414,9 @@ class PostFxOGL final : public PostFxBackend {
     Program mFogProgram;
     Program mMistMapProgram;
     Program mAirMapProgram;
+    Program mStirAdvectProgram;
+    Program mStirPressureProgram;
+    Program mStirProjectProgram;
     Program mWorldProgram;
     Program mDofProgram;
     Program mBloomPrefilterProgram;
@@ -432,7 +442,7 @@ class PostFxOGL final : public PostFxBackend {
     Program mTaaProgram;
     Program mFxaaProgram;
     Program mSharpenProgram;
-    std::array<Program*, 36> mPrograms;
+    std::array<Program*, 39> mPrograms;
 
     GLuint mVao = 0;
     Texture mNoise;
@@ -469,6 +479,17 @@ class PostFxOGL final : public PostFxBackend {
     Target mAirMap;             // The air around the camera from above (kAirMapFs), drawn at each world's end
     float mAirMapRect[4] = {};  // As mMistMapRect
     float mAirTime = 0.0f;      // Seconds, as Seconds() gives them, that the air map was drawn for
+    // The stir map around Link (kStirAdvectFs): its state and churn, taking turns frame to frame, mStir[mStirCurrent]
+    // holding the latest; the step's own targets, the pressure ending in mStirPressure[0]; where it lies, when it
+    // stepped and when Link last stirred it; whether it holds anything
+    std::array<Target, 2> mStir;
+    int mStirCurrent = 0;
+    Target mStirWork;
+    std::array<Target, 2> mStirPressure;
+    float mStirRect[4] = {};
+    float mStirTime = 0.0f;
+    float mStirredAt = -1e9f;
+    bool mStirValid = false;
     Target mPingA, mPingB;
     // The lighting terms and the fog, each blended with its last frames'; the image TAA gathered over the last frames
     History mLightingHistory;

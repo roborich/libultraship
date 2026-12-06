@@ -90,22 +90,44 @@ void PostFxDevTools::EndStage(PostFxOGL& fx, const FramebufferOGL& target, const
     }
 }
 
+PostFxDevTools::TimerId PostFxDevTools::PassTimer(Pass pass) {
+    switch (pass) {
+        case kGrassPass:
+            return kGrassTimer;
+        case kGroundMapPass:
+            return kGroundMapTimer;
+        default:
+            return kAirTimer;
+    }
+}
+
+const char* PostFxDevTools::PassName(Pass pass) {
+    switch (pass) {
+        case kGrassPass:
+            return "grass";
+        case kGroundMapPass:
+            return "ground map";
+        default:
+            return "air";
+    }
+}
+
 void PostFxDevTools::BeginPass(Pass pass) {
     if (mCaptureDir.empty()) {
         return;
     }
     for (int i = 0; i < kMaxPendingErrors && glGetError() != GL_NO_ERROR; i++) {}
-    BeginTiming(mTimers[pass == kGrassPass ? kGrassTimer : kGroundMapTimer]);
+    BeginTiming(mTimers[PassTimer(pass)]);
 }
 
 void PostFxDevTools::EndPass(Pass pass) {
     if (mCaptureDir.empty()) {
         return;
     }
-    EndTiming(mTimers[pass == kGrassPass ? kGrassTimer : kGroundMapTimer]);
+    EndTiming(mTimers[PassTimer(pass)]);
     GLenum err = glGetError();
     if (err != GL_NO_ERROR && mErrorsReported++ < kMaxErrorsReported) {
-        SPDLOG_ERROR("PostFx: GL error 0x{:x} in the {} pass", err, pass == kGrassPass ? "grass" : "ground map");
+        SPDLOG_ERROR("PostFx: GL error 0x{:x} in the {} pass", err, PassName(pass));
     }
 }
 
@@ -179,11 +201,11 @@ void PostFxDevTools::LogTimings() {
     }
     auto now = std::chrono::steady_clock::now();
     double seconds = std::chrono::duration<double>(now - mLastReport).count();
-    SPDLOG_INFO(
-        "PostFx: opaque stage {:.2f} ms, world stage {:.2f} ms, grass {:.2f} ms, ground map {:.2f} ms (GPU avg over "
-        "{} frames), {:.0f} fps",
-        AverageMs(kOpaqueTimer), AverageMs(kWorldTimer), AverageMs(kGrassTimer), AverageMs(kGroundMapTimer),
-        mTimers[kOpaqueTimer].samples, mFramesSinceReport / std::max(seconds, 1e-6));
+    SPDLOG_INFO("PostFx: opaque stage {:.2f} ms, world stage {:.2f} ms, grass {:.2f} ms, ground map {:.2f} ms, air "
+                "{:.2f} ms (GPU "
+                "avg over {} frames), {:.0f} fps",
+                AverageMs(kOpaqueTimer), AverageMs(kWorldTimer), AverageMs(kGrassTimer), AverageMs(kGroundMapTimer),
+                AverageMs(kAirTimer), mTimers[kOpaqueTimer].samples, mFramesSinceReport / std::max(seconds, 1e-6));
     mLastReport = now;
     mFramesSinceReport = 0;
     for (StageTimer& timer : mTimers) {

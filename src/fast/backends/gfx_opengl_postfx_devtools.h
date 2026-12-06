@@ -22,13 +22,15 @@ class PostFxDevTools {
     void ReloadChangedShaders(PostFxOGL& fx);
     void BeginStage(int stage);
     void EndStage(PostFxOGL& fx, const FramebufferOGL& target, const PostFxFrame& frame);
-    // Passes run apart from the stages: grass before the opaque one, its ground map after the world one
-    enum Pass { kGrassPass, kGroundMapPass };
+    // Passes run apart from the stages: grass before the opaque one, its ground map and the air after the world one
+    enum Pass { kGrassPass, kGroundMapPass, kAirPass };
     void BeginPass(Pass pass);
     void EndPass(Pass pass);
 
   private:
-    enum TimerId { kOpaqueTimer, kWorldTimer, kGrassTimer, kGroundMapTimer, kTimerCount };
+    enum TimerId { kOpaqueTimer, kWorldTimer, kGrassTimer, kGroundMapTimer, kAirTimer, kTimerCount };
+    static TimerId PassTimer(Pass pass);
+    static const char* PassName(Pass pass);
     struct StageTimer {
         GLuint query = 0;
         bool running = false;

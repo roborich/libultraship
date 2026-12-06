@@ -1,6 +1,7 @@
 #ifdef ENABLE_OPENGL
 
 #include "fast/backends/gfx_opengl_postfx.h"
+#include "gfx_opengl_postfx_devtools.h"
 #include "gfx_opengl_postfx_internal.h"
 
 #include <cmath>
@@ -29,15 +30,22 @@ void MapRectAround(const float eye[3], float range, int size, float rect[4]) {
 }
 
 // The air steps once a world, at the end of it, for the next one: its plants, on the GPU and the CPU (PostFxTime), and
-// its mist all move with the same air
+// its mist all move with the same air, and with Link's stirring of it
 void PostFxOGL::StepAir(const PostFxFrame& frame, bool wanted) {
     mAirTime = Seconds();
-    if (!wanted || !Ready(mAirMapProgram)) {
+    if (!wanted) {
+        StepStir(frame, false);
         return;
     }
     SavedState saved = SaveState();
+    mDevTools->BeginPass(PostFxDevTools::kAirPass);
     EnsureQuad();
-    DrawAirMap(frame);
+    SetPassState();
+    if (Ready(mAirMapProgram)) {
+        DrawAirMap(frame);
+    }
+    StepStir(frame, true);
+    mDevTools->EndPass(PostFxDevTools::kAirPass);
     RestoreState(saved);
 }
 
@@ -50,7 +58,6 @@ void PostFxOGL::DrawAirMap(const PostFxFrame& frame) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     MapRectAround(frame.eye, kAirRange, kAirMapSize, mAirMapRect);
-    SetPassState();
     Program& p = mAirMapProgram;
     glUseProgram(p.id);
     glUniform4fv(p.Loc("uAirRect"), 1, mAirMapRect);
@@ -65,6 +72,7 @@ void PostFxOGL::SetAirUniforms(Program& p) {
     glUniform4fv(p.Loc("uAirRect"), 1, mAirMapRect);
     const float drift = kPostFxWindSpeed * mAirTime;
     glUniform2f(p.Loc("uAirDrift"), kPostFxWindDir[0] * drift, kPostFxWindDir[2] * drift);
+    SetStirUniforms(p);
 }
 
 } // namespace Fast

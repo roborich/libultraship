@@ -64,10 +64,11 @@ float CoverFloor(vec3 p) {
     return WaterOver(p, p.y >= t.x - FLOOR_MARGIN ? t.x + uCoverCanopy * t.w : t.y);
 }
 
-// How far the air has carried mist that moves at a share of its speed. Each layer's shapes drift at their own share,
-// and the gusts that bend the grass hurry all of them along as they pass.
-vec2 MistCarried(vec2 xz, float share) {
-    return AirAt(xz).carried * (share * uMistDrift);
+// How far the wind has carried mist that moves at a share of its speed. Each layer's shapes drift at their own share,
+// and the gusts that bend the grass hurry all of them along as they pass. Link's stirring sweeps them on top of that
+// (Air.swept), whatever their share.
+vec2 MistCarried(Air air, float share) {
+    return air.carried * (share * uMistDrift);
 }
 )";
 
@@ -82,6 +83,7 @@ out vec4 fragColor;
 
 const float MIST_SHARE = 0.15;     // Share of the air's speed the wisps drift at
 const float MIST_BANK_DRIFT = 0.5; // ...and the banks, relative to them
+const float MIST_CHURN_THIN = 0.5; // Where Link has stirred the air all the way up, the mist is this much thinner
 
 // Water lifts the floors where it lies over them
 float WaterLevel(vec2 xz, float ground) {
@@ -105,12 +107,13 @@ void main() {
     }
     floors = vec2(WaterLevel(xz, floors.x), WaterLevel(xz, floors.y));
     // Broad banks drift slower than the wind; the wind combs them into wisps, curled by a slower swirl
-    vec2 flow = MistCarried(xz, MIST_SHARE);
-    float banks = smoothstep(0.25, 0.75, LatticeNoise((xz - flow * MIST_BANK_DRIFT) / 900.0));
-    vec2 q = xz - flow;
+    Air air = AirAt(xz);
+    vec2 flow = MistCarried(air, MIST_SHARE);
+    float banks = smoothstep(0.25, 0.75, LatticeNoise((xz - flow * MIST_BANK_DRIFT - air.swept) / 900.0));
+    vec2 q = xz - flow - air.swept;
     vec2 curl = vec2(LatticeNoise(q / 520.0 + 3.1), LatticeNoise(q / 520.0 + 71.7)) - 0.5;
     float wisps = LatticeNoise((q + curl * 320.0) / 170.0);
-    float thickness = mix(0.2, 1.8, banks * 0.55 + wisps * 0.45);
+    float thickness = mix(0.2, 1.8, banks * 0.55 + wisps * 0.45) / (1.0 + MIST_CHURN_THIN * air.churn);
     fragColor = vec4(floors - uEye.y, thickness, banks);
 }
 )";
@@ -252,20 +255,32 @@ const float COVER_EXTINCTION = 1.0 / 100.0; // At full density, at the ground
 const float COVER_SHARE = 0.5;             // Share of the air's speed the streaks drift at
 const float COVER_POOL_DRIFT = 0.25;       // ...and the patches, relative to them
 const float COVER_TALLEST = 1.4;           // Tallest patch, relative to the cover's height
+// Where Link has stirred it all the way up, the cover is kicked up this many times taller and thinned out this many
+// times, mostly into the clear air above it, so that he leaves a clearing in it that fills back in. What is left of it
+// there is torn into wisps (COVER_WISP_SIZE world units across) that his swirls twist as they turn.
+const float COVER_CHURN_LIFT = 1.0;
+const float COVER_CHURN_THIN = 12.0;
+const float COVER_WISP_SIZE = 30.0;
 const int COVER_POINTS = 5;
 const float COVER_ALONG[COVER_POINTS] = float[](0.0, 0.6, 0.87, 0.97, 1.0);
 
 // x = density, about 1 on average, y = height, relative to the setting
 vec2 CoverShapeAt(vec2 xz) {
-    vec2 flow = MistCarried(xz, COVER_SHARE);
-    float pools = LatticeNoise((xz - flow * COVER_POOL_DRIFT) / 700.0 + 9.1);
-    vec2 q = xz - flow;
+    Air air = AirAt(xz);
+    vec2 flow = MistCarried(air, COVER_SHARE);
+    float pools = LatticeNoise((xz - flow * COVER_POOL_DRIFT - air.swept) / 700.0 + 9.1);
+    vec2 q = xz - flow - air.swept;
     // Streaks are drawn out along the wind and bent by a slower curl
     vec2 wind = vec2(dot(q, WIND_DIR.xz), dot(q, vec2(-WIND_DIR.z, WIND_DIR.x)));
     float curl = LatticeNoise(q / 350.0 + 5.3) - 0.5;
     float streaks = LatticeNoise(vec2(wind.x / 240.0, (wind.y + curl * 180.0) / 60.0));
     float n = smoothstep(0.2, 0.8, streaks * 0.55 + pools * 0.45);
-    return vec2(mix(0.05, 1.95, n), mix(2.0 - COVER_TALLEST, COVER_TALLEST, pools));
+    float density = mix(0.05, 1.95, n);
+    if (air.churn > 0.01) {
+        float wisps = LatticeNoise(q / COVER_WISP_SIZE + 17.3);
+        density *= mix(1.0, wisps * 2.0, min(air.churn * 2.0, 1.0)) / (1.0 + COVER_CHURN_THIN * air.churn);
+    }
+    return vec2(density, mix(2.0 - COVER_TALLEST, COVER_TALLEST, pools) * (1.0 + COVER_CHURN_LIFT * air.churn));
 }
 
 // A look across distant ground passes through far more of the cover than a look down at it nearby, so left alone it
@@ -313,7 +328,7 @@ vec4 GroundCover(vec3 dir, vec2 air, float atlasTexel) {
     if (end <= start) {
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
-    float tallest = uCoverHeight * COVER_TALLEST;
+    float tallest = uCoverHeight * COVER_TALLEST * (1.0 + COVER_CHURN_LIFT);
     float depth = 0.0;
     vec3 center = vec3(0.0);
     float prevT = start;
