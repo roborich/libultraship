@@ -245,8 +245,10 @@ const float COVER_SHARE = 0.5;             // Share of the air's speed the strea
 const float COVER_POOL_DRIFT = 0.25;       // ...and the patches, relative to them
 const float COVER_TALLEST = 1.4;           // Tallest patch, relative to the cover's height
 // Where Link has stirred it all the way up, the cover is kicked up this many times taller and thinned out this many
-// times, mostly into the clear air above it, so that he leaves a clearing in it that fills back in. What is left of it
-// there is torn into wisps (COVER_WISP_SIZE world units across) that his swirls twist as they turn.
+// times, mostly into the clear air above it, so that he leaves a clearing in it that fills back in. It thins with the
+// churn squared, so the faint churn at the clearing's edge and at the end of his wake hardly shows: the clearing keeps
+// to where he walks and fills back in soon after. What is left of it there is torn into wisps (COVER_WISP_SIZE world
+// units across) that his swirls twist as they turn.
 const float COVER_CHURN_LIFT = 1.0;
 const float COVER_CHURN_THIN = 12.0;
 const float COVER_WISP_SIZE = 30.0;
@@ -267,7 +269,7 @@ vec2 CoverShapeAt(vec2 xz) {
     float density = mix(0.05, 1.95, n);
     if (air.churn > 0.01) {
         float wisps = LatticeNoise(q / COVER_WISP_SIZE + 17.3);
-        density *= mix(1.0, wisps * 2.0, min(air.churn * 2.0, 1.0)) / (1.0 + COVER_CHURN_THIN * air.churn);
+        density *= mix(1.0, wisps * 2.0, min(air.churn * 2.0, 1.0)) / (1.0 + COVER_CHURN_THIN * air.churn * air.churn);
     }
     return vec2(density, mix(2.0 - COVER_TALLEST, COVER_TALLEST, pools) * (1.0 + COVER_CHURN_LIFT * air.churn));
 }
