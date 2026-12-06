@@ -54,14 +54,54 @@ float WaterOver(vec2 xz, float ground, float top) {
     return ground;
 }
 
+const float NO_FLOOR = -1e9;
+const float COVER_LEDGE = 40.0; // Neighboring texels' floors this far apart in height are a ledge, not a slope
+
+// The terrain map's four texels around texel coordinate c + 1, in textureGather's order: (0, 1), (1, 1), (1, 0),
+// (0, 0).
+// x = the highest floors, y = the lowest, z = the grass shares (PostFxTerrainMap::kNoFloor where no floor lies).
+mat3x4 TerrainQuad(vec2 c) {
+#ifdef GL_ES
+    ivec2 last = textureSize(uTerrainMap, 0) - 1;
+    ivec2 i = ivec2(c);
+    vec4 a = texelFetch(uTerrainMap, clamp(i + ivec2(0, 1), ivec2(0), last), 0);
+    vec4 b = texelFetch(uTerrainMap, clamp(i + ivec2(1, 1), ivec2(0), last), 0);
+    vec4 d = texelFetch(uTerrainMap, clamp(i + ivec2(1, 0), ivec2(0), last), 0);
+    vec4 e = texelFetch(uTerrainMap, clamp(i, ivec2(0), last), 0);
+    return mat3x4(vec4(a.x, b.x, d.x, e.x), vec4(a.y, b.y, d.y, e.y), vec4(a.w, b.w, d.w, e.w));
+#else
+    vec2 uv = (c + 1.0) / vec2(textureSize(uTerrainMap, 0));
+    return mat3x4(textureGather(uTerrainMap, uv, 0), textureGather(uTerrainMap, uv, 1),
+                  textureGather(uTerrainMap, uv, 3));
+#endif
+}
+
 // What the ground cover lies on under a point: the ground, or the top of the grass where grass grows. The grass is
-// only drawn so far out, and past it the cover lies as high as on the grass, which hides where it ends.
+// only drawn so far out, and past it the cover lies as high as on the grass, which hides where it ends. Each of the
+// four texels around the point offers the floor under the point it holds, if any: none where no floor lies, as under a
+// wall, or where its floors are all above the point. The highest is the one it lies on, blended with those that lie
+// near it, so the cover follows slopes smoothly; filtering the map instead would lay it on walls, between a ledge and
+// the ground below it.
 float CoverFloor(vec3 p) {
     if (uTerrainOn < 0.5) {
         return uMistGroundY;
     }
-    vec4 t = TerrainAt(p.xz);
-    return WaterOver(p.xz, p.y >= t.x - FLOOR_MARGIN ? t.x + uCoverCanopy * t.w : t.y, p.y + FLOOR_MARGIN);
+    vec2 g = (p.xz - uTerrainRect.xy) * uTerrainRect.zw * vec2(textureSize(uTerrainMap, 0)) - 0.5;
+    vec2 c = floor(g);
+    vec2 f = g - c;
+    mat3x4 t = TerrainQuad(c);
+    vec4 highest = t[0] + uTerrainBaseY;
+    vec4 lowest = t[1] + uTerrainBaseY;
+    vec4 floors = mix(mix(vec4(NO_FLOOR), lowest, step(lowest - FLOOR_MARGIN, vec4(p.y))),
+                      highest + uCoverCanopy * t[2], step(highest - FLOOR_MARGIN, vec4(p.y)));
+    floors = mix(floors, vec4(NO_FLOOR), step(t[2], vec4(-0.5)));
+    float top = max(max(floors.x, floors.y), max(floors.z, floors.w));
+    vec4 weights = vec4((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y)) *
+                   (1.0 - smoothstep(COVER_LEDGE * 0.5, COVER_LEDGE, top - floors));
+    // The top floor's own texel may lie a whole texel away, with no weight of its own
+    float total = dot(weights, vec4(1.0));
+    float ground = total > 1e-6 ? dot(floors, weights) / total : top;
+    return WaterOver(p.xz, ground, p.y + FLOOR_MARGIN);
 }
 
 // How far the wind has carried mist that moves at a share of its speed. Each layer's shapes drift at their own share,

@@ -191,6 +191,15 @@ Grid Smoothed(const Grid& grid, float radiusUnits, float texelSize) {
     return smooth;
 }
 
+// Grass shares of kNoFloor where no floor lies
+void MarkNoFloor(Grid& grass, const std::vector<bool>& covered) {
+    for (size_t i = 0; i < covered.size(); i++) {
+        if (!covered[i]) {
+            grass.values[i] = PostFxTerrainMap::kNoFloor;
+        }
+    }
+}
+
 void Interleave(PostFxTerrainMap& map, const Grid* channels[PostFxTerrainMap::kChannels]) {
     size_t count = (size_t)map.width * map.height;
     map.texels.resize(count * PostFxTerrainMap::kChannels);
@@ -211,11 +220,15 @@ PostFxTerrainMap BuildPostFxTerrainMap(const float* floorTris, int numTris) {
     Grid empty{ map.width, map.height, std::vector<float>((size_t)map.width * map.height, kNone) };
     Floors floors{ empty, empty, empty };
     Rasterize(map, floorTris, numTris, floors);
+    std::vector<bool> covered(floors.highest.values.size());
+    std::transform(floors.highest.values.begin(), floors.highest.values.end(), covered.begin(),
+                   [](float y) { return !std::isnan(y); });
     for (Grid* grid : { &floors.highest, &floors.lowest, &floors.grass }) {
         FillGaps(*grid);
     }
     Grid smooth = Smoothed(floors.highest, kSmoothRadius, map.texelSize);
     Grid grass = Smoothed(floors.grass, kGrassRadius, map.texelSize);
+    MarkNoFloor(grass, covered);
     const Grid* channels[] = { &floors.highest, &floors.lowest, &smooth, &grass };
     Interleave(map, channels);
     return map;
