@@ -143,6 +143,8 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uSurfaceNormalSamples", kUnitGBufferSurfaceNormal },
     { "uGBufferRelief", kUnitGBufferRelief },
     { "uReliefSamples", kUnitGBufferRelief },
+    { "uGBufferMotion", kUnitGBufferMotion },
+    { "uMotionSamples", kUnitGBufferMotion },
     { "uBloom", kUnitBloom },
     { "uShadowRaw", kUnitShadowRaw },
     { "uKept", kUnitKept },
@@ -739,13 +741,13 @@ void PostFxOGL::ApplyPostFx(int fbId, const PostFxFrame& frame) {
 }
 
 // The G-buffer and float color only go on the game's own framebuffers, not the window's (0)
-bool PostFxOGL::BeginPostFxGBuffer(int fbId, float parallaxDepth, bool materialMaps) {
+bool PostFxOGL::BeginPostFxGBuffer(int fbId, float parallaxDepth, bool materialMaps, bool motion) {
     FramebufferOGL* target = fbId > 0 ? Framebuffer(fbId) : nullptr;
     if (target == nullptr || !GetPostFxCaps().gbuffer) {
         return false;
     }
     mParallaxDepth = parallaxDepth;
-    return BeginGBuffer(*target, glIsEnabled(GL_BLEND), materialMaps);
+    return BeginGBuffer(*target, glIsEnabled(GL_BLEND), materialMaps, motion);
 }
 
 void PostFxOGL::EndPostFxGBuffer(int fbId) {
@@ -1464,8 +1466,8 @@ bool PostFxOGL::EnsureGBuffer(int width, int height, uint32_t samples) {
         glGenFramebuffers(1, &mGBufferResolveFbo);
     }
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, mGBufferResolveFbo);
-    // Normals smooth enough to light by need more than 8 bits
-    const GLenum formats[kGBufferTargets] = { GL_RGBA8, GL_RGBA8, GL_RGB10_A2, GL_RG8 };
+    // Normals smooth enough to light by need more than 8 bits, and motion, a share of the view, floats
+    const GLenum formats[kGBufferTargets] = { GL_RGBA8, GL_RGBA8, GL_RGB10_A2, GL_RG8, GL_RG16F };
     for (int i = 0; i < kGBufferTargets; i++) {
         CreateTexture(mGBuffer[i].id, formats[i], width, height, GL_NEAREST);
         mGBuffer[i].width = width;
@@ -1483,7 +1485,7 @@ bool PostFxOGL::EnsureGBuffer(int width, int height, uint32_t samples) {
         }
     }
     const GLenum buffers[kGBufferTargets] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2,
-                                              GL_COLOR_ATTACHMENT3 };
+                                              GL_COLOR_ATTACHMENT3, GL_COLOR_ATTACHMENT4 };
     glDrawBuffers(kGBufferTargets, buffers);
     mGBufferSamples = samples;
 
@@ -1493,7 +1495,7 @@ bool PostFxOGL::EnsureGBuffer(int width, int height, uint32_t samples) {
     return true;
 }
 
-// G-buffer attachments 1 to 3 of the framebuffer bound for drawing
+// G-buffer attachments 1 to 5 of the framebuffer bound for drawing
 void PostFxOGL::AttachGBuffer(bool attach) {
     for (int i = 0; i < kGBufferTargets; i++) {
         GLenum attachment = GL_COLOR_ATTACHMENT1 + i;
@@ -1527,9 +1529,10 @@ void PostFxOGL::SetPostFxGBufferWrite(bool enable) {
     }
 }
 
-bool PostFxOGL::BeginGBuffer(const FramebufferOGL& target, bool blending, bool materialMaps) {
+bool PostFxOGL::BeginGBuffer(const FramebufferOGL& target, bool blending, bool materialMaps, bool motion) {
     mGBufferValid = false;
     mGBufferMaps = materialMaps;
+    mGBufferMotion = motion;
     if (target.fbo == 0) {
         return false;
     }
@@ -1551,11 +1554,15 @@ bool PostFxOGL::BeginGBuffer(const FramebufferOGL& target, bool blending, bool m
     }
     bool complete = mGBufferAttaches;
     if (complete) {
-        // Without maps on screen their targets are left out, which spares every opaque pixel three writes
+        // Without maps on screen their targets are left out, which spares every opaque pixel three writes, and the
+        // motion target without TAA
         GLenum buffers[kGBufferTargets + 1] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2,
-                                                GL_COLOR_ATTACHMENT3, GL_COLOR_ATTACHMENT4 };
+                                                GL_COLOR_ATTACHMENT3, GL_COLOR_ATTACHMENT4, GL_COLOR_ATTACHMENT5 };
         if (!materialMaps) {
             buffers[1] = buffers[2] = buffers[4] = GL_NONE;
+        }
+        if (!motion) {
+            buffers[5] = GL_NONE;
         }
         glDrawBuffers(kGBufferTargets + 1, buffers);
         GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
@@ -1586,7 +1593,7 @@ void PostFxOGL::ResolveGBuffer(const FramebufferOGL& target) {
         SetPassState();
         glUseProgram(mGBufferResolveProgram.id);
         const int units[kGBufferTargets] = { kUnitGBufferNormal, kUnitGBufferMaterial, kUnitGBufferSurfaceNormal,
-                                             kUnitGBufferRelief };
+                                             kUnitGBufferRelief, kUnitGBufferMotion };
         for (int i = 0; i < kGBufferTargets; i++) {
             glActiveTexture(GL_TEXTURE0 + units[i]);
             glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, mGBufferMsaa[i]);
@@ -1624,7 +1631,7 @@ void PostFxOGL::EndGBuffer(const FramebufferOGL& target) {
 }
 #else
 // GLES 3.0 has no per-target color masks or blending for the G-buffer
-bool PostFxOGL::BeginGBuffer(const FramebufferOGL& target, bool blending, bool materialMaps) {
+bool PostFxOGL::BeginGBuffer(const FramebufferOGL& target, bool blending, bool materialMaps, bool motion) {
     return false;
 }
 
@@ -2193,6 +2200,7 @@ void PostFxOGL::Apply(const FramebufferOGL& target, const PostFxFrame& frame) {
         // While the map targets linger after material maps leave the screen, they hold nothing worth shading
         mMapsValid = mGBufferValid && mGBufferMaps && frame.materialMaps;
         mSurfaceNormalsValid = mGBufferValid && frame.surfaceNormals;
+        mMotionValid = mGBufferValid && mGBufferMotion;
         mKeptValid = false;
         mOpaqueImage = 0;
         mFloatLight = false;
@@ -2212,7 +2220,7 @@ void PostFxOGL::Apply(const FramebufferOGL& target, const PostFxFrame& frame) {
             RunWorldStage(target, frame, plan);
             EndStage(target, frame, saved);
         }
-        mGBufferValid = mMapsValid = mSurfaceNormalsValid = false;
+        mGBufferValid = mMapsValid = mSurfaceNormalsValid = mMotionValid = false;
         mKeptValid = false;
         mFloatLight = false;
     }

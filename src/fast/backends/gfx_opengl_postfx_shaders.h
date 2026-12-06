@@ -104,16 +104,19 @@ uniform sampler2DMS uNormalSamples;
 uniform sampler2DMS uMaterialSamples;
 uniform sampler2DMS uSurfaceNormalSamples;
 uniform sampler2DMS uReliefSamples;
+uniform sampler2DMS uMotionSamples;
 layout(location = 0) out vec4 outNormal;
 layout(location = 1) out vec4 outMaterial;
 layout(location = 2) out vec4 outSurfaceNormal;
 layout(location = 3) out vec4 outRelief;
+layout(location = 4) out vec4 outMotion;
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
     outNormal = texelFetch(uNormalSamples, p, 0);
     outMaterial = texelFetch(uMaterialSamples, p, 0);
     outSurfaceNormal = texelFetch(uSurfaceNormalSamples, p, 0);
     outRelief = texelFetch(uReliefSamples, p, 0);
+    outMotion = texelFetch(uMotionSamples, p, 0);
 }
 )";
 

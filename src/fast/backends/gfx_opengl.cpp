@@ -275,6 +275,7 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
         { "o_layered", layeredNormal || layeredSpecular },
         { "o_layer_share", layeredNormal || layeredSpecular ? LayerShare(cc_features.layer_blend) : "" },
         { "o_surface_normal", cc_features.used_surface_normal },
+        { "o_motion", cc_features.used_motion },
         { "o_parallax", cc_features.used_parallax },
         { "o_clamp", M_ARRAY(cc_features.clamp, bool, 2, 2) },
         { "o_inputs", cc_features.numInputs },
@@ -314,6 +315,7 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
         { "vOutMaterial", "vOutMaterial" },
         { "vOutSurfaceNormal", "vOutSurfaceNormal" },
         { "vOutRelief", "vOutRelief" },
+        { "vOutMotion", "vOutMotion" },
 #elif defined(USE_OPENGLES)
         { "GLSL_VERSION", "#version 300 es\nprecision mediump float;" },
         { "attr", "in" },
@@ -325,6 +327,7 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
         { "vOutMaterial", "vOutMaterial" },
         { "vOutSurfaceNormal", "vOutSurfaceNormal" },
         { "vOutRelief", "vOutRelief" },
+        { "vOutMotion", "vOutMotion" },
 #else
         { "GLSL_VERSION", "#version 130" },
         { "attr", "varying" },
@@ -337,6 +340,7 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
         { "vOutMaterial", "gl_FragData[2]" },
         { "vOutSurfaceNormal", "gl_FragData[3]" },
         { "vOutRelief", "gl_FragData[4]" },
+        { "vOutMotion", "gl_FragData[5]" },
 #endif
     };
     processor.populate(mContext);
@@ -388,6 +392,7 @@ static std::string BuildVsShader(const CCFeatures& cc_features) {
                                      { "o_inputs", cc_features.numInputs },
                                      { "o_normal_map", cc_features.used_normal_map },
                                      { "o_surface_normal", cc_features.used_surface_normal },
+                                     { "o_motion", cc_features.used_motion },
                                      { "update_floats", (InvokeFunc)UpdateFloats },
 #ifdef __APPLE__
                                      { "GLSL_VERSION", "#version 410 core" },
@@ -537,6 +542,12 @@ ShaderProgram* GfxRenderingAPIOGL::CreateAndLoadNewShader(uint64_t shader_id0, u
 
     if (cc_features.used_surface_normal) {
         prg->attribLocations[cnt] = glGetAttribLocation(shader_program, "aSurfaceNormal");
+        prg->attribSizes[cnt] = 3;
+        ++cnt;
+    }
+
+    if (cc_features.used_motion) {
+        prg->attribLocations[cnt] = glGetAttribLocation(shader_program, "aPrevPos");
         prg->attribSizes[cnt] = 3;
         ++cnt;
     }

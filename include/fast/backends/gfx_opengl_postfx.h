@@ -55,7 +55,7 @@ class PostFxOGL final : public PostFxBackend {
     }
     void PreparePostFxGrass(const PostFxFrame& frame) override;
     void DrawPostFxGrass(int fbId, const PostFxFrame& frame) override;
-    bool BeginPostFxGBuffer(int fbId, float parallaxDepth, bool materialMaps) override;
+    bool BeginPostFxGBuffer(int fbId, float parallaxDepth, bool materialMaps, bool motion) override;
     void EndPostFxGBuffer(int fbId) override;
     void SetPostFxGBufferWrite(bool enable) override;
     bool WantsFloatGameFramebuffer() override;
@@ -176,7 +176,7 @@ class PostFxOGL final : public PostFxBackend {
     FramebufferOGL* Framebuffer(int fbId);
     void Apply(const FramebufferOGL& target, const PostFxFrame& frame);
     // Attaches the G-buffer to the game framebuffer for the opaque world, then resolves and detaches it
-    bool BeginGBuffer(const FramebufferOGL& target, bool blending, bool materialMaps);
+    bool BeginGBuffer(const FramebufferOGL& target, bool blending, bool materialMaps, bool motion);
     void EndGBuffer(const FramebufferOGL& target);
 
     static SavedState SaveState();
@@ -494,7 +494,7 @@ class PostFxOGL final : public PostFxBackend {
     // The opaque world's G-buffer: [0] normal map tilt and AO, [1] material and [3] relief, from texture packs' LabPBR
     // maps, and [2] lit models' own normals. Multisampled textures stand in while drawing when the game framebuffer
     // uses MSAA.
-    static constexpr int kGBufferTargets = 4;
+    static constexpr int kGBufferTargets = 5;
     std::array<Texture, kGBufferTargets> mGBuffer;
     std::array<GLuint, kGBufferTargets> mGBufferMsaa{};
     uint32_t mGBufferSamples = 0;
@@ -504,8 +504,10 @@ class PostFxOGL final : public PostFxBackend {
     bool mGBufferActive = false;   // Attached to the game framebuffer
     bool mGBufferValid = false;
     bool mGBufferMaps = false;         // Its material map targets were drawn
+    bool mGBufferMotion = false;       // ...and its motion target
     bool mMapsValid = false;           // This frame's material maps can be shaded with
     bool mSurfaceNormalsValid = false; // Likewise lit models' normals
+    bool mMotionValid = false;         // ...and actors' motion, which TAA follows them back by
     float mGBufferLastUsed = 0.0f;
 
     float mLightingLastRun = -1.0f; // Seconds; keeps the game framebuffer float a while after the lighting stops

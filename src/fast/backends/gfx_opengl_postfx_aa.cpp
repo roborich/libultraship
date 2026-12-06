@@ -144,8 +144,10 @@ GLuint PostFxOGL::RunTaa(const PostFxFrame& frame, GLuint source) {
     BindTexture(kUnitHistorySurface, history.ReadColor(1));
     BindTexture(kUnitOpaqueImage, mOpaqueImage);
     BindTexture(kUnitWorldImage, mWorldScene.Color().id);
+    BindTexture(kUnitGBufferMotion, mMotionValid ? mGBuffer[4].id : 0);
     SetTemporalUniforms(p, frame, history.read, kTaaBlend);
     glUniform1f(p.Loc("uOpaqueImageValid"), mOpaqueImage != 0 ? 1.0f : 0.0f);
+    glUniform1f(p.Loc("uMotionValid"), mMotionValid ? 1.0f : 0.0f);
     SetWaterUniforms(p, *frame.params);
     DrawFullscreen(history.write->fbo, mWidth, mHeight);
     return history.write->Color().id;

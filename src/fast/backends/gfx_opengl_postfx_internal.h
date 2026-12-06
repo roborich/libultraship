@@ -58,6 +58,7 @@ enum PostFxTextureUnit {
     kUnitGBufferMaterial,
     kUnitGBufferSurfaceNormal,
     kUnitGBufferRelief,
+    kUnitGBufferMotion,
     kUnitBloom,
     kUnitShadowRaw,
     kUnitKept,

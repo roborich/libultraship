@@ -8,6 +8,7 @@
 #include "fast/material_maps.h"
 #include "fast/postfx_capture.h"
 #include "fast/postfx_flowers.h"
+#include "fast/postfx_motion.h"
 #include "fast/postfx_sway.h"
 
 namespace Fast {
@@ -37,6 +38,7 @@ struct MaterialLayer {
 struct MaterialDraw {
     bool gbufferWrite = false;  // The triangle is an opaque world surface, filling the G-buffer
     bool surfaceNormal = false; // It is lit, so its vertices carry normals
+    bool motion = false;        // It is an actor's, so its vertices carry how far they moved
     MaterialLayer layers[2];    // Of texture 0 and 1
     uint64_t shaderOpts = 0;    // SHADER_OPT bits of the program that draws them
 
@@ -94,6 +96,23 @@ class InterpreterPostFx {
     // The game's own plants: the model being drawn sways, and so do the cards of the textures it names
     const PostFxPlantSway& Sway() const {
         return mSway;
+    }
+    // The model matrix vertices load with from now on, after the game loads or pops one
+    void OnModelview(const float model[4][4]) {
+        mMotion.SetModel(model);
+    }
+    // How far a vertex at object position ob, now at world, moves in clip x, y and w back to where it was last frame,
+    // through this frame's camera, before the aspect ratio's adjustment
+    template <typename T> void VertexMotion(const T ob[3], const float world[3], float out[3]) const {
+        float offset[3], clip[4];
+        if (!mMotion.VertexMotion(ob, world, offset)) {
+            out[0] = out[1] = out[2] = 0.0f;
+            return;
+        }
+        ClipOffset(offset, clip);
+        out[0] = clip[0];
+        out[1] = clip[1];
+        out[2] = clip[3];
     }
     // Moves a vertex of the swaying model, drawn with this model matrix, by the wind: its world position and its clip
     // position, before the aspect ratio's adjustment
@@ -169,6 +188,7 @@ class InterpreterPostFx {
     PostFxCaps mCaps;
     PostFxCapture mCapture;
     PostFxPlantSway mSway;
+    PostFxMotion mMotion;
     PostFxFlowerImages mFlowers;
     MaterialMapCache mMaterialMaps;
     int mGBufferFb = -1;        // Framebuffer the opaque world writes its G-buffer into, or -1

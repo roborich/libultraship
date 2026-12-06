@@ -87,6 +87,7 @@ enum class ShaderOpts {
     MATERIAL_SPECULAR1,                   // Texture 1's
     MATERIAL_PARALLAX,                    // Parallax occlusion from the normal maps' heights
     SURFACE_NORMAL,                       // The lit model's own normal, written to the post-fx G-buffer
+    MOTION,                               // How far an actor's surface moved since the last frame, likewise
     MAX
 };
 
@@ -141,6 +142,7 @@ struct CCFeatures {
     bool used_parallax;              // Parallax occlusion from the normal maps
     struct TextureBlend layer_blend; // The mix two textures' maps layer by, when both have maps
     bool used_surface_normal;        // The model's own normal
+    bool used_motion;                // How far an actor's vertices moved
     bool clamp[2][2];
     int numInputs;
     bool do_single[2][2];
@@ -248,6 +250,8 @@ struct LoadedVertex {
     float normal[3]; // World-space normal of a lit vertex, likewise; zero for one that isn't lit
     bool billboard;  // Transformed by a camera-facing matrix, likewise
     bool ground;     // Drawn with the matrix the scene's rooms use, likewise
+    float motion[3]; // Clip x, y and w from where an actor's vertex is back to where it was last frame, through this
+                     // frame's camera, likewise; zero for one that stayed
     float u, v;
     struct RGBA color;
     uint8_t clip_rej;

@@ -227,6 +227,9 @@ uniform sampler2D uHistorySurface; // r: view depth of the nearest surface aroun
 uniform sampler2D uOpaqueImage;    // The lit opaque world, before anything was drawn over it
 uniform sampler2D uWorldImage;     // ...and after
 uniform float uOpaqueImageValid;
+uniform sampler2D uGBufferMotion;  // rg: where an actor's surface was last frame less where it is, as this frame's
+                                   // camera sees both, in clip units
+uniform float uMotionValid;
 
 layout(location = 0) out vec4 fragColor;
 layout(location = 1) out vec4 outSurface;
@@ -241,6 +244,7 @@ const float DRAWN_OVER_CHANGE = 3.0 / 255.0; // Change in what is drawn over a s
 const float STILL_MOTION = 0.25;      // Pixels the camera may move the image by and still count as holding still
 const float MOVING_MOTION = 1.0;      // ...and by which it counts as moving
 const float FILTER_FALLOFF = 2.29;    // Of the filtered color's weights with distance: close to Blackman-Harris
+const float STILL_SURFACE = 1e-4;     // Squared pixels a surface may move by and still count as standing still
 
 // Bright pixels weigh less, so a lone highlight doesn't flicker as the jitter crosses it. Undone by Expand.
 vec3 Compress(vec3 c) {
@@ -300,7 +304,8 @@ struct Neighborhood {
     vec3 sigma;
     vec3 lo;
     vec3 hi;
-    float nearest; // Depth of the nearest surface among them, whose motion edges follow
+    float nearest;      // Depth of the nearest surface among them, whose motion edges follow
+    ivec2 nearestPixel; // ...and where it is
 };
 
 // The filtered color weighs the samples by their distance from the unjittered center, so a detail smaller than a pixel
@@ -312,6 +317,7 @@ Neighborhood GatherNeighborhood(ivec2 p) {
     n.lo = vec3(1e9);
     n.hi = vec3(-1e9);
     n.nearest = 1.0;
+    n.nearestPixel = p;
     for (int y = -1; y <= 1; y++) {
         for (int x = -1; x <= 1; x++) {
             ivec2 s = ClampPixel(p + ivec2(x, y));
@@ -327,7 +333,11 @@ Neighborhood GatherNeighborhood(ivec2 p) {
             m2 += c * c;
             n.lo = min(n.lo, c);
             n.hi = max(n.hi, c);
-            n.nearest = min(n.nearest, texelFetch(uSceneDepth, s, 0).r);
+            float depth = texelFetch(uSceneDepth, s, 0).r;
+            if (depth < n.nearest) {
+                n.nearest = depth;
+                n.nearestPixel = s;
+            }
         }
     }
     n.filtered = weighted / wSum;
@@ -351,6 +361,11 @@ bool SameSurface(ivec2 p, float nearest, float prevDepth, float expected) {
     float tolerance = SAME_SURFACE * expected + SLOPE_ALLOWANCE * slope;
     bool nearEdge = c - LinearDepth(vec2(p) + 0.5, nearest) > tolerance;
     return !nearEdge && abs(prevDepth - expected) <= tolerance;
+}
+
+// How far the surface at p moved back toward where it was last frame, in pixels: an actor's, as the rooms stay put
+vec2 SurfaceMotion(ivec2 p) {
+    return uMotionValid > 0.5 ? texelFetch(uGBufferMotion, p, 0).rg * 0.5 * uViewport.zw : vec2(0.0);
 }
 
 // How much was drawn over the opaque world here, after it was lit: water, flames, particles, glows
@@ -403,14 +418,20 @@ void main() {
     vec3 world = HistorySurface(gl_FragCoord.xy, n.nearest, sky, water);
     float drawnOver = DrawnOver(p);
     outSurface = vec4(sky ? 0.0 : Project(world).w, drawnOver, 0.0, 0.0);
+    // An actor is followed back to where it was, which held the history its pixels take: where it lay on screen, at
+    // about the depth it has now. Its surface is never held loosely while it moves: what an animation does within a
+    // pixel only blurs.
+    vec2 motion = sky || water ? vec2(0.0) : SurfaceMotion(n.nearestPixel);
+    bool moving = dot(motion, motion) > STILL_SURFACE;
+    vec3 prevWorld = moving ? UnjitteredWorld(gl_FragCoord.xy + motion, n.nearest) : world;
     vec2 pix;
     float prevDepth;
-    if (uHistoryValid < 0.5 || OutsideViewport(gl_FragCoord.xy) || !PrevPixel(world, sky, pix, prevDepth)) {
+    if (uHistoryValid < 0.5 || OutsideViewport(gl_FragCoord.xy) || !PrevPixel(prevWorld, sky, pix, prevDepth)) {
         fragColor = vec4(texelFetch(uSceneColor, p, 0).rgb, 0.0);
         return;
     }
 
-    float steady = sky || water ? 0.0 : Steadiness(p, n.nearest, ivec2(pix), drawnOver, prevDepth);
+    float steady = sky || water || moving ? 0.0 : Steadiness(p, n.nearest, ivec2(pix), drawnOver, prevDepth);
     // Only while the camera holds still: in motion the image is soft enough, and the history is resampled each frame
     // and soon blurs if held loosely
     float still = 1.0 - smoothstep(STILL_MOTION, MOVING_MOTION, length(pix - gl_FragCoord.xy));

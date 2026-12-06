@@ -934,6 +934,7 @@ layout(location = 1) out vec4 oNormal;
 layout(location = 2) out vec4 oMaterial;
 layout(location = 3) out vec4 oSurfaceNormal;
 layout(location = 4) out vec4 oRelief;
+layout(location = 5) out vec4 oMotion; // Plants stay where they grow
 void main() {
     vec3 color = mix(vColor, uFogColor, vFog * uFogOn);
     oColor = vec4(color, 1.0);
@@ -942,6 +943,7 @@ void main() {
     // The marker tells the lighting the normal already faces the right way, which it can't tell from depth on blades
     oSurfaceNormal = vec4(normalize(vNormal) * 0.5 + 0.5, uOnWall > 0.5 && vAsGround < 0.5 ? WALL_PLANT_NORMAL_ALPHA : GRASS_NORMAL_ALPHA);
     oRelief = vec4(0.0);
+    oMotion = vec4(0.0);
 }
 )";
 

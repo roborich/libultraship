@@ -11,6 +11,9 @@
 // Around a plant the game draws as a model (an actor), whose vertices then sway in the wind: params is a PostFxSway
 #define POSTFX_STAGE_SWAY_BEGIN 3
 #define POSTFX_STAGE_SWAY_END 4
+// Around an actor's draws while TAA is on, so its vertices carry how far they moved: params is the actor, as a key
+#define POSTFX_STAGE_ACTOR_BEGIN 6
+#define POSTFX_STAGE_ACTOR_END 7
 
 #define POSTFX_MAX_WATER_PLANES 16
 #define POSTFX_MAX_POINT_LIGHTS 8

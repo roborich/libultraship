@@ -108,6 +108,7 @@ layout(location = 1) out vec4 oNormal;
 layout(location = 2) out vec4 oMaterial;
 layout(location = 3) out vec4 oSurfaceNormal;
 layout(location = 4) out vec4 oRelief;
+layout(location = 5) out vec4 oMotion; // Plants stay where they grow
 void main() {
     vec4 image = texture(uFlowers, vUv);
     if (image.a < 0.5) {
@@ -118,6 +119,7 @@ void main() {
     oMaterial = vec4(0.0);
     oSurfaceNormal = vec4(normalize(vNormal) * 0.5 + 0.5, GRASS_NORMAL_ALPHA);
     oRelief = vec4(0.0);
+    oMotion = vec4(0.0);
 }
 )";
 

@@ -18,9 +18,10 @@ class PostFxBackend {
     // Grows grass from the mapped ground into the game framebuffer, while the opaque world's G-buffer is attached
     virtual void DrawPostFxGrass(int fbId, const PostFxFrame& frame) = 0;
     // Extra render targets the opaque world draws lit models' normals and texture packs' material maps into, read by
-    // the post-fx stages. The material map targets are only drawn when materialMaps is set. parallaxDepth is how deep
-    // normal map heights cut into surfaces, in texture widths.
-    virtual bool BeginPostFxGBuffer(int fbId, float parallaxDepth, bool materialMaps) = 0;
+    // the post-fx stages. The material map targets are only drawn when materialMaps is set, and the one actors' motion
+    // is drawn into only when motion is. parallaxDepth is how deep normal map heights cut into surfaces, in texture
+    // widths.
+    virtual bool BeginPostFxGBuffer(int fbId, float parallaxDepth, bool materialMaps, bool motion) = 0;
     virtual void EndPostFxGBuffer(int fbId) = 0;
     virtual void SetPostFxGBufferWrite(bool enable) = 0;
     // The game framebuffer holds floats while the lighting runs, so light brighter than white lasts until the

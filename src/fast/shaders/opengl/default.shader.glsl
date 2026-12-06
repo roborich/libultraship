@@ -61,6 +61,13 @@
         @{update_floats(3)}
     @end
 
+    @if(o_motion)
+        @{attr} vec3 aPrevPos;
+        @{out} vec3 vPrevPos;
+        @{out} vec3 vCurPos;
+        @{update_floats(3)}
+    @end
+
     void main() {
         @for(i in 0..2)
             @if(o_textures[i])
@@ -91,6 +98,10 @@
         @if(o_surface_normal)
             vSurfaceNormal = aSurfaceNormal;
         @end
+        @if(o_motion)
+            vPrevPos = aPrevPos;
+            vCurPos = aVtxPos.xyw;
+        @end
         gl_Position = aVtxPos;
         @if(opengles)
             gl_Position.z *= 0.3f;
@@ -100,12 +111,13 @@
     @if(core_opengl || opengles)
     layout(location = 0) out vec4 vOutColor;
     // Post-fx G-buffer, only attached while the opaque world draws: a normal map's tilt as a world-space offset
-    // along the surface plus its AO, the material map, a lit model's own normal, and the normal map's relief. Zero
-    // means the surface has none.
+    // along the surface plus its AO, the material map, a lit model's own normal, the normal map's relief, and how far
+    // an actor's surface moved across the view since last frame. Zero means the surface has none.
     layout(location = 1) out vec4 vOutNormal;
     layout(location = 2) out vec4 vOutMaterial;
     layout(location = 3) out vec4 vOutSurfaceNormal;
     layout(location = 4) out vec4 vOutRelief;
+    layout(location = 5) out vec4 vOutMotion;
     @end
 
     @for(i in 0..2)
@@ -126,6 +138,10 @@
     @if(o_fog) @{attr} vec4 vFog;
     @if(o_grayscale) @{attr} vec4 vGrayscaleColor;
     @if(o_surface_normal) @{attr} vec3 vSurfaceNormal;
+    @if(o_motion)
+        @{attr} vec3 vPrevPos;
+        @{attr} vec3 vCurPos;
+    @end
 
     @for(i in 0..o_inputs)
         @if(o_alpha)
@@ -718,6 +734,14 @@
                                                      : vec4(0.0);
         @else
             @{vOutSurfaceNormal} = vec4(0.0);
+        @end
+        @if(o_motion)
+            // Where the surface was last frame less where it is, in clip units across the view, as this frame's camera
+            // sees both. Unknown behind the camera.
+            @{vOutMotion} = vPrevPos.z > 1e-4 ? vec4(vPrevPos.xy / vPrevPos.z - vCurPos.xy / vCurPos.z, 0.0, 0.0)
+                                              : vec4(0.0);
+        @else
+            @{vOutMotion} = vec4(0.0);
         @end
 
         @if(o_prim_depth)

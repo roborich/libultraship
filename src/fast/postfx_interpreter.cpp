@@ -145,6 +145,7 @@ void InterpreterPostFx::ResetFrame() {
     }
     mCapture.ResetFrame();
     mSway.EndWorld();
+    mMotion.EndWorld();
     mJitterOn = false;
     // Something else may have drawn with their texture units since
     ForgetBoundMaps();
@@ -172,6 +173,14 @@ void InterpreterPostFx::Run(int stage, const void* data) {
     }
     if (stage == POSTFX_STAGE_SWAY_END) {
         mSway.EndModel();
+        return;
+    }
+    if (stage == POSTFX_STAGE_ACTOR_BEGIN) {
+        mMotion.BeginActor(data);
+        return;
+    }
+    if (stage == POSTFX_STAGE_ACTOR_END) {
+        mMotion.EndActor();
         return;
     }
     const PostFxParams* params = (const PostFxParams*)data;
@@ -259,12 +268,14 @@ void InterpreterPostFx::BeginWorld(const PostFxParams* params) {
         ReleaseIdleMapTextures();
     }
 
+    // TAA follows actors back by how far they moved, which their opaque surfaces draw into the G-buffer
     float parallaxDepth = mCapture.ParallaxOn() ? params->settings.parallaxDepth * kParallaxDepthScale : 0.0f;
-    if (mCapture.WantsGBuffer() && mGfx.mRendersToFb && !mGfx.mFbActive &&
-        mBackend->BeginPostFxGBuffer(mGfx.mGameFb, parallaxDepth, mCapture.WantsMaterialMapTargets())) {
+    if ((mCapture.WantsGBuffer() || mJitterOn) && mGfx.mRendersToFb && !mGfx.mFbActive &&
+        mBackend->BeginPostFxGBuffer(mGfx.mGameFb, parallaxDepth, mCapture.WantsMaterialMapTargets(), mJitterOn)) {
         mGBufferFb = mGfx.mGameFb;
         mGBufferWrite = true;
     }
+    mMotion.BeginWorld(mJitterOn && mGBufferFb >= 0);
 }
 
 // A new sub-pixel offset each world, centered on the pixel. Worlds drawn offscreen aren't shown through TAA.
@@ -295,6 +306,7 @@ PostFxJitter InterpreterPostFx::ViewportJitter() const {
 void InterpreterPostFx::EndOpaque() {
     EndGBuffer();
     mCapture.EndOpaque();
+    mMotion.EndWorld();
 }
 
 void InterpreterPostFx::EndGBuffer() {
@@ -575,6 +587,10 @@ MaterialDraw InterpreterPostFx::SelectMaterialDraw(const ColorCombiner* comb, bo
     if (draw.gbufferWrite && mCapture.SurfaceNormalsOn() && (mGfx.mRsp->geometry_mode & G_LIGHTING)) {
         draw.surfaceNormal = true;
         draw.shaderOpts |= SHADER_OPT(SURFACE_NORMAL);
+    }
+    if (draw.gbufferWrite && mMotion.InActor()) {
+        draw.motion = true;
+        draw.shaderOpts |= SHADER_OPT(MOTION);
     }
     if (mCapture.MaterialMapsOn()) {
         SelectMaterialMaps(comb, draw, drawn);

@@ -117,7 +117,8 @@ constexpr size_t MAX_TRI_BUFFER = 256;
 Interpreter::Interpreter() {
     mRsp = new RSP();
     mRdp = new RDP();
-    mBufVbo = new float[MAX_TRI_BUFFER * (40 * 3)];
+    // Room for the post-fx G-buffer's attributes past the combiner's
+    mBufVbo = new float[MAX_TRI_BUFFER * (64 * 3)];
     mPostFx = std::make_unique<InterpreterPostFx>(*this);
 }
 
@@ -1553,6 +1554,7 @@ void Interpreter::GfxSpMatrix(uint8_t parameters, const int32_t* addr) {
             mRsp->modelview_ground[mRsp->modelview_matrix_stack_size - 1] = false;
         }
         mRsp->lights_changed = 1;
+        mPostFx->OnModelview(mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1]);
     }
     MatrixMul(mRsp->MP_matrix, mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1], mRsp->P_matrix);
 }
@@ -1564,6 +1566,7 @@ void Interpreter::GfxSpPopMatrix(uint32_t count) {
             if (mRsp->modelview_matrix_stack_size > 0) {
                 MatrixMul(mRsp->MP_matrix, mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1],
                           mRsp->P_matrix);
+                mPostFx->OnModelview(mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1]);
             }
         }
     }
@@ -1623,6 +1626,12 @@ void Interpreter::GfxSpVertex(size_t n_vertices, size_t dest_index, const F3DVtx
             world_pos[0] = v->ob[0] * mtx[0][0] + v->ob[1] * mtx[1][0] + v->ob[2] * mtx[2][0] + mtx[3][0];
             world_pos[1] = v->ob[0] * mtx[0][1] + v->ob[1] * mtx[1][1] + v->ob[2] * mtx[2][1] + mtx[3][1];
             world_pos[2] = v->ob[0] * mtx[0][2] + v->ob[1] * mtx[1][2] + v->ob[2] * mtx[2][2] + mtx[3][2];
+        }
+
+        // Found before the wind moves it, which TAA leaves out
+        if (postFxWorld) {
+            mPostFx->VertexMotion(v->ob, world_pos, d->motion);
+            d->motion[0] = AdjXForAspectRatio(d->motion[0]);
         }
 
         // A swaying plant's vertex moves with the wind, world position and all, so its shadow sways too
@@ -2353,6 +2362,17 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
             mBufVbo[mBufVboLen++] = v_arr[i]->normal[0];
             mBufVbo[mBufVboLen++] = v_arr[i]->normal[1];
             mBufVbo[mBufVboLen++] = v_arr[i]->normal[2];
+        }
+
+        // Where the vertex was last frame, jittered as it is now so the two differ only by its motion
+        if (material.motion) {
+            const float* m = v_arr[i]->motion;
+            float prevX = v_arr[i]->x + m[0], prevW = v_arr[i]->w + m[2];
+            float prevY = clip_parameters.invertY ? -(v_arr[i]->y + m[1]) : v_arr[i]->y + m[1];
+            jitter.Apply(prevX, prevY, prevW);
+            mBufVbo[mBufVboLen++] = prevX;
+            mBufVbo[mBufVboLen++] = prevY;
+            mBufVbo[mBufVboLen++] = prevW;
         }
 
         // struct RGBA *color = &v_arr[i]->color;
@@ -5639,6 +5659,7 @@ void gfx_cc_get_features(uint64_t shader_id0, uint64_t shader_id1, struct CCFeat
     }
     GetMaterialMapFeatures(shader_id0, shader_id1, cc_features);
     cc_features->used_surface_normal = (shader_id1 & SHADER_OPT(SURFACE_NORMAL)) != 0;
+    cc_features->used_motion = (shader_id1 & SHADER_OPT(MOTION)) != 0;
 
     cc_features->shader_id = Fast::ShaderIdUnmask(shader_id1);
 }
