@@ -318,7 +318,6 @@ typedef struct PostFxParams {
     float mistGroundY;     // Height the ground mist settles at in a scene with no floors to lay it on
     float groundCover;     // 0-1, how much mist lies close on the ground
     float haze;            // 0-1, how much the air glows around local lights
-    float shaftHaze;       // How hazy the open air is for god rays: 0 clear, 1 a misty morning
     float dimming;         // Indoors, how far everything is put in shadow from the scene's main light
     float lightningDir[3]; // Unit vector toward this strike
 

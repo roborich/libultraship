@@ -583,7 +583,7 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
     plan.water = (s.water && params.numWaterPlanes > 0) || s.debugView == POSTFX_DEBUG_WATER;
     plan.wet = PostFxWantsRainMap(params) || WantsShoreWetness(params) || s.debugView == POSTFX_DEBUG_WETNESS;
     plan.materials = mapsValid && frame.specularMaps && s.specularStrength > 0.0f;
-    plan.godRays = s.godRays && shadowsValid && params.hasSun && s.godRayStrength > 0.0f && params.shaftHaze > 0.0f;
+    plan.godRays = s.godRays && shadowsValid && params.hasSun && s.godRayStrength > 0.0f;
     plan.mist = mist > kMinMist ? mist : 0.0f;
     plan.coverAmount = coverAmount > kMinCover ? coverAmount : 0.0f;
     plan.cover = plan.coverAmount > 0.0f ? std::max(s.coverDensity, 0.0f) : 0.0f;
@@ -2023,8 +2023,7 @@ void PostFxOGL::RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan) {
     glUniform1f(p.Loc("uHaze"), plan.haze);
     glUniform1f(p.Loc("uMistHalo"), plan.mistHalo);
     glUniform1f(p.Loc("uPointStrength"), s.pointLightStrength);
-    glUniform1f(p.Loc("uShaftHaze"), plan.godRays ? frame.params->shaftHaze * s.godRayStrength : 0.0f);
-    glUniform1f(p.Loc("uGameFog"), s.gameFog ? 1.0f : 0.0f);
+    glUniform1f(p.Loc("uShaftHaze"), plan.godRays ? s.godRayStrength : 0.0f);
     SetCloudUniforms(p, frame);
     glUniform1i(p.Loc("uBeamCount"), 0);
     if (plan.beams) {

@@ -172,12 +172,7 @@ uniform float uCoverHeight;    // ...how high it reaches above the ground at its
 uniform float uCoverWisps;     // ...and how much fine detail tears it into wisps, 0 to 1
 uniform float uHaze;           // Glow around local lights
 uniform float uMistHalo;       // ...and how much more of it the mist around them adds
-uniform float uShaftHaze;      // How hazy the air is, which the sun lights into shafts: 0 for clear air or god rays off
-uniform float uGameFog;        // 1 when the game's own fog is drawn, which the haze adds to rather than stands in for
-
-// Whether the haze along this pixel's ray stands in for the game's fog: with it off, and in front of a surface, since
-// the game never fogged the sky and the sky's own picture already has its haze
-bool gHazeIsFog = false;
+uniform float uShaftHaze;      // How hazy the air is, which the sun lights into shafts: 0 for god rays off
 uniform float uPointStrength;  // The local lights' strength setting
 
 out vec4 fragColor;
@@ -513,28 +508,19 @@ vec3 MistHalos(vec3 dir, float sceneDist) {
     return total;
 }
 
-// Haze: a little of it fills all of the air, thickest with the morning mist, thinning slowly with height above the
-// ground, high enough to fill the air under trees. Where the sun lights it past trees and buildings, it shows in shafts.
-// With the game's own fog drawn, the light from all around that it scatters is what that fog draws, so it adds only a
-// little of that, and far off it thins and leaves the distance to the game's fog. Without it the haze is the fog there.
+// Haze: the same amount of it fills all of the air, thinning slowly with height above the ground, high enough to fill
+// the air under trees. Where the sun lights it past trees and buildings, it shows in shafts.
 const float HAZE_HEIGHT = 700.0;           // Height over which it thins by e
 const float HAZE_EXTINCTION = 1.0 / 3500.0; // At full haze, at the ground
 const float HAZE_RANGE = 10000.0;           // How far along a ray it is marched
-const float SHAFT_RANGE = 4000.0;           // Past here the shadows that make shafts are coarse...
-const float HAZE_FAR = 0.35;                // ...and the haze thins to this share, where the game's fog takes over
-const float HAZE_AMBIENT = 0.1;             // Share of the light from all around that the haze adds to the game's fog
-
-float HazeAmbient() {
-    return gHazeIsFog ? 1.0 : HAZE_AMBIENT;
-}
+const float SHAFT_RANGE = 4000.0;           // Past here the shadows that make shafts are coarse
 
 // The air's density at a point t along the ray: x = the mist's, y = the haze's
 vec2 AirDensity(vec3 p, float t) {
     vec4 m = MistMapAt(p.xz);
     float above = max(p.y - FloorUnder(p.y, m.xy), 0.0);
     float mist = MistDensityAt(m, above) * MistRangeFade(t);
-    float haze = uShaftHaze * HAZE_EXTINCTION * exp(-above / HAZE_HEIGHT) *
-                 mix(1.0, gHazeIsFog ? 1.0 : HAZE_FAR, smoothstep(SHAFT_RANGE * 0.75, SHAFT_RANGE, t));
+    float haze = uShaftHaze * HAZE_EXTINCTION * exp(-above / HAZE_HEIGHT);
     return vec2(mist, haze);
 }
 
@@ -556,7 +542,7 @@ vec4 MarchStretch(vec4 acc, vec3 dir, vec2 stretch, int steps, bool crowded, flo
         vec2 parts = AirDensity(p, t);
         float density = parts.x + parts.y;
         if (density > 1e-8) {
-            vec3 light = ambient * ((parts.x + parts.y * HazeAmbient()) / density) + AirLocalLight(p);
+            vec3 light = ambient + AirLocalLight(p);
             if (sun) {
                 light += sunLight * AirSunVisibility(p, atlasTexel);
             }
@@ -622,7 +608,6 @@ void main() {
         fragColor = GroundCover(ray.dir, air, noise, atlasTexel);
     }
     if (uMist > 0.0 || uShaftHaze > 0.0) {
-        gHazeIsFog = uGameFog < 0.5 && ray.dist < NO_SURFACE;
         fragColor = InFront(MarchAir(ray.dir, air, noise, atlasTexel), fragColor);
     }
     if (uPointCount > 0 && (uHaze > 0.0 || uMistHalo > 0.0)) {
