@@ -153,7 +153,6 @@ typedef struct PostFxSettings {
     float coverHeight;       // World units it reaches above the ground
     float coverFadeDistance; // World units from the camera over which it fades in, from coverNear to its full look
     float coverNear;         // Share of its full look at the camera, 1 for no fade
-    float coverClumps;       // How much it gathers into separate billows, 0 for an even blanket
     uint8_t stirAir;         // Link stirs the air he moves through: the mist, the ground cover and the plants follow
     float stirStrength;      // How hard he stirs it, 1 as tuned
     float haloStrength;
