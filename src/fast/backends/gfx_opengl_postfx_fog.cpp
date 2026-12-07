@@ -36,8 +36,9 @@ std::pair<float, float> HeightRange(const PostFxTerrainMap& map) {
 } // namespace
 
 const char* FogShaderDefines() {
-    static const std::string defines =
-        std::string(WindShaderDefines()) + "#define MIST_RANGE " + std::to_string(kMistRange) + "\n";
+    static const std::string defines = std::string(WindShaderDefines()) + "#define MIST_RANGE " +
+                                       std::to_string(kMistRange) + "\n#define COVER_SHARE " +
+                                       std::to_string(kCoverShare) + "\n";
     return defines.c_str();
 }
 
@@ -99,7 +100,9 @@ void PostFxOGL::SetMistUniforms(Program& p, const PostFxFrame& frame) {
     SetAirUniforms(p);
     BindTexture(kUnitNoise, mNoise.id);
     glUniform1f(p.Loc("uMistGroundY"), frame.params->mistGroundY);
-    glUniform1f(p.Loc("uMistDrift"), s.mistDrift);
+    glUniform2fv(p.Loc("uMistSteady"), 1, mMistDrifted);
+    glUniform1f(p.Loc("uMistSway"), MistSway(s));
+    glUniform1f(p.Loc("uMistBoiled"), mMistBoiled);
     glUniform4fv(p.Loc("uMistMapRect"), 1, mMistMapRect);
     SetWaterUniforms(p, *frame.params);
 }

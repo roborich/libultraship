@@ -4,12 +4,20 @@
 #include "gfx_opengl_postfx_devtools.h"
 #include "gfx_opengl_postfx_internal.h"
 
+#include <algorithm>
 #include <cmath>
 #include <string>
 
 // The air map: how the air moves around the camera, which the plants bend with and the mist drifts in
 
 namespace Fast {
+
+namespace {
+
+// Seconds the mist moves on at most in a frame, so that after a hitch or a pause it picks up where it was
+constexpr float kMaxMistStep = 0.25f;
+
+} // namespace
 
 const char* WindShaderDefines() {
     static const std::string defines = "#define WIND_DIR " + GlslVec(kPostFxWindDir) + "\n#define WIND_GUST " +
@@ -32,7 +40,9 @@ void MapRectAround(const float eye[3], float range, int size, float rect[4]) {
 // The air steps once a world, at the end of it, for the next one: its plants, on the GPU and the CPU (PostFxTime), and
 // its mist all move with the same air, and with Link's stirring of it
 void PostFxOGL::StepAir(const PostFxFrame& frame, bool wanted) {
-    mAirTime = Seconds();
+    float now = Seconds();
+    StepMistMotion(frame.params->settings, std::clamp(now - mAirTime, 0.0f, kMaxMistStep));
+    mAirTime = now;
     if (!wanted) {
         StepStir(frame, false);
         return;
@@ -49,6 +59,15 @@ void PostFxOGL::StepAir(const PostFxFrame& frame, bool wanted) {
     RestoreState(saved);
 }
 
+// The steady wind carries the mist on, and its shapes change, each as fast as its slider says. Both go on from where
+// they were, so that moving a slider changes how fast they go without jumping.
+void PostFxOGL::StepMistMotion(const PostFxSettings& s, float dt) {
+    float drift = kMistSteadyWind * std::max(s.mistDrift, 0.0f) * dt;
+    mMistDrifted[0] += kPostFxWindDir[0] * drift;
+    mMistDrifted[1] += kPostFxWindDir[2] * drift;
+    mMistBoiled += std::max(s.mistSway, 0.0f) * dt;
+}
+
 void PostFxOGL::DrawAirMap(const PostFxFrame& frame) {
     EnsureTarget(mAirMap, kAirMapSize, kAirMapSize, { GL_RGBA16F }, false);
     if (!mAirMap.complete) {
@@ -62,13 +81,10 @@ void PostFxOGL::DrawAirMap(const PostFxFrame& frame) {
     DrawFullscreen(mAirMap.fbo, kAirMapSize, kAirMapSize);
 }
 
-// For a program that reads the air (kAirRead). Without a map the air is still: nothing bends and nothing is carried
-// on past the steady wind.
+// For a program that reads the air (kAirRead). Without a map the air is still: nothing bends and nothing is carried.
 void PostFxOGL::SetAirUniforms(Program& p) {
     BindTexture(kUnitAirMap, mAirMap.Color().id);
     glUniform4fv(p.Loc("uAirRect"), 1, mAirMapRect);
-    const float drift = kPostFxWindSpeed * mAirTime;
-    glUniform2f(p.Loc("uAirDrift"), kPostFxWindDir[0] * drift, kPostFxWindDir[2] * drift);
     SetStirUniforms(p);
 }
 

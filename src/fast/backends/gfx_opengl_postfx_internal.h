@@ -143,6 +143,15 @@ constexpr float kStirRange = 400.0f;
 constexpr int kStirMapSize = 160;
 // The wind, and how far the mist reaches
 const char* FogShaderDefines();
+// Share of the air's motion the ground cover's streaks move with, which carries what Link stirs of it along too
+constexpr float kCoverShare = 0.5f;
+// World units a second the steady wind carries the air the mist drifts in, at Mist Drift 1. The gusts that bend the
+// plants carry it back and forth on top of that, this many times as far at Mist Sway 1, so that it shows.
+constexpr float kMistSteadyWind = kPostFxWindSpeed * 0.4f;
+constexpr float kMistSwayGain = 1.5f;
+inline float MistSway(const PostFxSettings& s) {
+    return kMistSwayGain * (s.mistSway > 0.0f ? s.mistSway : 0.0f);
+}
 // World units from the camera that the mist reaches, and its map with it, and the map's texels along a side
 constexpr float kMistRange = 5000.0f;
 constexpr int kMistMapSize = 512;

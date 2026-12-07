@@ -14,7 +14,9 @@ uniform float uTerrainBaseY; // The map's heights are relative to this
 uniform float uTerrainOn;    // 0 with no floors to map: mist lies at uMistGroundY
 uniform float uCoverCanopy;  // How high the grass stands where it grows, which the ground cover lies on
 uniform float uMistGroundY;  // Where the mist settles with no map
-uniform float uMistDrift;    // How fast the mist moves with the wind, 1 as tuned
+uniform vec2 uMistSteady;    // How far the steady wind has carried the air the mist drifts in along x and z
+uniform float uMistSway;     // How many times as far as the air that bends the plants the gusts sway it
+uniform float uMistBoiled;   // Seconds its shapes have changed for, at the rate Mist Sway sets
 
 // ValueNoise from lattice values in a texture: the filter does the blend, with its weights eased the same way
 float LatticeNoise(vec2 p) {
@@ -104,11 +106,19 @@ float CoverFloor(vec3 p) {
     return WaterOver(p.xz, ground, p.y + FLOOR_MARGIN);
 }
 
-// How far the wind has carried mist that moves at a share of its speed. Each layer's shapes drift at their own share,
-// and the gusts that bend the grass hurry all of them along as they pass. Link's stirring sweeps them on top of that
-// (Air.swept), whatever their share.
+// How far the air has carried mist that moves with a share of it: on with the steady wind, and back and forth with the
+// gusts that bend the grass, each layer by its own share. Link's stirring sweeps them on top of that (Air.swept),
+// whatever their share.
 vec2 MistCarried(Air air, float share) {
-    return air.carried * (share * uMistDrift);
+    return (uMistSteady + air.carried * uMistSway) * share;
+}
+
+// The mist's shapes change as it goes, even where no wind carries it on: the slow curls that bend them drift across
+// them at this many world units a second
+const vec2 MIST_BOIL = vec2(3.0, -5.0);
+
+vec2 MistBoil() {
+    return MIST_BOIL * uMistBoiled;
 }
 )";
 
@@ -121,7 +131,7 @@ uniform vec4 uMistMapRect; // World x and z of its corner, world units a texel, 
 
 out vec4 fragColor;
 
-const float MIST_SHARE = 0.15;     // Share of the air's speed the wisps drift at
+const float MIST_SHARE = 0.15;     // Share of the air's motion the wisps move with
 const float MIST_BANK_DRIFT = 0.5; // ...and the banks, relative to them
 const float MIST_CHURN_THIN = 0.5; // Where Link has stirred the air all the way up, the mist is this much thinner
 
@@ -135,12 +145,13 @@ void main() {
         floors = TerrainAt(xz).zy;
     }
     floors = vec2(WaterOver(xz, floors.x, ANY_HEIGHT), WaterOver(xz, floors.y, ANY_HEIGHT));
-    // Broad banks drift slower than the wind; the wind combs them into wisps, curled by a slower swirl
+    // Broad banks sway less than the air; it combs them into wisps, curled by a slower swirl that changes their shapes
     Air air = AirAt(xz);
     vec2 flow = MistCarried(air, MIST_SHARE);
     float banks = smoothstep(0.25, 0.75, LatticeNoise((xz - flow * MIST_BANK_DRIFT - air.swept) / 900.0));
     vec2 q = xz - flow - air.swept;
-    vec2 curl = vec2(LatticeNoise(q / 520.0 + 3.1), LatticeNoise(q / 520.0 + 71.7)) - 0.5;
+    vec2 c = (q - MistBoil()) / 520.0;
+    vec2 curl = vec2(LatticeNoise(c + 3.1), LatticeNoise(c + 71.7)) - 0.5;
     float wisps = LatticeNoise((q + curl * 320.0) / 170.0);
     float thickness = mix(0.2, 1.8, banks * 0.55 + wisps * 0.45) / (1.0 + MIST_CHURN_THIN * air.churn);
     fragColor = vec4(floors - uEye.y, thickness, banks);
@@ -159,6 +170,7 @@ uniform float uMistHeight;     // How quickly it thins above the ground
 uniform float uCover;          // Ground cover: the scene's times the density setting
 uniform float uCoverHeight;    // How high it reaches above the ground at its thickest
 uniform vec2 uCoverFade;       // World units over which it fades in, and the share of it at the camera
+uniform float uCoverClumps;    // How much it gathers into the billows, clearing between them, 0 for an even blanket
 uniform float uHaze;           // Glow around local lights
 uniform float uMistHalo;       // ...and how much more of it the mist around them adds
 uniform float uGodRayStrength; // 0 when off
@@ -281,8 +293,7 @@ vec4 MarchMist(vec3 dir, vec2 air, float noise, float atlasTexel) {
 // of which the height over the ground changes evenly.
 const float COVER_RANGE = 6000.0;
 const float COVER_EXTINCTION = 1.0 / 100.0; // At full density, at the ground
-const float COVER_SHARE = 0.5;             // Share of the air's speed the streaks drift at
-const float COVER_POOL_DRIFT = 0.25;       // ...and the patches, relative to them
+const float COVER_POOL_DRIFT = 0.25;       // Share of the streaks' motion the patches move with (COVER_SHARE)
 const float COVER_TALLEST = 1.4;           // Tallest patch, relative to the cover's height
 // Where Link has stirred it all the way up, the cover is kicked up this many times taller and thinned out this many
 // times, mostly into the clear air above it, so that he leaves a clearing in it that fills back in. It thins with the
@@ -295,23 +306,94 @@ const float COVER_WISP_SIZE = 30.0;
 const int COVER_POINTS = 5;
 const float COVER_ALONG[COVER_POINTS] = float[](0.0, 0.6, 0.87, 0.97, 1.0);
 
-// x = density, about 1 on average, y = height, relative to the setting
-vec2 CoverShapeAt(vec2 xz) {
-    Air air = AirAt(xz);
+// Billows: the cover's top rolls in lumps, broad ones with smaller ones riding on them, each moving with its own share
+// of the air so that they roll over one another as the gusts pass. The cover's slow curl (CoverSwirl) bends them and,
+// drifting across them (MistBoil), keeps changing their shapes. The smaller ones fade out with distance, and finer ones
+// still show near the camera, so that none of them shimmer far off.
+const vec2 BILLOW_SHARES = vec2(0.6, 0.85); // Shares of the air's motion the broad and the smaller ones move with
+const float BILLOW_HEIGHT = 0.6;  // How far they raise and lower the cover's top, as a share of its height
+const float BILLOW_RELIEF = 6.0;  // How much steeper they are taken to be for lighting than their height makes them
+const float BILLOW_SUN = 0.8;     // How much more sun their sunward sides catch than flat cover, their far sides less
+const float BILLOW_HOLLOW = 0.3;  // How much less light reaches the hollows between them, how much more their crests
+// The cover gathers into the billows, clearing from the hollows between them (uCoverClumps): thinning to nothing below
+// the first level of Billows and full above the second, thicker by the last so that it is as thick on the whole
+const vec3 BILLOW_CLUMP = vec3(0.44, 0.56, 2.0);
+// World units from the camera over which the smaller ones fade out, the finest, and the gathering into clumps, so that
+// far off, where a look passes through many of them, the cover is an even blanket
+const vec2 BILLOW_SMALL_FADE = vec2(1500.0, 3000.0);
+const vec2 BILLOW_FINE_FADE = vec2(400.0, 1200.0);
+const vec2 BILLOW_CLUMP_FADE = vec2(3000.0, 6000.0);
+
+// The cover's slow patterns where it lies: x = the curl that bends its streaks, y = its pools, both about -0.5 to 0.5
+vec2 CoverSwirl(vec2 xz, Air air) {
     vec2 flow = MistCarried(air, COVER_SHARE);
-    float pools = LatticeNoise((xz - flow * COVER_POOL_DRIFT - air.swept) / 700.0 + 9.1);
-    vec2 q = xz - flow - air.swept;
+    return vec2(LatticeNoise((xz - flow - air.swept - MistBoil()) / 350.0 + 5.3),
+                LatticeNoise((xz - flow * COVER_POOL_DRIFT - air.swept) / 700.0 + 9.1)) -
+           0.5;
+}
+
+// 0 to 1, 0.5 on average. detail: how much of the smaller and the finest ones show, and how much the cover gathers
+// into them (BillowDetail).
+float Billows(vec2 xz, Air air, vec2 swirl, vec3 detail) {
+    vec2 broad = xz - air.swept - MistCarried(air, BILLOW_SHARES.x) + swirl * 90.0;
+    float b = LatticeNoise(broad / 120.0 + 31.3);
+    if (detail.x > 0.0) {
+        vec2 small = xz - air.swept - MistCarried(air, BILLOW_SHARES.y) + swirl * 50.0;
+        b = mix(b, b * 0.6 + LatticeNoise(small / 50.0 + 47.9) * 0.4, detail.x);
+        if (detail.y > 0.0) {
+            b += (LatticeNoise(small / 20.0 + 3.7) - 0.5) * 0.35 * detail.y;
+        }
+    }
+    return clamp(b, 0.0, 1.0);
+}
+
+vec3 BillowDetail(float dist) {
+    return 1.0 - vec3(smoothstep(BILLOW_SMALL_FADE.x, BILLOW_SMALL_FADE.y, dist),
+                      smoothstep(BILLOW_FINE_FADE.x, BILLOW_FINE_FADE.y, dist),
+                      smoothstep(BILLOW_CLUMP_FADE.x, BILLOW_CLUMP_FADE.y, dist));
+}
+
+// How thick the cover is in the billow b, relative to an even blanket: thin to nothing in the hollows between them
+float BillowClump(float b, float detail) {
+    float clump = smoothstep(BILLOW_CLUMP.x, BILLOW_CLUMP.y, b) * BILLOW_CLUMP.z;
+    return mix(1.0, clump, uCoverClumps * detail);
+}
+
+// How the billows where a ray meets the cover shape the light on it: x = the sun's, y = the sky's. Their sunward sides
+// catch more sun and their far sides less; their crests more of both, and the hollows between them less.
+vec2 BillowShade(vec2 xz, vec3 detail) {
+    const float E = 8.0; // World units between the points their slope is taken from
+    Air air = AirAt(xz);
+    vec2 swirl = CoverSwirl(xz, air);
+    float b = Billows(xz, air, swirl, detail);
+    vec2 slope = vec2(Billows(xz + vec2(E, 0.0), air, swirl, detail), Billows(xz + vec2(0.0, E), air, swirl, detail));
+    slope = (slope - b) / E * (uCoverHeight * 2.0 * BILLOW_HEIGHT * BILLOW_RELIEF);
+    vec3 n = normalize(vec3(-slope.x, 1.0, -slope.y));
+    float sky = 1.0 + BILLOW_HOLLOW * (b - 0.5) * 2.0;
+    float sun = 1.0 + BILLOW_SUN * clamp((dot(n, uLightDir) - uLightDir.y) * 2.0, -1.0, 1.0);
+    return vec2(sun * sky, sky);
+}
+
+// x = density, about 1 on average, y = height, relative to the setting. detail: as for Billows.
+vec2 CoverShapeAt(vec2 xz, vec3 detail) {
+    Air air = AirAt(xz);
+    vec2 swirl = CoverSwirl(xz, air);
+    float pools = swirl.y + 0.5;
+    vec2 q = xz - MistCarried(air, COVER_SHARE) - air.swept;
     // Streaks are drawn out along the wind and bent by a slower curl
     vec2 wind = vec2(dot(q, WIND_DIR.xz), dot(q, vec2(-WIND_DIR.z, WIND_DIR.x)));
-    float curl = LatticeNoise(q / 350.0 + 5.3) - 0.5;
-    float streaks = LatticeNoise(vec2(wind.x / 240.0, (wind.y + curl * 180.0) / 60.0));
+    float streaks = LatticeNoise(vec2(wind.x / 240.0, (wind.y + swirl.x * 180.0) / 60.0));
     float n = smoothstep(0.2, 0.8, streaks * 0.55 + pools * 0.45);
     float density = mix(0.05, 1.95, n);
     if (air.churn > 0.01) {
         float wisps = LatticeNoise(q / COVER_WISP_SIZE + 17.3);
         density *= mix(1.0, wisps * 2.0, min(air.churn * 2.0, 1.0)) / (1.0 + COVER_CHURN_THIN * air.churn * air.churn);
     }
-    return vec2(density, mix(2.0 - COVER_TALLEST, COVER_TALLEST, pools) * (1.0 + COVER_CHURN_LIFT * air.churn));
+    float b = Billows(xz, air, swirl, detail);
+    density *= BillowClump(b, detail.z);
+    float billows = mix(1.0 - BILLOW_HEIGHT, 1.0 + BILLOW_HEIGHT, b);
+    return vec2(density,
+                mix(2.0 - COVER_TALLEST, COVER_TALLEST, pools) * billows * (1.0 + COVER_CHURN_LIFT * air.churn));
 }
 
 // A look across distant ground passes through far more of the cover than a look down at it nearby, so left alone it
@@ -358,7 +440,7 @@ vec4 GroundCover(vec3 dir, vec2 air, float atlasTexel) {
     if (end <= start) {
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
-    float tallest = uCoverHeight * COVER_TALLEST * (1.0 + COVER_CHURN_LIFT);
+    float tallest = uCoverHeight * COVER_TALLEST * (1.0 + BILLOW_HEIGHT) * (1.0 + COVER_CHURN_LIFT);
     float depth = 0.0;
     vec3 center = vec3(0.0);
     float prevT = start;
@@ -371,7 +453,7 @@ vec4 GroundCover(vec3 dir, vec2 air, float atlasTexel) {
         float len = t - prevT;
         if (min(rel, prevRel) < tallest && len > 0.0) {
             vec3 low = rel < prevRel ? p : prevP;
-            vec2 shape = CoverShapeAt(low.xz);
+            vec2 shape = CoverShapeAt(low.xz, BillowDetail(rel < prevRel ? t : prevT));
             float top = uCoverHeight * shape.y;
             float stretch = uCover * COVER_EXTINCTION * shape.x * CoverIntegral(prevRel, rel, len, top);
             // Lit halfway up the layer
@@ -388,10 +470,11 @@ vec4 GroundCover(vec3 dir, vec2 air, float atlasTexel) {
     }
     center /= depth;
     depth *= CoverFade(end);
-    vec3 light = MistAmbient() + MistLocalLight(center);
+    vec2 shade = BillowShade(center.xz, BillowDetail(distance(center, uEye)));
+    vec3 light = MistAmbient() * shade.y + MistLocalLight(center);
     vec3 sunLight = MistSunLight(dir);
     if (Peak(sunLight) > 0.0) {
-        light += sunLight * CoverShadow(center, atlasTexel) * CloudShadow(center);
+        light += sunLight * shade.x * CoverShadow(center, atlasTexel) * CloudShadow(center);
     }
     float trans = exp(-depth);
     return vec4(light * (1.0 - trans), trans);

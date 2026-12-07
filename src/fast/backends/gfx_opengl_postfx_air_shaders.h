@@ -11,7 +11,6 @@ namespace Fast::PostFxShaders {
 static const char* kAirRead = R"(
 uniform sampler2D uAirMap;
 uniform vec4 uAirRect;  // World x and z of its corner, world units a texel, 1 / its size in world units
-uniform vec2 uAirDrift; // How far the steady wind has carried the air along x and z
 uniform sampler2D uStirMap;   // xy = how fast Link has set the air moving, zw = how far it has swept what drifts in it
 uniform sampler2D uStirChurn; // r = how stirred up he has left the ground cover
 uniform vec4 uStirRect;       // As uAirRect
@@ -19,7 +18,7 @@ uniform float uStirOn;
 
 struct Air {
     vec2 bend;    // How far it leans a plant's tip along x and z, as a share of the plant's height
-    vec2 carried; // How far the wind has carried what drifts in it along x and z
+    vec2 carried; // How far the gusts have carried what drifts in it along x and z, back and forth as they pass
     vec2 swept;   // ...and how far Link's stirring has swept it on top of that
     float churn;  // How stirred up he has left the ground cover, 0 for settled
 };
@@ -30,7 +29,7 @@ const float STIR_MAX_BEND = 0.9;
 
 Air AirAt(vec2 xz) {
     vec4 a = textureLod(uAirMap, (xz - uAirRect.xy) * uAirRect.w, 0.0);
-    Air air = Air(a.xy, uAirDrift + a.zw, vec2(0.0), 0.0);
+    Air air = Air(a.xy, a.zw, vec2(0.0), 0.0);
     if (uStirOn > 0.5) {
         // The stir map follows Link, and fades out toward its edges
         vec2 uv = (xz - uStirRect.xy) * uStirRect.w;
@@ -49,8 +48,9 @@ Air AirAt(vec2 xz) {
 )";
 
 // The air map: the air around the camera seen from above. xy = how far it bends plants, zw = how far its gusts have
-// carried it on past the steady wind (uAirDrift). WIND_DIR, WIND_GUST, WIND_FLUTTER and WIND_SPEED come from the
-// backend (WindShaderDefines), as PostFxWind has them.
+// carried it, back and forth with the plants. The steady wind that carries the mist on is the mist's own (uMistSteady).
+// WIND_DIR, WIND_GUST, WIND_FLUTTER and WIND_SPEED come from the backend (WindShaderDefines), as PostFxWind
+// has them.
 static const char* kAirMapFs = R"(
 uniform vec4 uAirRect;
 uniform float uAirTime;
@@ -63,8 +63,8 @@ void main() {
     float gust = dot(xz, WIND_DIR.xz) * WIND_GUST.x - uAirTime * WIND_GUST.y;
     float flutter = dot(xz, WIND_FLUTTER.xy) + uAirTime * WIND_FLUTTER.z;
     float bend = sin(gust) * WIND_GUST.z + sin(flutter) * WIND_FLUTTER.w;
-    // The air moves at WIND_SPEED for each unit a plant bends on top of the steady wind, so how far it has been carried
-    // on is the bend's integral over time
+    // The air moves at WIND_SPEED for each unit a plant bends, so how far it has been carried is the bend's integral
+    // over time
     float push = (cos(gust) * WIND_GUST.z / WIND_GUST.y - cos(flutter) * WIND_FLUTTER.w / WIND_FLUTTER.z) * WIND_SPEED;
     fragColor = vec4(WIND_DIR.xz * bend, WIND_DIR.xz * push);
 }
@@ -90,6 +90,10 @@ uniform float uBlade;             // 1 while his blade sweeps the air, else 0
 uniform vec3 uBladeFrom[2];       // Base, then tip, at the start of the tick
 uniform vec3 uBladeTo[2];         // ...and at its end
 uniform float uFloorY;            // The floor under him
+uniform sampler2D uAirMap;        // The air map (kAirMapFs), which carries what Link stirs along with the cover
+uniform vec4 uAirRect;            // Its world x and z of its corner, world units a texel, 1 / its size in world units
+uniform float uAirCarry;          // World units a second it carries the cover for each unit it bends a plant
+uniform vec2 uAirSteady;          // ...and the steady wind, world units a second along x and z
 
 layout(location = 0) out vec4 outState;
 layout(location = 1) out vec4 outChurn;
@@ -122,6 +126,12 @@ vec4 PrevState(vec2 xz) {
 float PrevChurn(vec2 xz) {
     vec2 uv = (xz - uStirPrevRect.xy) * uStirPrevRect.w;
     return Inside(uv) ? textureLod(uStirPrevChurn, uv, 0.0).r : 0.0;
+}
+
+// How fast the air the cover drifts in carries it at xz: on with the steady wind, and back and forth with the gusts
+// that bend the plants (MistCarried)
+vec2 Carried(vec2 xz) {
+    return uAirSteady + textureLod(uAirMap, (xz - uAirRect.xy) * uAirRect.w, 0.0).xy * uAirCarry;
 }
 
 // How fast the air turns at xz
@@ -168,9 +178,9 @@ vec3 BladeSweep(vec2 xz) {
 void main() {
     vec2 xz = uStirRect.xy + gl_FragCoord.xy * uStirRect.z;
     float dt = uStirDt;
-    // What is here now came from upwind
+    // What is here now came from upwind, carried by Link's stirring and by the air the cover drifts in
     vec2 here = PrevState(xz).xy;
-    vec2 from = xz - here * dt;
+    vec2 from = xz - (here + Carried(xz)) * dt;
     vec4 state = PrevState(from);
     vec2 vel = state.xy * exp(-dt / VELOCITY_LIFE) + Confinement(xz) * dt;
     vec2 swept = (state.zw + here * dt) * exp(-dt / SWEPT_LIFE);

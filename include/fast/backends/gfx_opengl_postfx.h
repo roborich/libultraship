@@ -283,6 +283,7 @@ class PostFxOGL final : public PostFxBackend {
     void RunMistMap(const PostFxFrame& frame);
     // The air the plants bend with and the mist drifts in, in gfx_opengl_postfx_air.cpp
     void StepAir(const PostFxFrame& frame, bool wanted);
+    void StepMistMotion(const PostFxSettings& s, float dt);
     void DrawAirMap(const PostFxFrame& frame);
     void SetAirUniforms(Program& p);
     // Link stirring the air around him, in gfx_opengl_postfx_stir.cpp
@@ -479,6 +480,8 @@ class PostFxOGL final : public PostFxBackend {
     Target mAirMap;             // The air around the camera from above (kAirMapFs), drawn at each world's end
     float mAirMapRect[4] = {};  // As mMistMapRect
     float mAirTime = 0.0f;      // Seconds, as Seconds() gives them, that the air map was drawn for
+    float mMistDrifted[2] = {}; // How far the steady wind has carried the mist along x and z (StepMistMotion)
+    float mMistBoiled = 0.0f;   // ...and seconds its shapes have changed for, at the rate Mist Sway sets
     // The stir map around Link (kStirAdvectFs): its state and churn, taking turns frame to frame, mStir[mStirCurrent]
     // holding the latest; the step's own targets, the pressure ending in mStirPressure[0]; where it lies, when it
     // stepped and when Link last stirred it; whether it holds anything

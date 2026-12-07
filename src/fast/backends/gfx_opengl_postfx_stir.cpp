@@ -110,6 +110,13 @@ void PostFxOGL::AdvectStir(const PostFxFrame& frame, float dt, const float prevR
     glUniform3fv(p.Loc("uBladeFrom"), 2, &stir.bladeFrom[0][0]);
     glUniform3fv(p.Loc("uBladeTo"), 2, &stir.bladeTo[0][0]);
     glUniform1f(p.Loc("uFloorY"), stir.floorY);
+    // What he stirs drifts off with the cover
+    const PostFxSettings& s = frame.params->settings;
+    BindTexture(kUnitAirMap, mAirMap.Color().id);
+    glUniform4fv(p.Loc("uAirRect"), 1, mAirMapRect);
+    glUniform1f(p.Loc("uAirCarry"), kPostFxWindSpeed * MistSway(s) * kCoverShare);
+    float steady = kMistSteadyWind * std::max(s.mistDrift, 0.0f) * kCoverShare;
+    glUniform2f(p.Loc("uAirSteady"), kPostFxWindDir[0] * steady, kPostFxWindDir[2] * steady);
     DrawFullscreen(mStirWork.fbo, kStirMapSize, kStirMapSize);
 }
 
