@@ -2024,6 +2024,7 @@ void PostFxOGL::RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan) {
     glUniform1f(p.Loc("uMistHalo"), plan.mistHalo);
     glUniform1f(p.Loc("uPointStrength"), s.pointLightStrength);
     glUniform1f(p.Loc("uShaftHaze"), plan.godRays ? frame.params->shaftHaze * s.godRayStrength : 0.0f);
+    glUniform1f(p.Loc("uGameFog"), s.gameFog ? 1.0f : 0.0f);
     SetCloudUniforms(p, frame);
     glUniform1i(p.Loc("uBeamCount"), 0);
     if (plan.beams) {
