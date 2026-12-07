@@ -550,12 +550,13 @@ struct PostFxWorldPlan {
     bool godRays;
     bool beams;
     bool windowShafts;
-    float mist;     // 0 when too faint to draw
-    float cover;    // Ground cover, likewise
-    float haze;     // Glow around local lights, likewise
-    float mistHalo; // More of it where mist hangs around the lights
-    bool fogPass;   // Mist, god rays and beams, with the halos, at half resolution
-    bool mistMap;   // The mist and god rays read the mist map (kMistMapFs)
+    float mist;        // 0 when too faint to draw
+    float cover;       // Ground cover's density, 0 when there is too little of it to draw
+    float coverAmount; // Share of the ground it covers
+    float haze;        // Glow around local lights, likewise
+    float mistHalo;    // More of it where mist hangs around the lights
+    bool fogPass;      // Mist, god rays and beams, with the halos, at half resolution
+    bool mistMap;      // The mist and god rays read the mist map (kMistMapFs)
     bool worldPass;
     bool depthOfField;
     bool bloom;
@@ -575,7 +576,7 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
     const PostFxSettings& s = params.settings;
     bool localLights = s.pointLights && frame.numPointLights > 0;
     float mist = s.groundMist ? params.mist * s.mistDensity : 0.0f;
-    float cover = s.groundCover ? params.groundCover * s.coverDensity : 0.0f;
+    float coverAmount = s.groundCover ? std::clamp(params.groundCover * s.coverAmount, 0.0f, 1.0f) : 0.0f;
     float haze = s.lightHalos && localLights ? params.haze * s.haloStrength : 0.0f;
 
     PostFxWorldPlan plan{};
@@ -584,7 +585,8 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
     plan.materials = mapsValid && frame.specularMaps && s.specularStrength > 0.0f;
     plan.godRays = s.godRays && shadowsValid && params.hasSun && s.godRayStrength > 0.0f && params.shaftHaze > 0.0f;
     plan.mist = mist > kMinMist ? mist : 0.0f;
-    plan.cover = cover > kMinCover ? cover : 0.0f;
+    plan.coverAmount = coverAmount > kMinCover ? coverAmount : 0.0f;
+    plan.cover = plan.coverAmount > 0.0f ? std::max(s.coverDensity, 0.0f) : 0.0f;
     plan.haze = haze > kMinHaze ? haze : 0.0f;
     plan.mistHalo = s.lightHalos && localLights && plan.mist > 0.0f ? s.haloStrength * kMistHalo : 0.0f;
     plan.beams = s.beams && s.beamStrength > 0.0f && frame.numBeams > 0;
@@ -2015,8 +2017,9 @@ void PostFxOGL::RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan) {
     glUniform1f(p.Loc("uMist"), plan.mist);
     glUniform1f(p.Loc("uMistHeight"), std::max(s.mistHeight, 1.0f));
     glUniform1f(p.Loc("uCover"), plan.cover);
+    glUniform1f(p.Loc("uCoverAmount"), plan.coverAmount);
     glUniform1f(p.Loc("uCoverHeight"), std::max(s.coverHeight, 1.0f));
-    glUniform2f(p.Loc("uCoverFade"), std::max(s.coverFadeDistance, 1.0f), std::clamp(s.coverNear, 0.0f, 1.0f));
+    glUniform1f(p.Loc("uCoverWisps"), std::clamp(s.coverWisps, 0.0f, 1.0f));
     glUniform1f(p.Loc("uHaze"), plan.haze);
     glUniform1f(p.Loc("uMistHalo"), plan.mistHalo);
     glUniform1f(p.Loc("uPointStrength"), s.pointLightStrength);

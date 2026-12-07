@@ -166,9 +166,10 @@ uniform sampler2D uMistMap;
 uniform vec4 uMistMapRect;     // World x and z of its corner, world units a texel, 1 / its size in world units
 uniform float uMist;           // Scene mist times the density setting
 uniform float uMistHeight;     // How quickly it thins above the ground
-uniform float uCover;          // Ground cover: the scene's times the density setting
-uniform float uCoverHeight;    // How high it reaches above the ground at its thickest
-uniform vec2 uCoverFade;       // World units over which it fades in, and the share of it at the camera
+uniform float uCover;          // Ground cover: how thick a patch of it is, 0 for none
+uniform float uCoverAmount;    // ...the share of the ground its patches cover, 0 to 1
+uniform float uCoverHeight;    // ...how high it reaches above the ground at its thickest
+uniform float uCoverWisps;     // ...and how much fine detail tears it into wisps, 0 to 1
 uniform float uHaze;           // Glow around local lights
 uniform float uMistHalo;       // ...and how much more of it the mist around them adds
 uniform float uShaftHaze;      // How hazy the air is, which the sun lights into shafts: 0 for clear air or god rays off
@@ -275,24 +276,45 @@ float MistRangeFade(float t) {
     return 1.0 - smoothstep(MIST_RANGE * 0.85, MIST_RANGE, t);
 }
 
-// Ground cover: mist lying only a little deep on the ground, streaming along with the wind faster than the mist above
-// and pooling in slow patches. It is thickest at the ground and thins to nothing at its top. Too thin to march, it is
-// integrated exactly over stretches of the ray, crowded toward the ray's end where the ray meets the ground, along each
-// of which the height over the ground changes evenly.
+// Ground cover: mist lying only a little deep on the ground in patches, streaming along with the wind faster than the
+// mist above. It is thickest at the ground and thins to nothing at its top. Where there is less of it, there are fewer
+// and smaller patches, not thinner ones. A patch looks as thick from near as from far: a look across distant ground
+// passes through more of it, but past the gaps between patches too.
 const float COVER_RANGE = 6000.0;
-const float COVER_EXTINCTION = 1.0 / 100.0; // At full density, at the ground
-const float COVER_POOL_DRIFT = 0.25;       // Share of the streaks' motion the patches move with (COVER_SHARE)
-const float COVER_TALLEST = 1.4;           // Tallest patch, relative to the cover's height
+const float COVER_EXTINCTION = 1.0 / 20.0; // At the ground in the thick of a patch, at density 1
+const float COVER_POOL_DRIFT = 0.25;       // Share of the streaks' motion the pools move with (COVER_SHARE)
+// Where its patches lie: broad blobs COVER_BLOB_SIZE world units across and the slower pools make a pattern about 0.5 on
+// average, and the cover lies where it rises over a level set by the amount, fading in over COVER_EDGE either side of
+// it, so that its patches have soft edges. Within a patch, streaks drawn out along the wind make it thicker and thinner.
+const float COVER_BLOB_SIZE = 180.0;
+const float COVER_EDGE = 0.12;
+// Cold mist settles in hollows and at the foot of walls and steps, and runs off hilltops and the edges of ledges: per
+// world unit the ground lies under the land around it, the pattern rises this much, by at most COVER_POOL_MOST
+const float COVER_POOLING = 1.0 / 400.0;
+const float COVER_POOL_MOST = 0.1;
+// A patch stands this tall at its edge and in its thick, relative to the height setting, and its top rolls up and down
+// by COVER_LUMPS of it with its streaks
+const vec2 COVER_PATCH_HEIGHT = vec2(0.3, 1.2);
+const float COVER_LUMPS = 0.35;
+// Wisps: finer detail that tears the patches into strands, COVER_WISP_SIZE world units across, fading out with
+// distance from COVER_WISP_FADE.x to .y, where they would only shimmer
+const float COVER_WISP_SIZE = 30.0;
+const vec2 COVER_WISP_FADE = vec2(800.0, 2000.0);
 // Where Link has stirred it all the way up, the cover is kicked up this many times taller and thinned out this many
 // times, mostly into the clear air above it, so that he leaves a clearing in it that fills back in. It thins with the
 // churn squared, so the faint churn at the clearing's edge and at the end of his wake hardly shows: the clearing keeps
-// to where he walks and fills back in soon after. What is left of it there is torn into wisps (COVER_WISP_SIZE world
-// units across) that his swirls twist as they turn.
+// to where he walks and fills back in soon after. What is left of it there is torn into wisps.
 const float COVER_CHURN_LIFT = 1.0;
 const float COVER_CHURN_THIN = 12.0;
-const float COVER_WISP_SIZE = 30.0;
+// Points along the ray where its height over the ground is found, crowded toward its end, where it meets the ground,
+// and the pieces the part of it under the cover's top is cut into, each with the cover's shape where it lies
 const int COVER_POINTS = 5;
 const float COVER_ALONG[COVER_POINTS] = float[](0.0, 0.6, 0.87, 0.97, 1.0);
+const int COVER_PIECES = 4;
+// A thin layer seen edge-on is far thicker than seen from above, and would lie as a white sheet over all distant
+// ground. Like a small cloud, a patch instead looks no thicker than it does from this steep a look (the sine of the
+// angle between the ray and the ground), however shallow the look across it.
+const float COVER_SHALLOWEST = 0.35;
 
 // The cover's slow patterns where it lies: x = the curl that bends its streaks, y = its pools, both about -0.5 to 0.5
 vec2 CoverSwirl(vec2 xz, Air air) {
@@ -302,32 +324,48 @@ vec2 CoverSwirl(vec2 xz, Air air) {
            0.5;
 }
 
-// x = density, about 1 on average, y = height, relative to the setting
-vec2 CoverShapeAt(vec2 xz) {
+// How much lower the ground at xz lies than the land around it, as a rise in the cover's pattern
+float CoverPooling(vec2 xz) {
+    if (uTerrainOn < 0.5) {
+        return 0.0;
+    }
+    vec4 t = TerrainAt(xz);
+    return clamp((t.z - t.x) * COVER_POOLING, -COVER_POOL_MOST, COVER_POOL_MOST);
+}
+
+// The pattern's level the cover lies over: about half the ground at amount 0.5, none at 0, nearly all at 1
+float CoverLevel() {
+    return 0.5 + (0.5 - uCoverAmount) * 0.9;
+}
+
+// x = density, 0 to about 1, y = height, relative to the setting. dist: how far from the eye xz lies; pooling: the
+// ground's (CoverPooling).
+vec2 CoverShapeAt(vec2 xz, float dist, float pooling) {
     Air air = AirAt(xz);
     vec2 swirl = CoverSwirl(xz, air);
     float pools = swirl.y + 0.5;
     vec2 q = xz - MistCarried(air, COVER_SHARE) - air.swept;
     // Streaks are drawn out along the wind and bent by a slower curl
     vec2 wind = vec2(dot(q, WIND_DIR.xz), dot(q, vec2(-WIND_DIR.z, WIND_DIR.x)));
-    float streaks = LatticeNoise(vec2(wind.x / 240.0, (wind.y + swirl.x * 180.0) / 60.0));
-    float n = smoothstep(0.2, 0.8, streaks * 0.55 + pools * 0.45);
-    float density = mix(0.05, 1.95, n);
-    if (air.churn > 0.01) {
-        float wisps = LatticeNoise(q / COVER_WISP_SIZE + 17.3);
-        density *= mix(1.0, wisps * 2.0, min(air.churn * 2.0, 1.0)) / (1.0 + COVER_CHURN_THIN * air.churn * air.churn);
+    float blobs = LatticeNoise((q + swirl * 60.0) / COVER_BLOB_SIZE + 23.1);
+    float pattern = blobs * 0.55 + pools * 0.45 + pooling;
+    float level = CoverLevel();
+    float thick = smoothstep(level - COVER_EDGE, level + COVER_EDGE, pattern);
+    if (thick <= 0.0) {
+        return vec2(0.0, 1.0);
     }
-    return vec2(density, mix(2.0 - COVER_TALLEST, COVER_TALLEST, pools) * (1.0 + COVER_CHURN_LIFT * air.churn));
-}
-
-// A look across distant ground passes through far more of the cover than a look down at it nearby, so left alone it
-// builds up without end. Instead it fades in from its near share at the camera to its full look at the fade distance,
-// and holds there. Its full look is as thick as it would be COVER_FULL away.
-const float COVER_FULL = 1500.0;
-
-float CoverFade(float dist) {
-    dist = max(dist, 1.0);
-    return COVER_FULL / dist * mix(uCoverFade.y, 1.0, min(dist / uCoverFade.x, 1.0));
+    float streaks = LatticeNoise(vec2(wind.x / 240.0, (wind.y + swirl.x * 180.0) / 60.0));
+    float height = mix(COVER_PATCH_HEIGHT.x, COVER_PATCH_HEIGHT.y, thick) * (1.0 + (streaks - 0.5) * 2.0 * COVER_LUMPS);
+    float density = thick * mix(0.35, 1.65, streaks);
+    float wisps = uCoverWisps * (1.0 - smoothstep(COVER_WISP_FADE.x, COVER_WISP_FADE.y, dist));
+    float churn = min(air.churn * 2.0, 1.0);
+    float tear = max(wisps, churn);
+    if (tear > 0.0) {
+        float strands = LatticeNoise((q + swirl * 40.0) / COVER_WISP_SIZE + 17.3);
+        density *= mix(1.0, smoothstep(0.25, 0.75, strands) * 2.0, tear);
+    }
+    density /= 1.0 + COVER_CHURN_THIN * air.churn * air.churn;
+    return vec2(density, height * (1.0 + COVER_CHURN_LIFT * air.churn));
 }
 
 // Along a stretch of length len whose height over the ground goes evenly from r0 to r1, the integral of the cover's
@@ -356,46 +394,87 @@ float CoverShadow(vec3 p, float atlasTexel) {
     return FarCascadeTap(uShadowMap, p + uLightDir * uShadowTexel[1] * lift, atlasTexel);
 }
 
+// The ray's height over the ground at the points along it (COVER_ALONG), between which it changes evenly
+struct CoverRay {
+    float t[COVER_POINTS];
+    float rel[COVER_POINTS];
+};
+
+float CoverRelAt(CoverRay r, float t) {
+    for (int i = 1; i < COVER_POINTS; i++) {
+        if (t <= r.t[i] || i == COVER_POINTS - 1) {
+            return mix(r.rel[i - 1], r.rel[i], clamp((t - r.t[i - 1]) / max(r.t[i] - r.t[i - 1], 1e-3), 0.0, 1.0));
+        }
+    }
+    return r.rel[COVER_POINTS - 1];
+}
+
+// The part of the ray under the cover's top: from where it first comes down under it to where it last is under it
+vec2 CoverUnder(CoverRay r, float tallest) {
+    vec2 under = vec2(-1.0);
+    for (int i = 1; i < COVER_POINTS; i++) {
+        float r0 = r.rel[i - 1], r1 = r.rel[i];
+        if (min(r0, r1) >= tallest || r.t[i] <= r.t[i - 1]) {
+            continue;
+        }
+        float enter = r0 > tallest ? mix(r.t[i - 1], r.t[i], (r0 - tallest) / (r0 - r1)) : r.t[i - 1];
+        float leave = r1 > tallest ? mix(r.t[i - 1], r.t[i], (r0 - tallest) / (r0 - r1)) : r.t[i];
+        under = vec2(under.x < 0.0 ? enter : under.x, leave);
+    }
+    return under;
+}
+
 // The cover lies thin enough that the light reaching it changes little along the stretches a ray crosses it in, so it is
 // lit once, where most of what the ray meets of it lies
-vec4 GroundCover(vec3 dir, vec2 air, float atlasTexel) {
+vec4 GroundCover(vec3 dir, vec2 air, float noise, float atlasTexel) {
     float start = air.x;
     float end = min(air.y, COVER_RANGE);
     if (end <= start) {
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
-    float tallest = uCoverHeight * COVER_TALLEST * (1.0 + COVER_CHURN_LIFT);
+    float tallest = uCoverHeight * COVER_PATCH_HEIGHT.y * (1.0 + COVER_LUMPS) * (1.0 + COVER_CHURN_LIFT);
+    CoverRay ray;
+    for (int i = 0; i < COVER_POINTS; i++) {
+        ray.t[i] = mix(start, end, COVER_ALONG[i]);
+        vec3 p = uEye + dir * ray.t[i];
+        ray.rel[i] = max(p.y - CoverFloor(p), 0.0);
+    }
+    vec2 under = CoverUnder(ray, tallest);
+    if (under.y <= under.x) {
+        return vec4(0.0, 0.0, 0.0, 1.0);
+    }
+    // The pieces lie near where the ray meets the ground, which says how much the cover pools there for all of them
+    float pooling = CoverPooling((uEye + dir * end).xz);
     float depth = 0.0;
     vec3 center = vec3(0.0);
-    float prevT = start;
-    vec3 prevP = uEye + dir * start;
-    float prevRel = max(prevP.y - CoverFloor(prevP), 0.0);
-    for (int i = 1; i < COVER_POINTS; i++) {
-        float t = mix(start, end, COVER_ALONG[i]);
-        vec3 p = uEye + dir * t;
-        float rel = max(p.y - CoverFloor(p), 0.0);
-        float len = t - prevT;
-        if (min(rel, prevRel) < tallest && len > 0.0) {
-            vec3 low = rel < prevRel ? p : prevP;
-            float lowT = rel < prevRel ? t : prevT;
-            vec2 shape = CoverShapeAt(low.xz);
-            float top = uCoverHeight * shape.y;
-            // Faded by how far off its own cover lies, which may be far nearer than the ray's end
-            float stretch =
-                uCover * COVER_EXTINCTION * shape.x * CoverIntegral(prevRel, rel, len, top) * CoverFade(lowT);
-            // Lit halfway up the layer
-            low.y += top * 0.5 - min(rel, prevRel);
-            center += low * stretch;
-            depth += stretch;
+    vec2 crossed = vec2(0.0); // How far the ray rose or fell over the ground under the cover's top, and how far it went
+    float len = (under.y - under.x) / float(COVER_PIECES);
+    for (int k = 0; k < COVER_PIECES; k++) {
+        float t0 = under.x + len * float(k);
+        float r0 = CoverRelAt(ray, t0);
+        float r1 = CoverRelAt(ray, t0 + len);
+        crossed += vec2(abs(r1 - r0), len);
+        if (min(r0, r1) >= tallest) {
+            continue;
         }
-        prevT = t;
-        prevP = p;
-        prevRel = rel;
+        float at = t0 + len * noise;
+        vec3 s = uEye + dir * at;
+        vec2 shape = CoverShapeAt(s.xz, at, pooling);
+        if (shape.x <= 0.0) {
+            continue;
+        }
+        float top = uCoverHeight * shape.y;
+        float piece = uCover * COVER_EXTINCTION * shape.x * CoverIntegral(r0, r1, len, top);
+        // Lit halfway up the layer
+        s.y += top * 0.5 - mix(r0, r1, noise);
+        center += s * piece;
+        depth += piece;
     }
     if (depth < 1e-5) {
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
     center /= depth;
+    depth *= min(max(crossed.x / crossed.y, 0.03) / COVER_SHALLOWEST, 1.0);
     vec3 light = AirAmbient() + AirLocalLight(center);
     vec3 sunLight = AirSunLight(dir);
     if (Peak(sunLight) > 0.0) {
@@ -523,7 +602,7 @@ void main() {
 
     // The cover lies farthest along the ray, on the ground it ends at, with the mist in front of it
     if (uCover > 0.0) {
-        fragColor = GroundCover(ray.dir, air, atlasTexel);
+        fragColor = GroundCover(ray.dir, air, noise, atlasTexel);
     }
     if (uMist > 0.0 || uShaftHaze > 0.0) {
         fragColor = InFront(MarchAir(ray.dir, air, noise, atlasTexel), fragColor);
