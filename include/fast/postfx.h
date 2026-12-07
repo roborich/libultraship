@@ -49,6 +49,12 @@ typedef enum PostFxPointFalloff {
     POSTFX_FALLOFF_SOFT, // Inverse square past the game's radius, faded out smoothly by the reach
 } PostFxPointFalloff;
 
+typedef enum PostFxDistanceFog {
+    POSTFX_DISTANCE_FOG_GAME, // The game's own: everything blends toward the fog color with distance
+    POSTFX_DISTANCE_FOG_LIT,  // As much as the game's, drawn in the air: darker in shade, brighter toward the sun
+    POSTFX_DISTANCE_FOG_OFF,
+} PostFxDistanceFog;
+
 typedef enum PostFxCloudStyle {
     POSTFX_CLOUDS_LAYER, // A flat sheet at the cloud height, seen from below
     POSTFX_CLOUDS_DOME,  // Rings of upright heaps around the horizon, thinning out before straight up
@@ -149,7 +155,9 @@ typedef struct PostFxSettings {
     float mistDrift;     // How fast a steady wind carries the mist on, 0 for none
     float mistSway;      // How far the mist sways with the gusts that bend the grass and how fast its shapes change
     uint8_t groundCover; // A thin layer of mist lying on the ground, rolling with the wind
-    uint8_t gameFog;     // The game's own fog, which blends the world toward its fog color with distance
+    uint8_t distanceFog; // PostFxDistanceFog
+    float fogShadows;    // How much darker the lit distance fog is where the sun doesn't reach, 0 to 1
+    float fogSunGlow;    // ...and how much brighter it is looking toward the sun
     float coverAmount;   // Share of the ground it lies on where the scene's cover is full, in patches
     float coverDensity;  // How thick a patch of it is
     float coverHeight;   // World units it reaches above the ground

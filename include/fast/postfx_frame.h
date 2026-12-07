@@ -131,9 +131,10 @@ struct PostFxFrame {
     float viewProj[4][4];    // World -> clip as rasterized (aspect, y-flip and jitter applied)
     float clipToWorld[4][4]; // Inverse of viewProj
     float eye[3];
-    int viewport[4]; // x, y, width, height in framebuffer pixels
-    float jitter[2]; // Sub-pixel offset the world was drawn with for TAA, in clip x and y per unit of w
-    float fogMul, fogOffset;
+    int viewport[4];         // x, y, width, height in framebuffer pixels
+    float jitter[2];         // Sub-pixel offset the world was drawn with for TAA, in clip x and y per unit of w
+    float fogMul, fogOffset; // The game's fog as the world was drawn with it, 0 when it isn't
+    float sceneFogMul, sceneFogOffset; // ...and as the scene sets it, drawn or not
     float fogColor[3];
     const float* casterTris; // World-space shadow caster triangles, xyz per vertex
     size_t casterVertCount;
@@ -176,7 +177,7 @@ inline bool PostFxWantsLightningMap(const PostFxParams& p) {
 }
 
 inline bool PostFxWantsSunShadowMap(const PostFxParams& p) {
-    return (p.settings.shadows || p.settings.godRays) && p.hasSun;
+    return (p.settings.shadows || p.settings.godRays || p.settings.distanceFog == POSTFX_DISTANCE_FOG_LIT) && p.hasSun;
 }
 
 inline bool PostFxWantsClouds(const PostFxParams& p) {
