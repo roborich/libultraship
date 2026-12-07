@@ -149,6 +149,7 @@ typedef struct PostFxSettings {
     float mistDrift;     // How fast a steady wind carries the mist on, 0 for none
     float mistSway;      // How far the mist sways with the gusts that bend the grass and how fast its shapes change
     uint8_t groundCover; // A thin layer of mist lying on the ground, rolling with the wind
+    uint8_t gameFog;     // The game's own fog, which blends the world toward its fog color with distance
     float coverAmount;   // Share of the ground it lies on where the scene's cover is full, in patches
     float coverDensity;  // How thick a patch of it is
     float coverHeight;   // World units it reaches above the ground

@@ -220,6 +220,7 @@ void InterpreterPostFx::EndWorld(const PostFxParams* params) {
     mCapture.EndWorld();
     mSway.EndWorld();
     mJitterOn = false;
+    mGameFog = true;
     PostFxFrame frame{};
     bool built = BuildFrame(POSTFX_STAGE_WORLD_END, params, frame);
     if (built) {
@@ -258,6 +259,7 @@ void InterpreterPostFx::BeginWorld(const PostFxParams* params) {
     }
     mCapture.BeginWorld(*params, mCaps, eye);
     mSway.BeginWorld(*params, mBackend->PostFxTime());
+    mGameFog = params->settings.gameFog != 0;
     mWorldCount++;
     BeginJitter(params);
     mFramesSinceWorld = 0;
@@ -354,8 +356,9 @@ bool InterpreterPostFx::BuildFrame(int stage, const PostFxParams* params, PostFx
         return false;
     }
 
-    frame.fogMul = mGfx.mRsp->fog_mul;
-    frame.fogOffset = mGfx.mRsp->fog_offset;
+    // Without the game's fog nothing the post-fx draw or relight is fogged either
+    frame.fogMul = params->settings.gameFog ? mGfx.mRsp->fog_mul : 0.0f;
+    frame.fogOffset = params->settings.gameFog ? mGfx.mRsp->fog_offset : 0.0f;
     frame.fogColor[0] = rdp->fog_color.r / 255.0f;
     frame.fogColor[1] = rdp->fog_color.g / 255.0f;
     frame.fogColor[2] = rdp->fog_color.b / 255.0f;

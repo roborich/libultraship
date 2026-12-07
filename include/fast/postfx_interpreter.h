@@ -93,6 +93,10 @@ class InterpreterPostFx {
     bool WantsWorldPositions() const {
         return mCapture.CapturingCasters() || mCapture.CapturingGround() || mGBufferFb >= 0 || mSway.On();
     }
+    // Whether the world's surfaces blend toward the game's fog color with distance
+    bool DrawsGameFog() const {
+        return mGameFog;
+    }
     // The game's own plants: the model being drawn sways, and so do the cards of the textures it names
     const PostFxPlantSway& Sway() const {
         return mSway;
@@ -212,6 +216,7 @@ class InterpreterPostFx {
     bool mFloatGameFb = false;
     uint32_t mMapUploadsThisWorld = 0;
     bool mJitterOn = false; // The world being drawn is jittered
+    bool mGameFog = true;   // The world being drawn has the game's fog
     float mJitter[2] = {};  // Its offset in framebuffer pixels, kept for the stages that follow its end
     // The material map variant of a shader program last drawn with
     struct {
