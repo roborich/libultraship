@@ -169,8 +169,7 @@ uniform float uMistHeight;     // How quickly it thins above the ground
 uniform float uCover;          // Ground cover: how thick a patch of it is, 0 for none
 uniform float uCoverAmount;    // ...the share of the ground its patches cover, 0 to 1
 uniform float uCoverHeight;    // ...how high it reaches above the ground at its thickest
-uniform float uCoverWisps;     // ...how much fine detail tears it into wisps, 0 to 1
-uniform float uCoverPatchSize; // ...and how wide its patches are, in world units (COVER_BLOB_SIZE as tuned)
+uniform float uCoverWisps;     // ...and how much fine detail tears it into wisps, 0 to 1
 uniform float uHaze;           // Glow around local lights
 uniform float uMistHalo;       // ...and how much more of it the mist around them adds
 uniform float uShaftHaze;      // How hazy the air is, which the sun lights into shafts: 0 for clear air or god rays off
@@ -284,13 +283,13 @@ float MistRangeFade(float t) {
 const float COVER_RANGE = 6000.0;
 const float COVER_EXTINCTION = 1.0 / 20.0; // At the ground in the thick of a patch, at density 1
 const float COVER_POOL_DRIFT = 0.25;       // Share of the streaks' motion the pools move with (COVER_SHARE)
-// Where its patches lie: broad blobs about uCoverPatchSize world units across and the slower, wider pools make a pattern
-// about 0.5 on average, and the cover lies where it rises over a level set by the amount, fading in over COVER_EDGE
+// Where its patches lie: broad blobs about COVER_BLOB_SIZE world units across and the slower, wider pools make a
+// pattern about 0.5 on average, and the cover lies where it rises over a level set by the amount, fading in over COVER_EDGE
 // either side of it, so that its patches have soft edges. Within a patch, streaks drawn out along the wind make it
 // thicker and thinner. Far off, where a look across the ground would skip over patches, they even out: the pattern
 // fades to its average and the edges widen by COVER_FAR_EDGE, from COVER_PATCH_FADE.x to .y patch sizes away.
-const float COVER_BLOB_SIZE = 180.0; // The patch size the shapes are tuned at
-const float COVER_POOL_SIZE = 700.0; // ...and the pools' size there
+const float COVER_BLOB_SIZE = 180.0;
+const float COVER_POOL_SIZE = 700.0;
 const float COVER_EDGE = 0.12;
 const float COVER_FAR_EDGE = 0.15;
 const vec2 COVER_PATCH_FADE = vec2(16.0, 32.0);
@@ -322,12 +321,11 @@ const int COVER_PIECES = 4;
 // angle between the ray and the ground), however shallow the look across it.
 const float COVER_SHALLOWEST = 0.35;
 
-// The cover's slow patterns where it lies: x = the curl that bends its streaks, y = its pools, both about -0.5 to 0.5.
-// scale: the patch size relative to COVER_BLOB_SIZE.
-vec2 CoverSwirl(vec2 xz, Air air, float scale) {
+// The cover's slow patterns where it lies: x = the curl that bends its streaks, y = its pools, both about -0.5 to 0.5
+vec2 CoverSwirl(vec2 xz, Air air) {
     vec2 flow = MistCarried(air, COVER_SHARE);
     return vec2(LatticeNoise((xz - flow - air.swept - MistBoil()) / 350.0 + 5.3),
-                LatticeNoise((xz - flow * COVER_POOL_DRIFT - air.swept) / (COVER_POOL_SIZE * scale) + 9.1)) -
+                LatticeNoise((xz - flow * COVER_POOL_DRIFT - air.swept) / COVER_POOL_SIZE + 9.1)) -
            0.5;
 }
 
@@ -349,14 +347,13 @@ float CoverLevel() {
 // ground's (CoverPooling).
 vec2 CoverShapeAt(vec2 xz, float dist, float pooling) {
     Air air = AirAt(xz);
-    float scale = uCoverPatchSize / COVER_BLOB_SIZE;
-    vec2 swirl = CoverSwirl(xz, air, scale);
+    vec2 swirl = CoverSwirl(xz, air);
     float pools = swirl.y + 0.5;
     vec2 q = xz - MistCarried(air, COVER_SHARE) - air.swept;
     // Streaks are drawn out along the wind and bent by a slower curl
     vec2 wind = vec2(dot(q, WIND_DIR.xz), dot(q, vec2(-WIND_DIR.z, WIND_DIR.x)));
-    float blobs = LatticeNoise((q + swirl * 60.0 * scale) / uCoverPatchSize + 23.1);
-    float far = smoothstep(COVER_PATCH_FADE.x, COVER_PATCH_FADE.y, dist / uCoverPatchSize);
+    float blobs = LatticeNoise((q + swirl * 60.0) / COVER_BLOB_SIZE + 23.1);
+    float far = smoothstep(COVER_PATCH_FADE.x, COVER_PATCH_FADE.y, dist / COVER_BLOB_SIZE);
     float pattern = mix(blobs * 0.55 + pools * 0.45, 0.5, far) + pooling;
     float level = CoverLevel();
     float edge = COVER_EDGE + COVER_FAR_EDGE * far;
