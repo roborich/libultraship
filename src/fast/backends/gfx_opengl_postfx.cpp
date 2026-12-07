@@ -2020,6 +2020,7 @@ void PostFxOGL::RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan) {
     glUniform1f(p.Loc("uCoverAmount"), plan.coverAmount);
     glUniform1f(p.Loc("uCoverHeight"), std::max(s.coverHeight, 1.0f));
     glUniform1f(p.Loc("uCoverWisps"), std::clamp(s.coverWisps, 0.0f, 1.0f));
+    glUniform1f(p.Loc("uCoverPatchSize"), std::max(s.coverPatchSize, 10.0f));
     glUniform1f(p.Loc("uHaze"), plan.haze);
     glUniform1f(p.Loc("uMistHalo"), plan.mistHalo);
     glUniform1f(p.Loc("uPointStrength"), s.pointLightStrength);
