@@ -171,22 +171,31 @@ uniform float uCoverHeight;    // How high it reaches above the ground at its th
 uniform vec2 uCoverFade;       // World units over which it fades in, and the share of it at the camera
 uniform float uHaze;           // Glow around local lights
 uniform float uMistHalo;       // ...and how much more of it the mist around them adds
-uniform float uGodRayStrength; // 0 when off
-uniform float uShaftHaze;      // How hazy the air is for god rays: 0 for clear air, 1 for a hazy morning
-uniform float uShadowDistance;
+uniform float uShaftHaze;      // How hazy the air is, which the sun lights into shafts: 0 for clear air or god rays off
 uniform float uPointStrength;  // The local lights' strength setting
 
 out vec4 fragColor;
 
-// Mist is lit like the surfaces around it: ambient light from all around, and the sun or moon
-vec3 MistAmbient() {
+// The haze, the mist and the ground cover are the same air and are lit alike: by the light from all around, as the
+// surfaces around them are, by torches and flames, and by the sun or moon where it reaches them, scattered onward more
+// than to the sides
+vec3 AirAmbient() {
     return mix(uAmbientColor, uFogColor, 0.5);
 }
 
-// Torches and flames light the mist around them, fading out at their reach
-const float MIST_LOCAL_LIGHT = 0.6;
+const float AIR_PHASE_SIDE = 0.2;   // Share of the sun's light the air scatters to every side
+const float AIR_PHASE_ONWARD = 0.3; // ...and onward, more the nearer the view is to looking into the sun
+const float AIR_PHASE_G = 0.5;
 
-vec3 MistLocalLight(vec3 p) {
+vec3 AirSunLight(vec3 dir) {
+    bool sun = uHasSun > 0.5 && uLightDir.y > 0.0;
+    return sun ? uLightColor * (AIR_PHASE_SIDE + AIR_PHASE_ONWARD * Phase(AIR_PHASE_G, dot(dir, uLightDir))) : vec3(0.0);
+}
+
+// Torches and flames light the air around them, fading out at their reach
+const float AIR_LOCAL_LIGHT = 0.6;
+
+vec3 AirLocalLight(vec3 p) {
     vec3 total = vec3(0.0);
     for (int i = 0; i < uPointCount; i++) {
         vec3 d = p - uPointPos[i];
@@ -194,12 +203,20 @@ vec3 MistLocalLight(vec3 p) {
         float f = max(1.0 - dot(d, d) / (reach * reach), 0.0);
         total += uPointColor[i] * f * f;
     }
-    return total * (MIST_LOCAL_LIGHT * uPointStrength);
+    return total * (AIR_LOCAL_LIGHT * uPointStrength);
 }
 
-vec3 MistSunLight(vec3 dir) {
-    bool sun = uHasSun > 0.5 && uLightDir.y > 0.0;
-    return sun ? uLightColor * Phase(0.45, dot(dir, uLightDir)) * 0.5 : vec3(0.0);
+// The sun reaching a point in the air past trees, buildings and clouds: the near cascade where it covers the point, so
+// the shadows of trees and posts show as shafts, then the far one
+float AirSunVisibility(vec3 p, float atlasTexel) {
+    const float NEAR_BIAS = 0.0005;
+    float lit = 1.0;
+    if (uShadowsValid > 0.5) {
+        vec3 uvz = ShadowCoord(0, p);
+        lit = CascadeEdge(uvz) > 0.0 ? AtlasTap(uShadowMap, 0, uvz.xy, uvz.z - NEAR_BIAS, atlasTexel)
+                                     : FarCascadeTap(uShadowMap, p, atlasTexel);
+    }
+    return lit * CloudShadow(p);
 }
 
 // Mist hugging the ground, thinning above it. It lies in broad banks that drift slower than the wind, thicker and
@@ -227,11 +244,15 @@ float MistThickness() {
     return ratio > 1.0 ? ratio : sqrt(ratio);
 }
 
+// The mist's density where the mist map reads m, this high above the floor
+float MistDensityAt(vec4 m, float above) {
+    float height = uMistHeight * mix(2.0 - MIST_TALLEST_BANK, MIST_TALLEST_BANK, m.w);
+    return uMist * MIST_EXTINCTION * MistThickness() * exp(-above / height) * m.z;
+}
+
 float MistDensity(vec3 p) {
     vec4 m = MistMapAt(p.xz);
-    float height = uMistHeight * mix(2.0 - MIST_TALLEST_BANK, MIST_TALLEST_BANK, m.w);
-    float layer = exp(-max(p.y - FloorUnder(p.y, m.xy), 0.0) / height);
-    return uMist * MIST_EXTINCTION * MistThickness() * layer * m.z;
+    return MistDensityAt(m, max(p.y - FloorUnder(p.y, m.xy), 0.0));
 }
 
 // The stretch of a ray's span in the air (x = start, y = end) under the top of the mist, as high as it lies over the
@@ -252,37 +273,6 @@ vec2 MistSpan(vec3 dir, vec2 air) {
 // Toward the end of its range the mist thins out instead of stopping at a line
 float MistRangeFade(float t) {
     return 1.0 - smoothstep(MIST_RANGE * 0.85, MIST_RANGE, t);
-}
-
-vec4 MarchMist(vec3 dir, vec2 air, float noise, float atlasTexel) {
-    const int STEPS = 12;
-    vec2 span = MistSpan(dir, vec2(air.x, min(air.y, MIST_RANGE)));
-    if (span.y <= span.x) {
-        return vec4(0.0, 0.0, 0.0, 1.0);
-    }
-    float stepLen = (span.y - span.x) / float(STEPS);
-    vec3 ambient = MistAmbient();
-    vec3 sunLight = MistSunLight(dir);
-    bool sun = Peak(sunLight) > 0.0;
-    vec3 scatter = vec3(0.0);
-    float trans = 1.0;
-    for (int i = 0; i < STEPS; i++) {
-        float t = span.x + stepLen * (float(i) + noise);
-        vec3 p = uEye + dir * t;
-        float density = MistDensity(p) * MistRangeFade(t);
-        if (density < 1e-7) {
-            continue;
-        }
-        vec3 light = ambient + MistLocalLight(p);
-        if (sun) {
-            float shadow = uShadowsValid > 0.5 ? FarCascadeTap(uShadowMap, p, atlasTexel) : 1.0;
-            light += sunLight * shadow * CloudShadow(p);
-        }
-        float absorbed = 1.0 - exp(-density * stepLen);
-        scatter += trans * absorbed * light;
-        trans *= 1.0 - absorbed;
-    }
-    return vec4(scatter, trans);
 }
 
 // Ground cover: mist lying only a little deep on the ground, streaming along with the wind faster than the mist above
@@ -406,8 +396,8 @@ vec4 GroundCover(vec3 dir, vec2 air, float atlasTexel) {
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
     center /= depth;
-    vec3 light = MistAmbient() + MistLocalLight(center);
-    vec3 sunLight = MistSunLight(dir);
+    vec3 light = AirAmbient() + AirLocalLight(center);
+    vec3 sunLight = AirSunLight(dir);
     if (Peak(sunLight) > 0.0) {
         light += sunLight * CoverShadow(center, atlasTexel) * CloudShadow(center);
     }
@@ -432,71 +422,83 @@ vec3 MistHalos(vec3 dir, float sceneDist) {
     return total;
 }
 
-// God rays: sun light scattered toward the eye by a haze in the air, where trees, buildings and clouds don't shade it.
-// The haze thins with height above the ground, high enough to fill the air under trees.
-const float SHAFT_RANGE = 4000.0;           // Shafts are marched this far, where the near shadows can show them
-const float SHAFT_FAR_RANGE = 10000.0;      // ...then only cloud shadows, more coarsely, up to here
-const float SHAFT_HAZE_HEIGHT = 700.0;      // Height over which the haze thins by e
-const float SHAFT_EXTINCTION = 1.0 / 3500.0; // At full haze, at the ground
-const float SHAFT_FAR_HAZE = 0.35;          // Share of the haze left past the shafts, where the game's fog takes over
+// Haze: a little of it fills all of the air, thickest with the morning mist, thinning slowly with height above the
+// ground, high enough to fill the air under trees. Where the sun lights it past trees and buildings, it shows in shafts.
+// The light from all around that it scatters is what the game's own fog draws, so it adds only a little of that.
+const float HAZE_HEIGHT = 700.0;           // Height over which it thins by e
+const float HAZE_EXTINCTION = 1.0 / 3500.0; // At full haze, at the ground
+const float HAZE_RANGE = 10000.0;           // How far along a ray it is marched
+const float SHAFT_RANGE = 4000.0;           // Past here the shadows that make shafts are coarse...
+const float HAZE_FAR = 0.35;                // ...and the haze thins to this share, where the game's fog takes over
+const float HAZE_AMBIENT = 0.1;             // Share of the light from all around that the haze adds to the game's fog
 
-// floorY: the ground under p, smoothed; the haze thins too slowly with height to show the ground's lesser bumps
-float ShaftHazeDensity(vec3 p, float floorY) {
-    return uShaftHaze * SHAFT_EXTINCTION * exp(-max(p.y - floorY, 0.0) / SHAFT_HAZE_HEIGHT);
+// The air's density at a point t along the ray: x = the mist's, y = the haze's
+vec2 AirDensity(vec3 p, float t) {
+    vec4 m = MistMapAt(p.xz);
+    float above = max(p.y - FloorUnder(p.y, m.xy), 0.0);
+    float mist = MistDensityAt(m, above) * MistRangeFade(t);
+    float haze = uShaftHaze * HAZE_EXTINCTION * exp(-above / HAZE_HEIGHT) *
+                 mix(1.0, HAZE_FAR, smoothstep(SHAFT_RANGE * 0.75, SHAFT_RANGE, t));
+    return vec2(mist, haze);
 }
 
-// Sun reaching a point in the air past trees and buildings: the near cascade where it covers the point, so the shadows
-// of trees and posts resolve into shafts, then the far one. The cascades are orthographic, so a point along the ray
-// has its coordinates in each blended from those of the ray's ends.
-float ShaftShadow(vec3 nearUvz, vec3 farUvz, float atlasTexel) {
-    const float NEAR_BIAS = 0.0005;
-    if (CascadeEdge(nearUvz) > 0.0) {
-        return AtlasTap(uShadowMap, 0, nearUvz.xy, nearUvz.z - NEAR_BIAS, atlasTexel);
+// Marches one stretch of a ray (x = start, y = end) in steps, crowded toward its start if crowded (where shafts are
+// sharpest, nearest the eye), and adds what it scatters toward the eye behind what is already in front (acc: rgb =
+// light, a = transmittance)
+vec4 MarchStretch(vec4 acc, vec3 dir, vec2 stretch, int steps, bool crowded, float noise, vec3 ambient, vec3 sunLight,
+                  float atlasTexel) {
+    if (stretch.y <= stretch.x) {
+        return acc;
     }
-    return CascadeEdge(farUvz) > 0.0 ? AtlasTap(uShadowMap, 1, farUvz.xy, farUvz.z - FAR_CASCADE_BIAS, atlasTexel)
-                                     : 1.0;
+    bool sun = Peak(sunLight) > 0.0;
+    float crowd = crowded ? 2.0 : 1.0;
+    float prev = stretch.x;
+    for (int i = 0; i < steps; i++) {
+        float next = mix(stretch.x, stretch.y, pow(float(i + 1) / float(steps), crowd));
+        float t = mix(prev, next, noise);
+        vec3 p = uEye + dir * t;
+        vec2 parts = AirDensity(p, t);
+        float density = parts.x + parts.y;
+        if (density > 1e-8) {
+            vec3 light = ambient * ((parts.x + parts.y * HAZE_AMBIENT) / density) + AirLocalLight(p);
+            if (sun) {
+                light += sunLight * AirSunVisibility(p, atlasTexel);
+            }
+            float absorbed = 1.0 - exp(-density * (next - prev));
+            acc.rgb += acc.a * absorbed * light;
+            acc.a *= 1.0 - absorbed;
+        }
+        prev = next;
+    }
+    return acc;
 }
 
-// rgb = light scattered toward the eye, a = transmittance. Steps crowd toward the eye, where shafts are sharpest.
-// Cloud shadows change over thousands of units, so across the near steps they blend between the two ends.
-// Only the stretch of each step in the air (from air.x to air.y along the ray) holds any haze.
-vec4 GodRays(vec3 dir, vec2 air, float noise, float atlasTexel) {
-    const int STEPS = 16;
-    const int FAR_STEPS = 6;
-    vec3 sun = uLightColor * ShaftPhase(dir, uLightDir, 0.2) * uGodRayStrength;
-    vec3 ambient = uAmbientColor * 0.1;
-    vec3 scatter = vec3(0.0);
-    float trans = 1.0;
-    float nearEnd = min(air.y, min(SHAFT_RANGE, uShadowDistance));
-    vec3 end = uEye + dir * nearEnd;
-    vec3 nearUvz[2] = vec3[](ShadowCoord(0, uEye), ShadowCoord(0, end));
-    vec3 farUvz[2] = vec3[](ShadowCoord(1, uEye), ShadowCoord(1, end));
-    vec2 clouds = vec2(CloudShadow(uEye), CloudShadow(end));
-    vec2 floors = vec2(MistFloor(uEye), MistFloor(end));
-    float prevT = 0.0;
-    for (int i = 0; i < STEPS; i++) {
-        float f = (float(i) + noise) / float(STEPS);
-        float t = nearEnd * f * f;
-        float along = f * f;
-        float density = ShaftHazeDensity(uEye + dir * t, mix(floors.x, floors.y, along));
-        float absorbed = 1.0 - exp(-density * max(t - max(prevT, air.x), 0.0));
-        float lit = ShaftShadow(mix(nearUvz[0], nearUvz[1], along), mix(farUvz[0], farUvz[1], along), atlasTexel) *
-                    mix(clouds.x, clouds.y, along);
-        scatter += trans * absorbed * (sun * lit + ambient);
-        trans *= 1.0 - absorbed;
-        prevT = t;
+// The haze and the mist along a ray's span in the air (x = start, y = end). The mist lies in a layer over the ground,
+// so the ray is marched in up to three stretches: through the haze before the layer, through the layer, and through
+// the haze past it, each with its own steps, so the layer gets most of them wherever it lies along the ray. Without a
+// layer the first stretch ends where the shafts do.
+const int LAYER_STEPS = 14;
+const int HAZE_STEPS = 12;
+const int FAR_HAZE_STEPS = 8;
+
+vec4 MarchAir(vec3 dir, vec2 air, float noise, float atlasTexel) {
+    vec4 acc = vec4(0.0, 0.0, 0.0, 1.0);
+    bool haze = uShaftHaze > 0.0;
+    float end = min(air.y, haze ? HAZE_RANGE : MIST_RANGE);
+    vec2 layer = uMist > 0.0 ? MistSpan(dir, vec2(air.x, min(air.y, MIST_RANGE))) : vec2(0.0);
+    if (layer.y <= layer.x) {
+        layer = vec2(min(end, SHAFT_RANGE));
     }
-    // Past the near shadows, gaps in the clouds still light the haze in broad beams
-    float farEnd = min(air.y, SHAFT_FAR_RANGE);
-    float farStep = (farEnd - nearEnd) / float(FAR_STEPS);
-    for (int i = 0; i < FAR_STEPS && farStep > 0.0; i++) {
-        vec3 p = uEye + dir * (nearEnd + farStep * (float(i) + noise));
-        float inAir = clamp(nearEnd + farStep * float(i + 1) - air.x, 0.0, farStep);
-        float absorbed = 1.0 - exp(-ShaftHazeDensity(p, floors.y) * SHAFT_FAR_HAZE * inAir);
-        scatter += trans * absorbed * (sun * CloudShadow(p) + ambient);
-        trans *= 1.0 - absorbed;
+    vec3 ambient = AirAmbient();
+    vec3 sunLight = AirSunLight(dir);
+    if (haze) {
+        acc = MarchStretch(acc, dir, vec2(air.x, layer.x), HAZE_STEPS, true, noise, ambient, sunLight, atlasTexel);
     }
-    return vec4(scatter, trans);
+    acc = MarchStretch(acc, dir, layer, LAYER_STEPS, layer.x <= air.x, noise, ambient, sunLight, atlasTexel);
+    if (haze) {
+        acc = MarchStretch(acc, dir, vec2(layer.y, end), FAR_HAZE_STEPS, true, noise, ambient, sunLight, atlasTexel);
+    }
+    return acc;
 }
 
 // a in front of b along the ray
@@ -523,14 +525,11 @@ void main() {
     if (uCover > 0.0) {
         fragColor = GroundCover(ray.dir, air, atlasTexel);
     }
-    if (uMist > 0.0) {
-        fragColor = InFront(MarchMist(ray.dir, air, noise, atlasTexel), fragColor);
+    if (uMist > 0.0 || uShaftHaze > 0.0) {
+        fragColor = InFront(MarchAir(ray.dir, air, noise, atlasTexel), fragColor);
     }
     if (uPointCount > 0 && (uHaze > 0.0 || uMistHalo > 0.0)) {
         fragColor.rgb += MistHalos(ray.dir, ray.dist);
-    }
-    if (uGodRayStrength > 0.0 && uShaftHaze > 0.0) {
-        fragColor = InFront(GodRays(ray.dir, air, noise, atlasTexel), fragColor);
     }
     if (uBeamCount > 0) {
         fragColor.rgb += Beams(ray.dir, ray.dist);

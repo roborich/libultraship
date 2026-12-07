@@ -2020,9 +2020,7 @@ void PostFxOGL::RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan) {
     glUniform1f(p.Loc("uHaze"), plan.haze);
     glUniform1f(p.Loc("uMistHalo"), plan.mistHalo);
     glUniform1f(p.Loc("uPointStrength"), s.pointLightStrength);
-    glUniform1f(p.Loc("uGodRayStrength"), plan.godRays ? s.godRayStrength : 0.0f);
-    glUniform1f(p.Loc("uShaftHaze"), frame.params->shaftHaze);
-    glUniform1f(p.Loc("uShadowDistance"), s.shadowDistance);
+    glUniform1f(p.Loc("uShaftHaze"), plan.godRays ? frame.params->shaftHaze * s.godRayStrength : 0.0f);
     SetCloudUniforms(p, frame);
     glUniform1i(p.Loc("uBeamCount"), 0);
     if (plan.beams) {
