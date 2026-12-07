@@ -550,7 +550,6 @@ struct PostFxWorldPlan {
     bool godRays;
     bool beams;
     bool windowShafts;
-    bool distanceFog;  // The game's fog drawn lit in its place
     float mist;        // 0 when too faint to draw
     float cover;       // Ground cover's density, 0 when there is too little of it to draw
     float coverAmount; // Share of the ground it covers
@@ -592,9 +591,8 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
     plan.mistHalo = s.lightHalos && localLights && plan.mist > 0.0f ? s.haloStrength * kMistHalo : 0.0f;
     plan.beams = s.beams && s.beamStrength > 0.0f && frame.numBeams > 0;
     plan.windowShafts = windowMapsValid && s.windowShaftStrength > 0.0f;
-    plan.distanceFog = s.distanceFog == POSTFX_DISTANCE_FOG_LIT && frame.sceneFogMul != 0.0f;
-    plan.fogPass = plan.distanceFog || plan.mist > 0.0f || plan.cover > 0.0f || plan.godRays || plan.beams ||
-                   plan.windowShafts || s.debugView == POSTFX_DEBUG_FOG;
+    plan.fogPass = plan.mist > 0.0f || plan.cover > 0.0f || plan.godRays || plan.beams || plan.windowShafts ||
+                   s.debugView == POSTFX_DEBUG_FOG;
     plan.mistMap = plan.fogPass && (plan.mist > 0.0f || plan.godRays);
     plan.worldPass = plan.water || plan.wet || plan.materials || plan.fogPass || plan.haze > 0.0f;
     plan.depthOfField = s.depthOfField;
@@ -2026,11 +2024,6 @@ void PostFxOGL::RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan) {
     glUniform1f(p.Loc("uMistHalo"), plan.mistHalo);
     glUniform1f(p.Loc("uPointStrength"), s.pointLightStrength);
     glUniform1f(p.Loc("uShaftHaze"), plan.godRays ? frame.params->shaftHaze * s.godRayStrength : 0.0f);
-    glUniform1f(p.Loc("uDistanceFog"), plan.distanceFog ? 1.0f : 0.0f);
-    glUniform1f(p.Loc("uSceneFogMul"), frame.sceneFogMul);
-    glUniform1f(p.Loc("uSceneFogOffset"), frame.sceneFogOffset);
-    glUniform1f(p.Loc("uFogShadows"), std::clamp(s.fogShadows, 0.0f, 1.0f));
-    glUniform1f(p.Loc("uFogSunGlow"), std::max(s.fogSunGlow, 0.0f));
     SetCloudUniforms(p, frame);
     glUniform1i(p.Loc("uBeamCount"), 0);
     if (plan.beams) {

@@ -259,7 +259,7 @@ void InterpreterPostFx::BeginWorld(const PostFxParams* params) {
     }
     mCapture.BeginWorld(*params, mCaps, eye);
     mSway.BeginWorld(*params, mBackend->PostFxTime());
-    mGameFog = params->settings.distanceFog == POSTFX_DISTANCE_FOG_GAME;
+    mGameFog = params->settings.gameFog != 0;
     mWorldCount++;
     BeginJitter(params);
     mFramesSinceWorld = 0;
@@ -357,11 +357,8 @@ bool InterpreterPostFx::BuildFrame(int stage, const PostFxParams* params, PostFx
     }
 
     // Without the game's fog nothing the post-fx draw or relight is fogged either
-    bool gameFog = params->settings.distanceFog == POSTFX_DISTANCE_FOG_GAME;
-    frame.sceneFogMul = mGfx.mRsp->fog_mul;
-    frame.sceneFogOffset = mGfx.mRsp->fog_offset;
-    frame.fogMul = gameFog ? frame.sceneFogMul : 0.0f;
-    frame.fogOffset = gameFog ? frame.sceneFogOffset : 0.0f;
+    frame.fogMul = params->settings.gameFog ? mGfx.mRsp->fog_mul : 0.0f;
+    frame.fogOffset = params->settings.gameFog ? mGfx.mRsp->fog_offset : 0.0f;
     frame.fogColor[0] = rdp->fog_color.r / 255.0f;
     frame.fogColor[1] = rdp->fog_color.g / 255.0f;
     frame.fogColor[2] = rdp->fog_color.b / 255.0f;

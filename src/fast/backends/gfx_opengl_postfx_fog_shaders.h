@@ -559,57 +559,6 @@ vec4 MarchStretch(vec4 acc, vec3 dir, vec2 stretch, int steps, bool crowded, flo
     return acc;
 }
 
-// Distance fog: the game's own fog, as much of it over each surface as the game would draw, but lit in the air it
-// lies in, darker in the shade of mountains and clouds and brighter looking toward the sun. Lit from the side it is
-// the game's fog exactly.
-uniform float uDistanceFog;    // 1 to draw it, in place of the game's
-uniform float uSceneFogMul;    // The game's fog as the scene sets it (FogFactor)
-uniform float uSceneFogOffset;
-uniform float uFogShadows;     // How much darker it is where the sun doesn't reach, 0 to 1
-uniform float uFogSunGlow;     // ...and how much brighter looking toward the sun
-
-const int DISTANCE_FOG_STEPS = 6;
-const float DISTANCE_FOG_GLOW_POWER = 6.0; // How tightly the glow gathers around the sun
-
-// The game's fog factor where p lies: 0 where its fog starts, 1 where it is complete, and on past either
-float SceneFogRaw(vec3 p) {
-    vec4 clip = uViewProj * vec4(p, 1.0);
-    return (clip.z / clip.w * uSceneFogMul + uSceneFogOffset) / 255.0;
-}
-
-vec3 DistanceFogLight(vec3 p, vec3 dir, float atlasTexel) {
-    if (uHasSun < 0.5 || uLightDir.y <= 0.0) {
-        return uFogColor;
-    }
-    float lit = AirSunVisibility(p, atlasTexel);
-    float toward = pow(max(dot(dir, uLightDir), 0.0), DISTANCE_FOG_GLOW_POWER);
-    return uFogColor * mix(1.0 - uFogShadows, 1.0, lit) + uLightColor * (uFogSunGlow * toward * lit);
-}
-
-// Along a ray the factor goes as a - b / t: it follows the depth buffer's depth, which perspective makes go as 1 / t.
-// So two points give it everywhere, and the steps are spaced evenly in how much of the fog they cover.
-vec4 DistanceFog(vec3 dir, float end, float noise, float atlasTexel) {
-    if (end >= NO_SURFACE) {
-        return vec4(0.0, 0.0, 0.0, 1.0);
-    }
-    float atEnd = SceneFogRaw(uEye + dir * end);
-    if (atEnd <= 0.0) {
-        return vec4(0.0, 0.0, 0.0, 1.0);
-    }
-    float mid = end * 0.5;
-    float b = (atEnd - SceneFogRaw(uEye + dir * mid)) / (1.0 / mid - 1.0 / end);
-    float a = atEnd + b / end;
-    float fog = min(atEnd, 1.0);
-    vec3 light = vec3(0.0);
-    for (int i = 0; i < DISTANCE_FOG_STEPS; i++) {
-        float f = fog * (float(i) + noise) / float(DISTANCE_FOG_STEPS);
-        float t = b > 0.0 && a - f > 1e-6 ? min(b / (a - f), end)
-                                           : end * (float(i) + noise) / float(DISTANCE_FOG_STEPS);
-        light += DistanceFogLight(uEye + dir * t, dir, atlasTexel);
-    }
-    return vec4(light * (fog / float(DISTANCE_FOG_STEPS)), 1.0 - fog);
-}
-
 // The haze and the mist along a ray's span in the air (x = start, y = end). The mist lies in a layer over the ground,
 // so the ray is marched in up to three stretches: through the haze before the layer, through the layer, and through
 // the haze past it, each with its own steps, so the layer gets most of them wherever it lies along the ray. Without a
@@ -661,10 +610,6 @@ void main() {
     // The cover lies farthest along the ray, on the ground it ends at, with the mist in front of it
     if (uCover > 0.0) {
         fragColor = GroundCover(ray.dir, air, noise, atlasTexel);
-    }
-    // The distance fog lies between the eye and the ground, most of it far off, behind the mist
-    if (uDistanceFog > 0.5) {
-        fragColor = InFront(DistanceFog(ray.dir, air.y, noise, atlasTexel), fragColor);
     }
     if (uMist > 0.0 || uShaftHaze > 0.0) {
         fragColor = InFront(MarchAir(ray.dir, air, noise, atlasTexel), fragColor);
