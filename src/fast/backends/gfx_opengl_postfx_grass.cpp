@@ -95,6 +95,11 @@ bool AnyMossMayGrow(const PostFxFrame& frame) {
            AnyGroundBatch(frame, [&](const PostFxGroundMaterial& m) { return MayGrowMoss(m, *frame.params); });
 }
 
+// Grass or moss may grow from the ground map
+bool GroundPlantsMayGrow(const PostFxFrame& frame) {
+    return frame.groundVertCount > 0 && (AnyGrassMayGrow(frame) || AnyMossMayGrow(frame));
+}
+
 bool AnyWallBatchGrows(const PostFxFrame& frame, uint8_t flag) {
     return std::any_of(frame.wallBatches, frame.wallBatches + frame.wallBatchCount,
                        [flag](const PostFxGroundBatch& batch) { return (batch.material.placedPlants & flag) != 0; });
@@ -147,7 +152,7 @@ void PostFxOGL::PreparePostFxGrass(const PostFxFrame& frame) {
     if (frame.params == nullptr) {
         return;
     }
-    const bool ground = frame.groundVertCount > 0 && (AnyGrassMayGrow(frame) || AnyMossMayGrow(frame));
+    const bool ground = GroundPlantsMayGrow(frame);
     const bool leaves = WantsLeafRoom(frame);
     const bool wallMoss = AnyWallMossMayGrow(frame);
     if (!ground && !leaves && !wallMoss) {
@@ -270,6 +275,12 @@ bool PostFxOGL::DrawGrassCorners(const PostFxFrame& frame) {
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     DrawFullscreen(mCornerMap.fbo, kGroundMapSize, kGroundMapSize);
     return true;
+}
+
+// Whether the next world may draw any plants from what this one captured: the ground's, the walls' or flowers
+bool PostFxOGL::PlantsMayGrow(const PostFxFrame& frame) const {
+    return PostFxWantsPlants(*frame.params) &&
+           (GroundPlantsMayGrow(frame) || frame.wallBatchCount > 0 || WantsFlowers(frame));
 }
 
 bool PostFxOGL::GroundMapCurrent(const PostFxFrame& frame) const {

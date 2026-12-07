@@ -33,6 +33,11 @@ std::pair<float, float> HeightRange(const PostFxTerrainMap& map) {
     return { lo, hi };
 }
 
+// Fog settings that read the terrain map: the mist and the ground cover lie on it, and god rays thin above its floors
+bool WantsTerrain(const PostFxSettings& s) {
+    return s.groundMist || s.groundCover || s.godRays;
+}
+
 } // namespace
 
 const char* FogShaderDefines() {
@@ -42,11 +47,18 @@ const char* FogShaderDefines() {
     return defines.c_str();
 }
 
-// Built when the scene's floors change, which is when a scene loads
+// Built when the scene's floors change, which is when a scene loads, while any fog setting reads it, so that the fog
+// pass starting later in the scene, as the mist rises or the sun comes out, doesn't wait on it
 void PostFxOGL::UpdateTerrainMap(const PostFxParams& params) {
-    if (mTerrainBuilt && mTerrainVersion == params.floorsVersion) {
+    if (!WantsTerrain(params.settings) || (mTerrainBuilt && mTerrainVersion == params.floorsVersion)) {
         return;
     }
+    SavedState saved = SaveState();
+    BuildTerrainMap(params);
+    RestoreState(saved);
+}
+
+void PostFxOGL::BuildTerrainMap(const PostFxParams& params) {
     mTerrainBuilt = true;
     mTerrainVersion = params.floorsVersion;
     auto start = std::chrono::steady_clock::now();

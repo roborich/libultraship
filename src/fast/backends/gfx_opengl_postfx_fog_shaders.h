@@ -60,10 +60,9 @@ const float NO_FLOOR = -1e9;
 const float COVER_LEDGE = 40.0; // Neighboring texels' floors this far apart in height are a ledge, not a slope
 
 // The terrain map's four texels around texel coordinate c + 1, in textureGather's order: (0, 1), (1, 1), (1, 0),
-// (0, 0).
-// x = the highest floors, y = the lowest, z = the grass shares (PostFxTerrainMap::kNoFloor where no floor lies).
+// (0, 0). x = the highest floors, y = the lowest, z = the grass shares (PostFxTerrainMap::kNoFloor where no floor lies).
 mat3x4 TerrainQuad(vec2 c) {
-#ifdef GL_ES
+#if __VERSION__ < 400 // textureGather with a component, as here, needs GLSL 4.00
     ivec2 last = textureSize(uTerrainMap, 0) - 1;
     ivec2 i = ivec2(c);
     vec4 a = texelFetch(uTerrainMap, clamp(i + ivec2(0, 1), ivec2(0), last), 0);
@@ -453,9 +452,12 @@ vec4 GroundCover(vec3 dir, vec2 air, float atlasTexel) {
         float len = t - prevT;
         if (min(rel, prevRel) < tallest && len > 0.0) {
             vec3 low = rel < prevRel ? p : prevP;
-            vec2 shape = CoverShapeAt(low.xz, BillowDetail(rel < prevRel ? t : prevT));
+            float lowT = rel < prevRel ? t : prevT;
+            vec2 shape = CoverShapeAt(low.xz, BillowDetail(lowT));
             float top = uCoverHeight * shape.y;
-            float stretch = uCover * COVER_EXTINCTION * shape.x * CoverIntegral(prevRel, rel, len, top);
+            // Faded by how far off its own cover lies, which may be far nearer than the ray's end
+            float stretch =
+                uCover * COVER_EXTINCTION * shape.x * CoverIntegral(prevRel, rel, len, top) * CoverFade(lowT);
             // Lit halfway up the layer
             low.y += top * 0.5 - min(rel, prevRel);
             center += low * stretch;
@@ -469,7 +471,6 @@ vec4 GroundCover(vec3 dir, vec2 air, float atlasTexel) {
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
     center /= depth;
-    depth *= CoverFade(end);
     vec2 shade = BillowShade(center.xz, BillowDetail(distance(center, uEye)));
     vec3 light = MistAmbient() * shade.y + MistLocalLight(center);
     vec3 sunLight = MistSunLight(dir);

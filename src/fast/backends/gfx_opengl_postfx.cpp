@@ -2203,7 +2203,6 @@ void PostFxOGL::RunWorldStage(const FramebufferOGL& target, const PostFxFrame& f
     GLuint image = mWorldScene.Color().id;
     GLuint fog = 0;
     if (plan.fogPass) {
-        UpdateTerrainMap(*frame.params);
         if (plan.mistMap) {
             RunMistMap(frame);
         }
@@ -2269,12 +2268,14 @@ void PostFxOGL::Apply(const FramebufferOGL& target, const PostFxFrame& frame) {
     } else if (frame.stage == POSTFX_STAGE_WORLD_END) {
         // Light brighter than white is only shown by the final pass, so a frame with float light always runs it
         PostFxWorldPlan plan = PlanWorldStage(frame, mShadowsValid, mWindowMapsValid, mMapsValid, mFloatLight);
+        UpdateTerrainMap(*frame.params);
         if (plan.run) {
             SavedState saved = BeginStage(frame);
             RunWorldStage(target, frame, plan);
             EndStage(target, frame, saved);
         }
-        StepAir(frame, PostFxWantsPlants(*frame.params) || plan.mist > 0.0f || plan.cover > 0.0f);
+        // Only what reads the air steps it: plants, the mist and the ground cover
+        StepAir(frame, PlantsMayGrow(frame) || plan.mist > 0.0f || plan.cover > 0.0f);
         mGBufferValid = mMapsValid = mSurfaceNormalsValid = mMotionValid = false;
         mKeptValid = false;
         mFloatLight = false;

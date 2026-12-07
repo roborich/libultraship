@@ -45,6 +45,11 @@ void PostFxOGL::StepStir(const PostFxFrame& frame, bool wanted) {
     const PostFxStir& stir = params.stir;
     float dt = std::clamp(mAirTime - mStirTime, 0.0f, kMaxStirStep);
     mStirTime = mAirTime;
+    // A new scene starts from still air, even where Link spawns near where he was in the last one
+    if (params.floorsVersion != mStirFloorsVersion) {
+        mStirFloorsVersion = params.floorsVersion;
+        mStirValid = false;
+    }
     if (stir.swinging || std::hypot(stir.vel[0], stir.vel[1], stir.vel[2]) > kStillSpeed) {
         mStirredAt = mAirTime;
     }
@@ -81,10 +86,12 @@ bool PostFxOGL::EnsureStirTargets() {
             return false;
         }
     }
+    // New targets hold nothing from last frame, even if the air was stirred when they were last released
     if (created) {
         for (const Target* t : withChurn) {
             ReadSmoothly(t->colors[1].id);
         }
+        mStirValid = false;
     }
     return true;
 }

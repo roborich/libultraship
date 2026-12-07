@@ -278,6 +278,7 @@ class PostFxOGL final : public PostFxBackend {
     void RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan);
     // The map of the scene's ground the mist lies on, in gfx_opengl_postfx_fog.cpp
     void UpdateTerrainMap(const PostFxParams& params);
+    void BuildTerrainMap(const PostFxParams& params);
     void SetTerrainUniforms(Program& p, float canopy);
     void SetMistUniforms(Program& p, const PostFxFrame& frame);
     void RunMistMap(const PostFxFrame& frame);
@@ -297,6 +298,7 @@ class PostFxOGL final : public PostFxBackend {
     bool EnsureGroundTargets();
     bool DrawGrassCorners(const PostFxFrame& frame);
     bool RenderGroundMap(const PostFxFrame& frame);
+    bool PlantsMayGrow(const PostFxFrame& frame) const;
     bool GroundMapCurrent(const PostFxFrame& frame) const;
     void DrawFloors(const PostFxParams& params);
     void DrawSolidGround(const PostFxFrame& frame);
@@ -484,7 +486,7 @@ class PostFxOGL final : public PostFxBackend {
     float mMistBoiled = 0.0f;   // ...and seconds its shapes have changed for, at the rate Mist Sway sets
     // The stir map around Link (kStirAdvectFs): its state and churn, taking turns frame to frame, mStir[mStirCurrent]
     // holding the latest; the step's own targets, the pressure ending in mStirPressure[0]; where it lies, when it
-    // stepped and when Link last stirred it; whether it holds anything
+    // stepped, when Link last stirred it and the scene it was stirred in; whether it holds anything
     std::array<Target, 2> mStir;
     int mStirCurrent = 0;
     Target mStirWork;
@@ -492,6 +494,7 @@ class PostFxOGL final : public PostFxBackend {
     float mStirRect[4] = {};
     float mStirTime = 0.0f;
     float mStirredAt = -1e9f;
+    uint32_t mStirFloorsVersion = 0;
     bool mStirValid = false;
     Target mPingA, mPingB;
     // The lighting terms and the fog, each blended with its last frames'; the image TAA gathered over the last frames
