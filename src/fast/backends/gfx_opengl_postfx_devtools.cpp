@@ -153,7 +153,7 @@ void PostFxDevTools::LogFrame(const PostFxFrame& frame) {
     }
     SPDLOG_INFO("PostFx: caster chunks {} cutout batches {}", frame.casterChunkCount, frame.cutoutBatchCount);
     const PostFxSky& sky = frame.params->sky;
-    SPDLOG_INFO("PostFx: rain {:.2f}, mist {:.2f}", frame.params->rain, frame.params->mist);
+    SPDLOG_INFO("PostFx: rain {:.2f}", frame.params->rain);
     SPDLOG_INFO("PostFx: cloud cover {:.2f} at y {:.0f}, stars {:.2f}, beams {}", sky.cloudCover, sky.cloudBaseY,
                 sky.starAmount, sky.numBeams);
     for (int i = 0; i < sky.numBeams; i++) {

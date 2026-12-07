@@ -575,9 +575,9 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
     const PostFxParams& params = *frame.params;
     const PostFxSettings& s = params.settings;
     bool localLights = s.pointLights && frame.numPointLights > 0;
-    float mist = s.groundMist ? params.mist * s.mistDensity : 0.0f;
-    float coverAmount = s.groundCover ? std::clamp(params.groundCover * s.coverAmount, 0.0f, 1.0f) : 0.0f;
-    float haze = s.lightHalos && localLights ? params.haze * s.haloStrength : 0.0f;
+    float mist = s.groundMist ? s.mistDensity : 0.0f;
+    float coverAmount = s.groundCover ? std::clamp(s.coverAmount, 0.0f, 1.0f) : 0.0f;
+    float haze = s.lightHalos && localLights ? s.haloStrength : 0.0f;
 
     PostFxWorldPlan plan{};
     plan.water = (s.water && params.numWaterPlanes > 0) || s.debugView == POSTFX_DEBUG_WATER;

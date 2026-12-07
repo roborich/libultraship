@@ -314,10 +314,7 @@ typedef struct PostFxParams {
     float lightningFlash; // 0-1 during a lightning strike
     uint8_t stormy;       // Lightning can strike in this scene
 
-    float mist;            // 0-1, how misty this scene is at this time of day
     float mistGroundY;     // Height the ground mist settles at in a scene with no floors to lay it on
-    float groundCover;     // 0-1, how much mist lies close on the ground
-    float haze;            // 0-1, how much the air glows around local lights
     float dimming;         // Indoors, how far everything is put in shadow from the scene's main light
     float lightningDir[3]; // Unit vector toward this strike
 

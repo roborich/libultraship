@@ -164,7 +164,7 @@ uniform sampler2D uSceneDepth;
 uniform sampler2DShadow uShadowMap;
 uniform sampler2D uMistMap;
 uniform vec4 uMistMapRect;     // World x and z of its corner, world units a texel, 1 / its size in world units
-uniform float uMist;           // Scene mist times the density setting
+uniform float uMist;           // The Mist Density setting
 uniform float uMistHeight;     // How quickly it thins above the ground
 uniform float uCover;          // Ground cover: how thick a patch of it is, 0 for none
 uniform float uCoverAmount;    // ...the share of the ground its patches cover, 0 to 1
