@@ -7,8 +7,8 @@
 #include <array>
 #include <cmath>
 
-// The stir map: the air around Link, which he pushes as he moves and sweeps with his blade, so that the mist, the
-// ground cover and the plants around him follow it (see kStirAdvectFs)
+// The stir map: the air around Link, which he pushes as he moves and sweeps with his blade, so that the ground
+// cover, the fog banks and the plants around him follow it (see kStirAdvectFs)
 
 namespace Fast {
 
@@ -121,8 +121,8 @@ void PostFxOGL::AdvectStir(const PostFxFrame& frame, float dt, const float prevR
     const PostFxSettings& s = frame.params->settings;
     BindTexture(kUnitAirMap, mAirMap.Color().id);
     glUniform4fv(p.Loc("uAirRect"), 1, mAirMapRect);
-    glUniform1f(p.Loc("uAirCarry"), kPostFxWindSpeed * MistSway(s) * kCoverShare);
-    float steady = kMistSteadyWind * std::max(s.mistDrift, 0.0f) * kCoverShare;
+    glUniform1f(p.Loc("uAirCarry"), kPostFxWindSpeed * FogSway(s) * kFogShare);
+    float steady = kFogSteadyWind * std::max(s.fogDrift, 0.0f) * kFogShare;
     glUniform2f(p.Loc("uAirSteady"), kPostFxWindDir[0] * steady, kPostFxWindDir[2] * steady);
     DrawFullscreen(mStirWork.fbo, kStirMapSize, kStirMapSize);
 }

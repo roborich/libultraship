@@ -8,14 +8,14 @@
 #include <cmath>
 #include <string>
 
-// The air map: how the air moves around the camera, which the plants bend with and the mist drifts in
+// The air map: how the air moves around the camera, which the plants bend with and the fog drifts in
 
 namespace Fast {
 
 namespace {
 
-// Seconds the mist moves on at most in a frame, so that after a hitch or a pause it picks up where it was
-constexpr float kMaxMistStep = 0.25f;
+// Seconds the fog moves on at most in a frame, so that after a hitch or a pause it picks up where it was
+constexpr float kMaxFogStep = 0.25f;
 
 } // namespace
 
@@ -38,10 +38,10 @@ void MapRectAround(const float eye[3], float range, int size, float rect[4]) {
 }
 
 // The air steps once a world, at the end of it, for the next one: its plants, on the GPU and the CPU (PostFxTime), and
-// its mist all move with the same air, and with Link's stirring of it
+// its fog all move with the same air, and with Link's stirring of it
 void PostFxOGL::StepAir(const PostFxFrame& frame, bool wanted) {
     float now = Seconds();
-    StepMistMotion(frame.params->settings, std::clamp(now - mAirTime, 0.0f, kMaxMistStep));
+    StepFogMotion(frame.params->settings, std::clamp(now - mAirTime, 0.0f, kMaxFogStep));
     mAirTime = now;
     if (!wanted) {
         StepStir(frame, false);
@@ -59,13 +59,13 @@ void PostFxOGL::StepAir(const PostFxFrame& frame, bool wanted) {
     RestoreState(saved);
 }
 
-// The steady wind carries the mist on, and its shapes change, each as fast as its slider says. Both go on from where
+// The steady wind carries the fog on, and its shapes change, each as fast as its slider says. Both go on from where
 // they were, so that moving a slider changes how fast they go without jumping.
-void PostFxOGL::StepMistMotion(const PostFxSettings& s, float dt) {
-    float drift = kMistSteadyWind * std::max(s.mistDrift, 0.0f) * dt;
-    mMistDrifted[0] += kPostFxWindDir[0] * drift;
-    mMistDrifted[1] += kPostFxWindDir[2] * drift;
-    mMistBoiled += std::max(s.mistSway, 0.0f) * dt;
+void PostFxOGL::StepFogMotion(const PostFxSettings& s, float dt) {
+    float drift = kFogSteadyWind * std::max(s.fogDrift, 0.0f) * dt;
+    mFogDrifted[0] += kPostFxWindDir[0] * drift;
+    mFogDrifted[1] += kPostFxWindDir[2] * drift;
+    mFogBoiled += std::max(s.fogSway, 0.0f) * dt;
 }
 
 void PostFxOGL::DrawAirMap(const PostFxFrame& frame) {

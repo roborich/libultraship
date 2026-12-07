@@ -146,15 +146,21 @@ typedef struct PostFxSettings {
     float lightningStrength;
     float mistDensity;
     float mistHeight;    // World units over which the mist thins out above the ground
-    float mistDrift;     // How fast a steady wind carries the mist on, 0 for none
-    float mistSway;      // How far the mist sways with the gusts that bend the grass and how fast its shapes change
+    float fogDrift;      // How fast a steady wind carries the ground cover and the fog banks on, 0 for none
+    float fogSway;       // How far they sway with the gusts that bend the grass and how fast their shapes change
     uint8_t groundCover; // A thin layer of mist lying on the ground, rolling with the wind
     uint8_t gameFog;     // The game's own fog, which blends the world toward its fog color with distance
     float coverAmount;   // Share of the ground it lies on where the scene's cover is full, in patches
     float coverDensity;  // How thick a patch of it is
     float coverHeight;   // World units it reaches above the ground
     float coverWisps;    // How much fine detail tears it into wisps, 0 for smooth patches
-    uint8_t stirAir;     // Link stirs the air he moves through: the mist, the ground cover and the plants follow
+    uint8_t fogBanks;    // A few thick clouds of mist lying on the ground here and there
+    float bankAmount;    // Share of the land's squares (kPostFxFogBankCell across) that hold one, 0 to 1
+    float bankSize;      // World units across one
+    float bankHeight;    // World units one stands above the ground at its thickest
+    float bankDensity;   // How thick one is
+    float bankRise;      // How far they have lifted off the ground and thinned away, 0 settled to 1 gone
+    uint8_t stirAir;     // Link stirs the air he moves through: the ground cover, the fog banks and the plants follow
     float stirStrength;  // How hard he stirs it, 1 as tuned
     float haloStrength;
     float normalMapStrength;

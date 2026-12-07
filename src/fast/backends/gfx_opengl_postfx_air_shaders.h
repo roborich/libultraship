@@ -1,7 +1,7 @@
 #pragma once
 
 // GLSL for the air: how the wind moves it over the ground, drawn into the air map once a world, and how Link stirs it
-// around him, stepped into the stir map, both read by everything it moves (the plants and the mist), so that they all
+// around him, stepped into the stir map, both read by everything it moves (the plants and the fog), so that they all
 // move with the same air
 
 namespace Fast::PostFxShaders {
@@ -48,7 +48,7 @@ Air AirAt(vec2 xz) {
 )";
 
 // The air map: the air around the camera seen from above. xy = how far it bends plants, zw = how far its gusts have
-// carried it, back and forth with the plants. The steady wind that carries the mist on is the mist's own (uMistSteady).
+// carried it, back and forth with the plants. The steady wind that carries the fog on is the fog's own (uFogSteady).
 // WIND_DIR, WIND_GUST, WIND_FLUTTER and WIND_SPEED come from the backend (WindShaderDefines), as PostFxWind
 // has them.
 static const char* kAirMapFs = R"(
@@ -129,7 +129,7 @@ float PrevChurn(vec2 xz) {
 }
 
 // How fast the air the cover drifts in carries it at xz: on with the steady wind, and back and forth with the gusts
-// that bend the plants (MistCarried)
+// that bend the plants (FogCarried)
 vec2 Carried(vec2 xz) {
     return uAirSteady + textureLod(uAirMap, (xz - uAirRect.xy) * uAirRect.w, 0.0).xy * uAirCarry;
 }

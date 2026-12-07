@@ -304,7 +304,7 @@ constexpr float kPostFxWindDir[3] = { 0.912f, 0.0f, 0.410f };
 constexpr float kPostFxWindGust[3] = { 0.012f, 1.3f, 0.6f };
 constexpr float kPostFxWindFlutter[4] = { -0.021f, 0.017f, 3.1f, 0.25f };
 // World units a second the air moves for each unit a plant bends, the speed the gusts travel at. The air sways back and
-// forth with the plants; a steady wind is the mist's own (kMistSteadyWind).
+// forth with the plants; a steady wind is the fog's own (kFogSteadyWind).
 constexpr float kPostFxWindSpeed = kPostFxWindGust[1] / kPostFxWindGust[0];
 
 inline void PostFxWind(float x, float z, float time, float out[3]) {

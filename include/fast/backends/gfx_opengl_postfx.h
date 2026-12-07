@@ -11,6 +11,7 @@
 #include "gfx_opengl.h"
 #include "../postfx_backend.h"
 #include "fast/postfx_floors.h"
+#include "fast/postfx_fog_banks.h"
 
 namespace Fast {
 
@@ -275,6 +276,7 @@ class PostFxOGL final : public PostFxBackend {
     void RunWorldStage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxWorldPlan& plan);
     void FinishImage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxWorldPlan& plan, GLuint source,
                      GLuint bloom);
+    Program& FogProgram(const PostFxWorldPlan& plan);
     void RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan);
     // The map of the scene's ground the mist lies on, in gfx_opengl_postfx_fog.cpp
     void UpdateTerrainMap(const PostFxParams& params);
@@ -282,9 +284,12 @@ class PostFxOGL final : public PostFxBackend {
     void SetTerrainUniforms(Program& p, float canopy);
     void SetMistUniforms(Program& p, const PostFxFrame& frame);
     void RunMistMap(const PostFxFrame& frame);
-    // The air the plants bend with and the mist drifts in, in gfx_opengl_postfx_air.cpp
+    int PlaceFogBanks(const PostFxFrame& frame, const PostFxFogBankLayout& layout,
+                      PostFxFogBank out[kPostFxMaxFogBanks]) const;
+    void SetFogBankUniforms(Program& p, const PostFxFrame& frame, float density);
+    // The air the plants bend with and the fog drifts in, in gfx_opengl_postfx_air.cpp
     void StepAir(const PostFxFrame& frame, bool wanted);
-    void StepMistMotion(const PostFxSettings& s, float dt);
+    void StepFogMotion(const PostFxSettings& s, float dt);
     void DrawAirMap(const PostFxFrame& frame);
     void SetAirUniforms(Program& p);
     // Link stirring the air around him, in gfx_opengl_postfx_stir.cpp
@@ -415,6 +420,7 @@ class PostFxOGL final : public PostFxBackend {
     Program mOpaqueCompositeProgram;
     Program mLightSourcesProgram; // The opaque composite with the Light Sources debug view
     Program mFogProgram;
+    Program mFogBanksProgram; // The same, with the fog banks
     Program mMistMapProgram;
     Program mAirMapProgram;
     Program mStirAdvectProgram;
@@ -445,7 +451,7 @@ class PostFxOGL final : public PostFxBackend {
     Program mTaaProgram;
     Program mFxaaProgram;
     Program mSharpenProgram;
-    std::array<Program*, 39> mPrograms;
+    std::array<Program*, 40> mPrograms;
 
     GLuint mVao = 0;
     Texture mNoise;
@@ -482,8 +488,8 @@ class PostFxOGL final : public PostFxBackend {
     Target mAirMap;             // The air around the camera from above (kAirMapFs), drawn at each world's end
     float mAirMapRect[4] = {};  // As mMistMapRect
     float mAirTime = 0.0f;      // Seconds, as Seconds() gives them, that the air map was drawn for
-    float mMistDrifted[2] = {}; // How far the steady wind has carried the mist along x and z (StepMistMotion)
-    float mMistBoiled = 0.0f;   // ...and seconds its shapes have changed for, at the rate Mist Sway sets
+    float mFogDrifted[2] = {};  // How far the steady wind has carried the fog along x and z (StepFogMotion)
+    float mFogBoiled = 0.0f;    // ...and seconds its shapes have changed for, at the rate Fog Sway sets
     // The stir map around Link (kStirAdvectFs): its state and churn, taking turns frame to frame, mStir[mStirCurrent]
     // holding the latest; the step's own targets, the pressure ending in mStirPressure[0]; where it lies, when it
     // stepped, when Link last stirred it and the scene it was stirred in; whether it holds anything
@@ -687,8 +693,10 @@ class PostFxOGL final : public PostFxBackend {
     Texture mFlowerAtlas;
     uint32_t mFlowerAtlasVersion = 0;
     PostFxFloorIndex mFloorIndex;
-    // The scene's ground from above (PostFxTerrainMap), heights relative to mTerrainBaseY, built from the floors once
+    // The scene's ground from above (PostFxTerrainMap), heights relative to mTerrainBaseY, built from the floors once,
+    // and the map itself, which the fog banks are laid on
     Texture mTerrain;
+    PostFxTerrainMap mTerrainMap;
     float mTerrainRect[4] = {}; // World x and z of its corner, then 1 / its size along each
     float mTerrainBaseY = 0.0f;
     uint32_t mTerrainVersion = 0;
