@@ -264,7 +264,7 @@ float MistRangeFade(float t) {
 // and smaller patches, not thinner ones. A patch looks as thick from near as from far: a look across distant ground
 // passes through more of it, but past the gaps between patches too.
 const float COVER_RANGE = 6000.0;
-const float COVER_EXTINCTION = 1.0 / 20.0; // At the ground in the thick of a patch, at density 1
+const float COVER_EXTINCTION = 0.03; // At the ground in the thick of a patch, at density 1
 const float COVER_POOL_DRIFT = 0.25;       // Share of the streaks' motion the pools move with
 // Where its patches lie: broad blobs about COVER_BLOB_SIZE world units across and the slower, wider pools make a
 // pattern about 0.5 on average, and the cover lies where it rises over a level set by the amount, fading in over COVER_EDGE
