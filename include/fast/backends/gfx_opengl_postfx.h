@@ -68,6 +68,8 @@ class PostFxOGL final : public PostFxBackend {
     void UploadGrowthMap(const TextureMipLevel& level) override;
     void SetMaterialMapWrap(int slot, uint8_t cms, uint8_t cmt) override;
     void SetNormalMapHeights(int tex, const NormalMapHeights& heights) override;
+    bool KeepSplitOff(int fbId) override;
+    void DrawSplitOff(int fbId, int splitX) override;
 
     // The GL backend's hooks
     // It turned blending on, which the G-buffer's targets must not do
@@ -584,6 +586,7 @@ class PostFxOGL final : public PostFxBackend {
     float mTranslucentDepthLastUsed = 0.0f;
     Target mFrontDepth;
     bool mFrontDepthValid = false;
+    Target mSplitOff; // The frame drawn with the effects off, for the Shaders Off | On debug view
 
     float mLightingLastRun = -1.0f; // Seconds; keeps the game framebuffer float a while after the lighting stops
     int mFloatRoundsDown = -1;      // Whether float writes round down: 1 or 0, -1 until measured

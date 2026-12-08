@@ -11,8 +11,8 @@ namespace Fast {
 
 // Dev aids, off unless their environment variables are set:
 // LUS_POSTFX_SHADER_DIR=<dir> overrides and hot-reloads shaders from <dir>/<name>.glsl
-// LUS_POSTFX_CAPTURE_DIR=<dir> writes the finished world image there as a TGA every few seconds, and logs GPU time
-// per stage and for grass, and GL errors
+// LUS_POSTFX_CAPTURE_DIR=<dir> writes the finished world image there as a TGA every few seconds (and the split view's
+// frame), and logs GPU time per stage and for grass, and GL errors
 class PostFxDevTools {
   public:
     PostFxDevTools();
@@ -26,6 +26,8 @@ class PostFxDevTools {
     enum Pass { kGrassPass, kGroundMapPass, kAirPass };
     void BeginPass(Pass pass);
     void EndPass(Pass pass);
+    // The Shaders Off | On view, once its frame is drawn: captured beside the world image it was captured with
+    void EndSplit(PostFxOGL& fx, const FramebufferOGL& target);
 
   private:
     enum TimerId { kOpaqueTimer, kWorldTimer, kGrassTimer, kGroundMapTimer, kAirTimer, kTimerCount };

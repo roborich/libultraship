@@ -133,6 +133,12 @@ void PostFxDevTools::EndPass(Pass pass) {
     }
 }
 
+void PostFxDevTools::EndSplit(PostFxOGL& fx, const FramebufferOGL& target) {
+    if (!mCaptureDir.empty() && (fx.mFrame % kReportPeriod) == 0) {
+        DumpCapture(fx, target, "split_" + std::to_string(fx.mFrame / kReportPeriod));
+    }
+}
+
 double PostFxDevTools::AverageMs(TimerId id) const {
     return mTimers[id].totalMs / std::max(mTimers[id].samples, 1);
 }

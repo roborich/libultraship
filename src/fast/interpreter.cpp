@@ -1826,6 +1826,10 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
     struct LoadedVertex* v3 = &mRsp->loaded_vertices[vtx3_idx];
     struct LoadedVertex* v_arr[3] = { v1, v2, v3 };
 
+    if (mPostFx->SkipsDraws()) {
+        return;
+    }
+
     // if (rand()%2) return;
 
     // A swaying plant's card draws, casts shadows and is captured where the wind has moved it
@@ -5279,18 +5283,14 @@ void Interpreter::RunGuiOnly() {
     }
 }
 
-void Interpreter::Run(Gfx* commands, const std::unordered_map<Mtx*, MtxF>& mtx_replacements) {
+void Interpreter::RunPass(Gfx* commands, bool postFxOff) {
     SpReset();
     mPostFx->ResetFrame();
+    mPostFx->BeginPass(postFxOff);
 
     mGetPixelDepthPending.clear();
     mGetPixelDepthCached.clear();
 
-    mCurMtxReplacements = &mtx_replacements;
-
-    mRapi->UpdateFramebufferParameters(0, mGfxCurrentWindowDimensions.width, mGfxCurrentWindowDimensions.height, 1,
-                                       false, true, true, !mRendersToFb);
-    mRapi->StartFrame();
     mRapi->StartDrawToFramebuffer(mRendersToFb ? mGameFb : 0, (float)mCurDimensions.height / mNativeDimensions.height);
     mRapi->ClearFramebuffer(true, true);
     mRdp->viewport_or_scissor_changed = true;
@@ -5321,6 +5321,19 @@ void Interpreter::Run(Gfx* commands, const std::unordered_map<Mtx*, MtxF>& mtx_r
 
     Flush();
     mPostFx->ResetFrame();
+    mPostFx->EndPass();
+}
+
+void Interpreter::Run(Gfx* commands, const std::unordered_map<Mtx*, MtxF>& mtx_replacements) {
+    mCurMtxReplacements = &mtx_replacements;
+
+    mRapi->UpdateFramebufferParameters(0, mGfxCurrentWindowDimensions.width, mGfxCurrentWindowDimensions.height, 1,
+                                       false, true, true, !mRendersToFb);
+    mRapi->StartFrame();
+    if (mPostFx->SplitsView() && !mGfxDebugger->IsDebugging()) {
+        RunPass(commands, true);
+    }
+    RunPass(commands, false);
     mGfxFrameBuffer = 0;
     currentDir = std::stack<std::string>();
 

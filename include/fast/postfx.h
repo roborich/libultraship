@@ -14,6 +14,10 @@
 // Around an actor's draws while TAA is on, so its vertices carry how far they moved: params is the actor, as a key
 #define POSTFX_STAGE_ACTOR_BEGIN 6
 #define POSTFX_STAGE_ACTOR_END 7
+// Around draws the game only makes for the Shaders Off | On debug view's off side, such as the blob shadows shader
+// shadows stand in for: the frame drawn with the effects on skips them
+#define POSTFX_STAGE_OFF_ONLY_BEGIN 8
+#define POSTFX_STAGE_OFF_ONLY_END 9
 
 #define POSTFX_MAX_WATER_PLANES 16
 #define POSTFX_MAX_POINT_LIGHTS 8
@@ -120,6 +124,8 @@ typedef struct PostFxSettings {
     uint8_t pointFalloff;  // PostFxPointFalloff
     uint8_t cloudStyle;    // PostFxCloudStyle
     uint8_t debugView;     // PostFxDebugView
+    uint8_t splitView;     // Shaders Off | On: the frame is drawn twice, the left of it with the effects off
+    float splitPosition;   // Share of the view's width left of the split, 0 to 1
 
     int32_t shadowMapSize;
     float shadowStrength;

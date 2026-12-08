@@ -535,6 +535,8 @@ class Interpreter {
     void CalcAndSetViewport(const F3DVp_t* viewport);
 
     void SpReset();
+    // One pass over a frame's display list into the game framebuffer. The post-fx split view makes two.
+    void RunPass(Gfx* commands, bool postFxOff);
     void* SegAddr(uintptr_t w1);
 
     static const char* CCMUXtoStr(uint32_t ccmux);

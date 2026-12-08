@@ -85,6 +85,20 @@ class InterpreterPostFx {
     bool FloatGameFb() const {
         return mFloatGameFb;
     }
+    // The Shaders Off | On debug view draws each frame twice: first as if post-fx weren't there, keeping the image for
+    // the left of the view, then as usual. Whether the last world asked for it.
+    bool SplitsView() const {
+        return mSplitView && mCaps.effects;
+    }
+    // A pass over the frame's display list into the game framebuffer: the off pass, or the frame's own, which learns
+    // again whether the view is split
+    void BeginPass(bool off);
+    // After the off pass, keeps its image; after the frame's own, puts that image left of the split
+    void EndPass();
+    // The draw is one the game only makes for the off pass
+    bool SkipsDraws() const {
+        return mOffOnly && !mOffPass;
+    }
 
     bool IsBillboardMatrix(const void* addr) const {
         return mCapture.IsBillboardMatrix(addr);
@@ -195,6 +209,7 @@ class InterpreterPostFx {
     void BeginJitter(const PostFxParams* params);
     PostFxJitter ViewportJitter() const;
     void JitterClip(int width, int height, float out[2]) const;
+    void RememberSplit(const PostFxParams* params, const PostFxFrame* frame);
 
     Interpreter& mGfx;
     PostFxBackend* mBackend = nullptr;
@@ -226,9 +241,14 @@ class InterpreterPostFx {
     uint32_t mFramesSinceWorld = 0;
     bool mFloatGameFb = false;
     uint32_t mMapUploadsThisWorld = 0;
-    bool mJitterOn = false; // The world being drawn is jittered
-    bool mGameFog = true;   // The world being drawn has the game's fog
-    float mJitter[2] = {};  // Its offset in framebuffer pixels, kept for the stages that follow its end
+    bool mJitterOn = false;  // The world being drawn is jittered
+    bool mGameFog = true;    // The world being drawn has the game's fog
+    float mJitter[2] = {};   // Its offset in framebuffer pixels, kept for the stages that follow its end
+    bool mOffPass = false;   // Drawing the frame as if post-fx weren't there, for the split view
+    bool mOffOnly = false;   // Between the game's off-only markers
+    bool mOffKept = false;   // The off pass's image is kept for this frame
+    bool mSplitView = false; // The last world asked for the split view
+    int mSplitX = 0;         // Where, in framebuffer pixels
     // The material map variant of a shader program last drawn with
     struct {
         const ColorCombiner* comb = nullptr;

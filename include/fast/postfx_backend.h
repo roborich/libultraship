@@ -42,6 +42,10 @@ class PostFxBackend {
     virtual void SetMaterialMapWrap(int slot, uint8_t cms, uint8_t cmt) = 0;
     // What the heights of texture `tex`'s selected normal map hold
     virtual void SetNormalMapHeights(int tex, const NormalMapHeights& heights) = 0;
+    // The Shaders Off | On debug view: keeps the framebuffer's image of the frame drawn with the effects off, then puts
+    // it left of splitX (framebuffer pixels) over the frame drawn with them, with a line between
+    virtual bool KeepSplitOff(int fbId) = 0;
+    virtual void DrawSplitOff(int fbId, int splitX) = 0;
 };
 
 } // namespace Fast

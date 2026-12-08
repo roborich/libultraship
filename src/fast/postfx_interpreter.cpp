@@ -148,6 +148,7 @@ void InterpreterPostFx::ResetFrame() {
     mSway.EndWorld();
     mMotion.EndWorld();
     mJitterOn = false;
+    mOffOnly = false;
     // Something else may have drawn with their texture units since
     ForgetBoundMaps();
     mBackend = mGfx.mRapi->GetPostFx();
@@ -167,6 +168,13 @@ void InterpreterPostFx::PrepareGameFramebuffers(int gameFb, int resolvedFb) {
 }
 
 void InterpreterPostFx::Run(int stage, const void* data) {
+    if (stage == POSTFX_STAGE_OFF_ONLY_BEGIN || stage == POSTFX_STAGE_OFF_ONLY_END) {
+        mOffOnly = stage == POSTFX_STAGE_OFF_ONLY_BEGIN;
+        return;
+    }
+    if (mOffPass) {
+        return;
+    }
     // Sway markers change only how vertices load, so the draws before them needn't be flushed
     if (stage == POSTFX_STAGE_SWAY_BEGIN) {
         mSway.BeginModel((const PostFxSway*)data);
@@ -246,6 +254,39 @@ void InterpreterPostFx::EndWorld(const PostFxParams* params) {
         mBackend->ApplyPostFx(GameFb(), frame);
     }
     MapGround(built ? &frame : nullptr);
+    RememberSplit(params, built ? &frame : nullptr);
+}
+
+// Where the next frame's view splits, from this world's viewport
+void InterpreterPostFx::RememberSplit(const PostFxParams* params, const PostFxFrame* frame) {
+    mSplitView = frame != nullptr && params->settings.splitView;
+    if (mSplitView) {
+        float share = std::clamp(params->settings.splitPosition, 0.0f, 1.0f);
+        mSplitX = frame->viewport[0] + (int)lroundf(frame->viewport[2] * share);
+    }
+}
+
+void InterpreterPostFx::BeginPass(bool off) {
+    mOffPass = off;
+    if (!off) {
+        mSplitView = false;
+    }
+}
+
+void InterpreterPostFx::EndPass() {
+    if (mBackend == nullptr || !mGfx.mRendersToFb) {
+        mOffPass = mOffKept = false;
+        return;
+    }
+    if (mOffPass) {
+        mOffKept = mBackend->KeepSplitOff(mGfx.mGameFb);
+        mOffPass = false;
+        return;
+    }
+    if (mOffKept && mSplitView) {
+        mBackend->DrawSplitOff(mGfx.mGameFb, mSplitX);
+    }
+    mOffKept = false;
 }
 
 // The ground this world drew, mapped for the next world's grass, which only grows from the world just before it

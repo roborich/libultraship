@@ -854,6 +854,47 @@ void PostFxOGL::SetNormalMapHeights(int tex, const NormalMapHeights& heights) {
     mNormalMapHeights[tex] = heights;
 }
 
+bool PostFxOGL::KeepSplitOff(int fbId) {
+    FramebufferOGL* source = fbId > 0 ? Framebuffer(fbId) : nullptr;
+    if (source == nullptr) {
+        return false;
+    }
+    SavedState saved = SaveState();
+    // The game's scissor would cut the blit short
+    SetPassState();
+    EnsureTarget(mSplitOff, (int)source->width, (int)source->height, { source->color_format }, false);
+    CaptureScene(*source, mSplitOff, true, false);
+    RestoreState(saved);
+    return mSplitOff.complete;
+}
+
+void PostFxOGL::DrawSplitOff(int fbId, int splitX) {
+    FramebufferOGL* target = fbId > 0 ? Framebuffer(fbId) : nullptr;
+    if (target == nullptr || !mSplitOff.complete || mSplitOff.Color().width != (int)target->width ||
+        mSplitOff.Color().height != (int)target->height) {
+        return;
+    }
+    SavedState saved = SaveState();
+    if (!Ready(mCopyProgram)) {
+        RestoreState(saved);
+        return;
+    }
+    EnsureQuad();
+    SetPassState();
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, 0, std::max(splitX, 0), (GLsizei)target->height);
+    RunCopy(*target, mSplitOff.Color().id);
+    // A line between the halves, wide enough to see at any resolution
+    int line = std::max((int)target->height / 360, 1);
+    glScissor(splitX - line / 2, 0, line, (GLsizei)target->height);
+    glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glDisable(GL_SCISSOR_TEST);
+    mDevTools->EndSplit(*this, *target);
+    RestoreState(saved);
+}
+
 void PostFxOGL::SetDrawUniforms(const ShaderProgram& prg) {
     if (prg.parallaxDepthLocation >= 0) {
         glUniform1f(prg.parallaxDepthLocation, mParallaxDepth);
@@ -1235,10 +1276,10 @@ void PostFxOGL::ReleaseIdleTargets() {
         }
     };
     for (Target* t :
-         { &mOpaqueScene,     &mWorldScene,      &mLighting,  &mLit,         &mFog,       &mMistMap,      &mAirMap,
-           &mPingA,           &mPingB,           &mGroundMap, &mFloorMap,    &mCornerMap, &mMossClumpMap, &mLeafClaims,
-           &mLeafKeep,        &mOpaqueCopy,      &mGraded,    &mAntiAliased, &mStir[0],   &mStir[1],      &mStirWork,
-           &mStirPressure[0], &mStirPressure[1], &mFrontDepth }) {
+         { &mOpaqueScene,     &mWorldScene,      &mLighting,   &mLit,         &mFog,       &mMistMap,      &mAirMap,
+           &mPingA,           &mPingB,           &mGroundMap,  &mFloorMap,    &mCornerMap, &mMossClumpMap, &mLeafClaims,
+           &mLeafKeep,        &mOpaqueCopy,      &mGraded,     &mAntiAliased, &mStir[0],   &mStir[1],      &mStirWork,
+           &mStirPressure[0], &mStirPressure[1], &mFrontDepth, &mSplitOff }) {
         release(*t);
     }
     for (Target& t : mBloomChain) {
