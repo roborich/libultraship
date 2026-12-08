@@ -1399,7 +1399,7 @@ uniform sampler2D uFogTex;
 uniform sampler2D uKept;  // r = share of the light the opaque stage added on top of the surface: highlights and glow
 uniform float uKeptValid;
 uniform float uFogOn;
-uniform float uInlineHaze; // Halos drawn here when there is no fog pass to carry them
+uniform float uInlineHalo; // Halos drawn here when there is no fog pass to carry them
 uniform float uMaterialsOn;
 uniform float uWetOn;
 uniform float uWetness;
@@ -1850,9 +1850,9 @@ void main() {
         vec4 fog = FogAt(p);
         color = uDebugView == DEBUG_FOG ? fog.rgb + vec3(0.0, 0.0, 1.0 - fog.a) : color * fog.a + fog.rgb;
     }
-    if (uInlineHaze > 0.0) {
+    if (uInlineHalo > 0.0) {
         ViewRay front = RayThrough(vec2(p) + 0.5, texelFetch(uFrontDepth, p, 0).r);
-        color += Halos(front.dir, front.dist) * uInlineHaze;
+        color += Halos(front.dir, front.dist) * uInlineHalo;
     }
     fragColor = vec4(color, 1.0);
 }

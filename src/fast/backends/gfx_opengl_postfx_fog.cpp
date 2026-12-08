@@ -33,9 +33,9 @@ std::pair<float, float> HeightRange(const PostFxTerrainMap& map) {
     return { lo, hi };
 }
 
-// Fog settings that read the terrain map: the mist and the ground cover lie on it, and god rays thin above its floors
+// Fog settings that read the terrain map: the mist and the ground cover lie on it, and the haze thins above its floors
 bool WantsTerrain(const PostFxSettings& s) {
-    return s.groundMist || s.groundCover || s.godRays;
+    return s.groundMist || s.groundCover || s.haze;
 }
 
 } // namespace

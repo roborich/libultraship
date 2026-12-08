@@ -176,7 +176,7 @@ inline bool PostFxWantsLightningMap(const PostFxParams& p) {
 }
 
 inline bool PostFxWantsSunShadowMap(const PostFxParams& p) {
-    return (p.settings.shadows || p.settings.godRays) && p.hasSun;
+    return (p.settings.shadows || p.settings.haze) && p.hasSun;
 }
 
 inline bool PostFxWantsClouds(const PostFxParams& p) {

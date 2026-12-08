@@ -97,7 +97,7 @@ typedef struct PostFxSettings {
     uint8_t ssao;
     uint8_t bounceLight;
     uint8_t water;
-    uint8_t godRays;
+    uint8_t haze;
     uint8_t depthOfField;
     uint8_t bloom;
     uint8_t grading;
@@ -136,7 +136,7 @@ typedef struct PostFxSettings {
     float bounceStrength;
     float waterReflectivity;
     float waterWaves;
-    float godRayStrength;
+    float hazeStrength;
     float dofStrength;
     float dofFocusRange; // World units around the focus distance kept sharp
     float bloomStrength;
@@ -306,7 +306,7 @@ typedef struct PostFxParams {
     float lightDir[3]; // Unit vector pointing toward the sun/moon, world space
     float lightColor[3];
     float ambientColor[3];
-    uint8_t hasSun;      // Outdoors with a sky light; gates shadows and god rays
+    uint8_t hasSun;      // Outdoors with a sky light; gates shadows and the haze
     float focusDistance; // World units from the eye to the focus point (DoF)
 
     int32_t numWaterPlanes;

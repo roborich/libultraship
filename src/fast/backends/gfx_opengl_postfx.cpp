@@ -229,7 +229,7 @@ constexpr float kMinMist = 0.05f;
 constexpr float kMinCover = 0.02f;
 // How much more the air glows around a light in mist at its usual density
 constexpr float kMistHalo = 1.0f;
-constexpr float kMinHaze = 0.01f;
+constexpr float kMinHalo = 0.01f;
 // Local lights stand out more in a dim scene. Gauged from the ambient light, which is the same on both sides of a
 // shadow edge: at this luma and above they are added as they are, and up to four times stronger below it.
 constexpr float kPointGainAmbient = 0.5f;
@@ -496,7 +496,7 @@ bool WantsShoreWetness(const PostFxParams& params) {
 
 // What the opaque stage does this frame
 struct PostFxOpaquePlan {
-    bool sunShadowMap; // Drawn for shadows, god rays or mist
+    bool sunShadowMap; // Drawn for shadows, haze or mist
     bool pointShadowMaps;
     bool windowMaps;   // Drawn for window light on surfaces or in the air
     bool windowLight;  // Window light reaches surfaces
@@ -552,16 +552,16 @@ struct PostFxWorldPlan {
     bool water;
     bool wet;
     bool materials; // Reflections from material maps
-    bool godRays;
+    bool haze;
     bool beams;
     bool windowShafts;
     float mist;        // 0 when too faint to draw
     float cover;       // Ground cover's density, 0 when there is too little of it to draw
     float coverAmount; // Share of the ground it covers
-    float haze;        // Glow around local lights, likewise
+    float halo;        // Glow around local lights, likewise
     float mistHalo;    // More of it where mist hangs around the lights
-    bool fogPass;      // Mist, ground cover, god rays and beams, with the halos, at half resolution
-    bool mistMap;      // The mist and god rays read the floors from the mist map (kMistMapFs)
+    bool fogPass;      // Mist, ground cover, haze and beams, with the halos, at half resolution
+    bool mistMap;      // The mist and haze read the floors from the mist map (kMistMapFs)
     bool worldPass;
     bool depthOfField;
     bool bloom;
@@ -582,24 +582,24 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
     bool localLights = s.pointLights && frame.numPointLights > 0;
     float mist = s.groundMist ? s.mistDensity : 0.0f;
     float coverAmount = s.groundCover ? std::clamp(s.coverAmount, 0.0f, 1.0f) : 0.0f;
-    float haze = s.lightHalos && localLights ? s.haloStrength : 0.0f;
+    float halo = s.lightHalos && localLights ? s.haloStrength : 0.0f;
 
     PostFxWorldPlan plan{};
     plan.water = (s.water && params.numWaterPlanes > 0) || s.debugView == POSTFX_DEBUG_WATER;
     plan.wet = PostFxWantsRainMap(params) || WantsShoreWetness(params) || s.debugView == POSTFX_DEBUG_WETNESS;
     plan.materials = mapsValid && frame.specularMaps && s.specularStrength > 0.0f;
-    plan.godRays = s.godRays && shadowsValid && params.hasSun && s.godRayStrength > 0.0f;
+    plan.haze = s.haze && shadowsValid && params.hasSun && s.hazeStrength > 0.0f;
     plan.mist = mist > kMinMist ? mist : 0.0f;
     plan.coverAmount = coverAmount > kMinCover ? coverAmount : 0.0f;
     plan.cover = plan.coverAmount > 0.0f ? std::max(s.coverDensity, 0.0f) : 0.0f;
-    plan.haze = haze > kMinHaze ? haze : 0.0f;
+    plan.halo = halo > kMinHalo ? halo : 0.0f;
     plan.mistHalo = s.lightHalos && localLights && plan.mist > 0.0f ? s.haloStrength * kMistHalo : 0.0f;
     plan.beams = s.beams && s.beamStrength > 0.0f && frame.numBeams > 0;
     plan.windowShafts = windowMapsValid && s.windowShaftStrength > 0.0f;
-    plan.fogPass = plan.mist > 0.0f || plan.cover > 0.0f || plan.godRays || plan.beams || plan.windowShafts ||
+    plan.fogPass = plan.mist > 0.0f || plan.cover > 0.0f || plan.haze || plan.beams || plan.windowShafts ||
                    s.debugView == POSTFX_DEBUG_FOG;
-    plan.mistMap = plan.fogPass && (plan.mist > 0.0f || plan.godRays);
-    plan.worldPass = plan.water || plan.wet || plan.materials || plan.fogPass || plan.haze > 0.0f;
+    plan.mistMap = plan.fogPass && (plan.mist > 0.0f || plan.haze);
+    plan.worldPass = plan.water || plan.wet || plan.materials || plan.fogPass || plan.halo > 0.0f;
     plan.depthOfField = s.depthOfField;
     plan.bloom = s.bloom && s.bloomStrength > 0.0f;
     plan.taa = PostFxWantsJitter(params);
@@ -2080,10 +2080,10 @@ void PostFxOGL::RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan) {
     glUniform1f(p.Loc("uCoverAmount"), plan.coverAmount);
     glUniform1f(p.Loc("uCoverHeight"), std::max(s.coverHeight, 1.0f));
     glUniform1f(p.Loc("uCoverWisps"), std::clamp(s.coverWisps, 0.0f, 1.0f));
-    glUniform1f(p.Loc("uHaze"), plan.haze);
+    glUniform1f(p.Loc("uHalo"), plan.halo);
     glUniform1f(p.Loc("uMistHalo"), plan.mistHalo);
     glUniform1f(p.Loc("uPointStrength"), s.pointLightStrength);
-    glUniform1f(p.Loc("uShaftHaze"), plan.godRays ? s.godRayStrength : 0.0f);
+    glUniform1f(p.Loc("uHaze"), plan.haze ? s.hazeStrength : 0.0f);
     SetCloudUniforms(p, frame);
     glUniform1i(p.Loc("uBeamCount"), 0);
     if (plan.beams) {
@@ -2115,11 +2115,11 @@ GLuint PostFxOGL::RunWorldPass(const PostFxFrame& frame, const PostFxWorldPlan& 
     SetShadowUniforms(p, frame);
     SetGBufferUniforms(p, frame);
     glUniform1f(p.Loc("uKeptValid"), mKeptValid ? 1.0f : 0.0f);
-    bool inlineHaze = plan.haze > 0.0f && !plan.fogPass;
-    if (inlineHaze) {
+    bool inlineHalo = plan.halo > 0.0f && !plan.fogPass;
+    if (inlineHalo) {
         SetPointLightUniforms(p, frame);
     }
-    glUniform1f(p.Loc("uInlineHaze"), inlineHaze ? plan.haze : 0.0f);
+    glUniform1f(p.Loc("uInlineHalo"), inlineHalo ? plan.halo : 0.0f);
     glUniform1f(p.Loc("uFogOn"), plan.fogPass ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uMaterialsOn"), plan.materials ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uWaterOn"), plan.water ? 1.0f : 0.0f);

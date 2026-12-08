@@ -1,6 +1,6 @@
 #pragma once
 
-// GLSL for the fog pass: mist lying on the land, a thin cover of it on the ground drifting with the wind, god rays, and
+// GLSL for the fog pass: mist lying on the land, a thin cover of it on the ground drifting with the wind, haze lit into shafts, and
 // the glow of lights, beams and windows in the air
 
 namespace Fast::PostFxShaders {
@@ -157,9 +157,9 @@ uniform float uCover;          // Ground cover: how thick a patch of it is, 0 fo
 uniform float uCoverAmount;    // ...the share of the ground its patches cover, 0 to 1
 uniform float uCoverHeight;    // ...how high it reaches above the ground at its thickest
 uniform float uCoverWisps;     // ...and how much fine detail tears it into wisps, 0 to 1
-uniform float uHaze;           // Glow around local lights
+uniform float uHalo;           // Glow around local lights
 uniform float uMistHalo;       // ...and how much more of it the mist around them adds
-uniform float uShaftHaze;      // How hazy the air is, which the sun lights into shafts: 0 for god rays off
+uniform float uHaze;           // How hazy the air is, which the sun lights into shafts: 0 for haze off
 uniform float uPointStrength;  // The local lights' strength setting
 
 out vec4 fragColor;
@@ -486,7 +486,7 @@ vec3 MistHalos(vec3 dir, float sceneDist) {
         if (uMist > 0.0 && uMistHalo > 0.0) {
             mist = MistDensity(uPointPos[i]) / (MIST_EXTINCTION * MistThickness());
         }
-        total += uPointColor[i] * glow * (uHaze + uMistHalo * mist);
+        total += uPointColor[i] * glow * (uHalo + uMistHalo * mist);
     }
     return total;
 }
@@ -502,7 +502,7 @@ const float SHAFT_RANGE = 4000.0;           // Past here the shadows that make s
 vec2 AirDensity(vec3 p, float t) {
     float above = max(p.y - MistFloor(p), 0.0);
     float mist = MistDensityAt(above) * MistRangeFade(t);
-    float haze = uShaftHaze * HAZE_EXTINCTION * exp(-above / HAZE_HEIGHT);
+    float haze = uHaze * HAZE_EXTINCTION * exp(-above / HAZE_HEIGHT);
     return vec2(mist, haze);
 }
 
@@ -546,7 +546,7 @@ const int HAZE_STEPS = 12;
 const int FAR_HAZE_STEPS = 8;
 
 vec4 MarchAir(vec3 dir, vec2 air, float noise, float atlasTexel) {
-    bool haze = uShaftHaze > 0.0;
+    bool haze = uHaze > 0.0;
     float end = min(air.y, haze ? HAZE_RANGE : MIST_RANGE);
     vec2 layer = uMist > 0.0 ? MistSpan(dir, vec2(air.x, min(air.y, MIST_RANGE))) : vec2(0.0);
     if (layer.y <= layer.x) {
@@ -587,10 +587,10 @@ void main() {
     if (uCover > 0.0) {
         fragColor = GroundCover(ray.dir, air, noise, atlasTexel);
     }
-    if (uMist > 0.0 || uShaftHaze > 0.0) {
+    if (uMist > 0.0 || uHaze > 0.0) {
         fragColor = InFront(MarchAir(ray.dir, air, noise, atlasTexel), fragColor);
     }
-    if (uPointCount > 0 && (uHaze > 0.0 || uMistHalo > 0.0)) {
+    if (uPointCount > 0 && (uHalo > 0.0 || uMistHalo > 0.0)) {
         fragColor.rgb += MistHalos(ray.dir, ray.dist);
     }
     if (uBeamCount > 0) {
