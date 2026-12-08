@@ -1,12 +1,12 @@
 #pragma once
 
-// GLSL for the fog pass: mist lying on the land, a thin cover of it on the ground and a few thick banks of it, drifting
-// with the wind, god rays, and the glow of lights, beams and windows in the air
+// GLSL for the fog pass: mist lying on the land, a thin cover of it on the ground drifting with the wind, god rays, and
+// the glow of lights, beams and windows in the air
 
 namespace Fast::PostFxShaders {
 
-// What the mist lies on and how the air moves the cover and the banks, for the mist map and the fog pass. Needs kCore,
-// kWater and kAir.
+// What the mist lies on and how the air moves the cover, for the mist map and the fog pass. Needs kCore, kWater and
+// kAir.
 static const char* kPreludeMist = R"(
 uniform sampler2D uNoiseTex;
 uniform sampler2D uTerrainMap;
@@ -106,16 +106,11 @@ float CoverFloor(vec3 p) {
     return WaterOver(p.xz, ground, p.y + FLOOR_MARGIN);
 }
 
-// How far the gusts that bend the grass have carried the ground cover's streaks and the fog banks back and forth,
-// which move together with a share of the air (FOG_SHARE)
-vec2 FogSwayed(Air air) {
-    return air.carried * uFogSway * FOG_SHARE;
-}
-
-// ...and on top of that how far the steady wind has carried them on. Link's stirring sweeps them on top of both
+// How far the air has carried the ground cover's streaks, which move with a share of it (FOG_SHARE): on with the
+// steady wind, and back and forth with the gusts that bend the grass. Link's stirring sweeps them on top of that
 // (Air.swept).
 vec2 FogCarried(Air air) {
-    return uFogSteady * FOG_SHARE + FogSwayed(air);
+    return (uFogSteady + air.carried * uFogSway) * FOG_SHARE;
 }
 
 // The fog's shapes change as it goes, even where no wind carries it on: the slow curls that bend them drift across
@@ -127,8 +122,8 @@ vec2 FogBoil() {
 }
 )";
 
-// The floors around the camera seen from above, drawn each frame so that marching through the mist and the fog banks
-// takes one lookup a step: x = the floor the mist lies on, where a point is over it, y = the lower floor under bridges
+// The floors around the camera seen from above, drawn each frame so that marching through the mist takes one lookup
+// a step: x = the floor the mist lies on, where a point is over it, y = the lower floor under bridges
 // and roofs, both relative to the eye, which keeps them exact in half floats
 static const char* kMistMapFs = R"(
 uniform vec4 uMistMapRect; // World x and z of its corner, world units a texel, 1 / its size in world units
@@ -162,15 +157,6 @@ uniform float uCover;          // Ground cover: how thick a patch of it is, 0 fo
 uniform float uCoverAmount;    // ...the share of the ground its patches cover, 0 to 1
 uniform float uCoverHeight;    // ...how high it reaches above the ground at its thickest
 uniform float uCoverWisps;     // ...and how much fine detail tears it into wisps, 0 to 1
-#ifdef FOG_BANKS
-uniform int uBankCount;        // Fog banks near the eye (PlacePostFxFogBanks), nearest first
-uniform vec4 uBank[MAX_FOG_BANKS];     // x and z of its middle, its radius, and a seed for its shape, 0 to 1
-uniform vec2 uBankSpan[MAX_FOG_BANKS]; // The lowest floor under it and the highest floor or water
-uniform float uBankDensity;    // How thick they are
-uniform float uBankHeight;     // ...how tall at their thickest
-uniform float uBankRise;       // ...and how far they have lifted off the ground and thinned away, 0 to 1
-uniform float uBankSway;       // World units the gusts and Link's stirring may carry a bank's shape off its middle
-#endif
 uniform float uHaze;           // Glow around local lights
 uniform float uMistHalo;       // ...and how much more of it the mist around them adds
 uniform float uShaftHaze;      // How hazy the air is, which the sun lights into shafts: 0 for god rays off
@@ -488,124 +474,6 @@ vec4 GroundCover(vec3 dir, vec2 air, float noise, float atlasTexel) {
     return vec4(light * (1.0 - trans), trans);
 }
 
-// a in front of b along the ray
-vec4 InFront(vec4 a, vec4 b) {
-    return vec4(b.rgb * a.a + a.rgb, a.a * b.a);
-}
-
-#ifdef FOG_BANKS
-// Fog banks: a few thick clouds of mist lying on the ground here and there, each a lumpy dome that billows and tears at
-// its edges, and settles over the land under it as the mist does. They move with the ground cover: the backend lays
-// them where the steady wind has carried them, the gusts sway them back and forth and Link's stirring sweeps and thins
-// them. As they rise, they lift off the ground, spread taller and thin away.
-const float BANK_EXTINCTION = 1.0 / 30.0; // In the thick of one, at density 1
-const int BANK_STEPS = 8;
-const float BANK_BILLOW_SIZE = 70.0;  // World units across its billows
-const float BANK_SOFT = 0.45;         // Share of its outline, from its middle out, that is thick before it thins out
-const float BANK_FLAT_BASE = 0.3;     // Lifted off the ground, its underside is this much flatter than its top
-const float BANK_RISE_LIFT = 0.8;     // Risen all the way, it has lifted this many of its heights off the ground...
-const float BANK_RISE_SPREAD = 0.6;   // ...and grown this much taller
-const float BANK_CHURN_THIN = 4.0;    // Where Link has stirred the air all the way up, it is this many times thinner
-const float BANK_SHADED = 0.6;        // Share of the sun's light that reaches its foot, through itself
-
-// x = how tall the banks stand over their base, y = how far their base has lifted off the ground
-vec2 BankHeight() {
-    return uBankHeight * vec2(1.0 + BANK_RISE_SPREAD * uBankRise, BANK_RISE_LIFT * uBankRise);
-}
-
-// Where a ray from the eye passes through the bounds of bank i, a standing cylinder from the lowest floor under it to
-// as high as it may reach: x = enter, y = leave
-vec2 BankBounds(vec3 dir, int i) {
-    vec4 b = uBank[i];
-    vec2 height = BankHeight();
-    float reach = b.z * (1.0 + BANK_LUMPS) + uBankSway;
-    vec2 o = uEye.xz - b.xy;
-    float a = dot(dir.xz, dir.xz);
-    float h = dot(o, dir.xz);
-    float c = dot(o, o) - reach * reach;
-    vec2 t = vec2(-1e30, 1e30);
-    if (a > 1e-8) {
-        float disc = h * h - a * c;
-        if (disc <= 0.0) {
-            return vec2(0.0);
-        }
-        t = (vec2(-h) + vec2(-1.0, 1.0) * sqrt(disc)) / a;
-    } else if (c > 0.0) {
-        return vec2(0.0);
-    }
-    vec2 span = uBankSpan[i] + vec2(0.0, (height.x + height.y) * (1.0 + BANK_LUMPS));
-    if (abs(dir.y) > 1e-5) {
-        vec2 ty = (span - uEye.y) / dir.y;
-        return vec2(max(t.x, min(ty.x, ty.y)), min(t.y, max(ty.x, ty.y)));
-    }
-    return uEye.y >= span.x && uEye.y <= span.y ? t : vec2(0.0);
-}
-
-// How thick bank i is at p, about 0 to 1.5, this high above the floor. air: the air where the ray crosses it, which
-// changes little across it
-float BankShape(int i, vec3 p, float above, Air air) {
-    vec4 b = uBank[i];
-    vec2 height = BankHeight();
-    vec2 local = p.xz - b.xy - FogSwayed(air) - air.swept;
-    float y = above - height.y;
-    // Billows that change with height, so that its sides don't streak up and down, and churn as it goes
-    vec2 q = (local - FogBoil()) / BANK_BILLOW_SIZE + b.w * vec2(517.0, 193.0) + vec2(y, -y) * (0.7 / BANK_BILLOW_SIZE);
-    float billows = LatticeNoise(q) * 0.65 + LatticeNoise(q * 2.3 + 11.7) * 0.35;
-    // A dome over its base, with a flatter underside once it lifts off the ground, its outline pushed out and in by the
-    // billows
-    float up = y >= 0.0 ? y / height.x : -y / (height.x * BANK_FLAT_BASE);
-    float outline = length(vec2(length(local) / b.z, up)) + (billows - 0.5) * 2.0 * BANK_LUMPS;
-    float thick = (1.0 - smoothstep(BANK_SOFT, 1.0, outline)) * mix(0.5, 1.5, billows);
-    return thick / (1.0 + BANK_CHURN_THIN * air.churn * air.churn);
-}
-
-// The banks along a ray's span in the air, x = start, y = end: rgb = light scattered toward the eye, a = transmittance.
-// Each is lit once, where most of what the ray meets of it lies. at: how far along the ray the nearest of them lies, so
-// that the mist can be set in front of and behind them (1e30 for none).
-vec4 FogBanks(vec3 dir, vec2 air, float noise, float atlasTexel, out float at) {
-    vec4 acc = vec4(0.0, 0.0, 0.0, 1.0);
-    at = 1e30;
-    vec3 sunLight = AirSunLight(dir);
-    float height = BankHeight().x;
-    for (int i = 0; i < uBankCount; i++) {
-        vec2 t = BankBounds(dir, i);
-        t = vec2(max(t.x, air.x), min(t.y, min(air.y, MIST_RANGE)));
-        if (t.y <= t.x) {
-            continue;
-        }
-        float len = (t.y - t.x) / float(BANK_STEPS);
-        Air bankAir = AirAt((uEye + dir * (t.x + t.y) * 0.5).xz);
-        float weight = 0.0;
-        vec4 center = vec4(0.0); // xyz = where it lies along the ray, w = how high over the ground, weighted by depth
-        for (int k = 0; k < BANK_STEPS; k++) {
-            float along = t.x + len * (float(k) + noise);
-            vec3 p = uEye + dir * along;
-            float above = p.y - MistFloor(p);
-            if (above < 0.0) {
-                continue;
-            }
-            float piece = BankShape(i, p, above, bankAir) * MistRangeFade(along) * len;
-            weight += piece;
-            center += vec4(p, above) * piece;
-        }
-        float depth = weight * uBankDensity * BANK_EXTINCTION;
-        if (depth < 1e-4) {
-            continue;
-        }
-        center /= weight;
-        vec3 light = AirAmbient() + AirLocalLight(center.xyz);
-        if (Peak(sunLight) > 0.0) {
-            float through = mix(BANK_SHADED, 1.0, clamp(center.w / height, 0.0, 1.0));
-            light += sunLight * AirSunVisibility(center.xyz, atlasTexel) * through;
-        }
-        float trans = exp(-depth);
-        acc = InFront(acc, vec4(light * (1.0 - trans), trans));
-        at = min(at, dot(center.xyz - uEye, dir));
-    }
-    return acc;
-}
-#endif
-
 // The air glows around each light, and more where mist hangs around it
 vec3 MistHalos(vec3 dir, float sceneDist) {
     vec3 total = vec3(0.0);
@@ -672,43 +540,12 @@ vec4 MarchStretch(vec4 acc, vec3 dir, vec2 stretch, int steps, bool crowded, flo
 // The haze and the mist along a ray's span in the air (x = start, y = end). The mist lies in a layer over the ground,
 // so the ray is marched in up to three stretches: through the haze before the layer, through the layer, and through
 // the haze past it, each with its own steps, so the layer gets most of them wherever it lies along the ray. Without a
-// layer the first stretch ends where the shafts do. The fog banks (FogBanks) lie at split along it: what lies in front
-// of them is marched, then they are laid behind it, then what lies past them, with each stretch's steps shared out
-// between the two by length.
+// layer the first stretch ends where the shafts do.
 const int LAYER_STEPS = 14;
 const int HAZE_STEPS = 12;
 const int FAR_HAZE_STEPS = 8;
 
-#ifdef FOG_BANKS
-// The part of a stretch of the ray (whole) that lies within clip, with its share of the whole's steps, at least one
-vec4 MarchPart(vec4 acc, vec3 dir, vec2 whole, vec2 clip, int steps, bool crowded, float noise, vec3 ambient,
-               vec3 sunLight, float atlasTexel) {
-    vec2 part = vec2(max(whole.x, clip.x), min(whole.y, clip.y));
-    if (part.y <= part.x) {
-        return acc;
-    }
-    float share = (part.y - part.x) / max(whole.y - whole.x, 1e-3);
-    int partSteps = max(int(ceil(float(steps) * share)), 1);
-    return MarchStretch(acc, dir, part, partSteps, crowded, noise, ambient, sunLight, atlasTexel);
-}
-
-// The stretches in front of the banks at split, then the banks, then the stretches behind them
-vec4 MarchAround(vec3 dir, vec2 nearHaze, vec2 layer, vec2 farHaze, bool layerCrowded, float noise, vec3 ambient,
-                 vec3 sunLight, float atlasTexel, float split, vec4 banks) {
-    vec4 acc = vec4(0.0, 0.0, 0.0, 1.0);
-    vec2 front = vec2(-1e30, split);
-    vec2 back = vec2(split, 1e30);
-    acc = MarchPart(acc, dir, nearHaze, front, HAZE_STEPS, true, noise, ambient, sunLight, atlasTexel);
-    acc = MarchPart(acc, dir, layer, front, LAYER_STEPS, layerCrowded, noise, ambient, sunLight, atlasTexel);
-    acc = MarchPart(acc, dir, farHaze, front, FAR_HAZE_STEPS, true, noise, ambient, sunLight, atlasTexel);
-    acc = InFront(acc, banks);
-    acc = MarchPart(acc, dir, nearHaze, back, HAZE_STEPS, false, noise, ambient, sunLight, atlasTexel);
-    acc = MarchPart(acc, dir, layer, back, LAYER_STEPS, false, noise, ambient, sunLight, atlasTexel);
-    return MarchPart(acc, dir, farHaze, back, FAR_HAZE_STEPS, false, noise, ambient, sunLight, atlasTexel);
-}
-#endif
-
-vec4 MarchAir(vec3 dir, vec2 air, float noise, float atlasTexel, float split, vec4 banks) {
+vec4 MarchAir(vec3 dir, vec2 air, float noise, float atlasTexel) {
     bool haze = uShaftHaze > 0.0;
     float end = min(air.y, haze ? HAZE_RANGE : MIST_RANGE);
     vec2 layer = uMist > 0.0 ? MistSpan(dir, vec2(air.x, min(air.y, MIST_RANGE))) : vec2(0.0);
@@ -721,16 +558,14 @@ vec4 MarchAir(vec3 dir, vec2 air, float noise, float atlasTexel, float split, ve
     vec3 ambient = AirAmbient();
     vec3 sunLight = AirSunLight(dir);
     vec4 acc = vec4(0.0, 0.0, 0.0, 1.0);
-#ifdef FOG_BANKS
-    if (split < air.y) {
-        return MarchAround(dir, nearHaze, layer, farHaze, layerCrowded, noise, ambient, sunLight, atlasTexel, split,
-                           banks);
-    }
-#endif
     acc = MarchStretch(acc, dir, nearHaze, HAZE_STEPS, true, noise, ambient, sunLight, atlasTexel);
     acc = MarchStretch(acc, dir, layer, LAYER_STEPS, layerCrowded, noise, ambient, sunLight, atlasTexel);
-    acc = MarchStretch(acc, dir, farHaze, FAR_HAZE_STEPS, true, noise, ambient, sunLight, atlasTexel);
-    return InFront(acc, banks);
+    return MarchStretch(acc, dir, farHaze, FAR_HAZE_STEPS, true, noise, ambient, sunLight, atlasTexel);
+}
+
+// a in front of b along the ray
+vec4 InFront(vec4 a, vec4 b) {
+    return vec4(b.rgb * a.a + a.rgb, a.a * b.a);
 }
 
 void main() {
@@ -752,16 +587,8 @@ void main() {
     if (uCover > 0.0) {
         fragColor = GroundCover(ray.dir, air, noise, atlasTexel);
     }
-    // The fog banks and the mist lie in front of the cover, the banks among the mist
-    float split = 1e30;
-    vec4 banks = vec4(0.0, 0.0, 0.0, 1.0);
-#ifdef FOG_BANKS
-    banks = FogBanks(ray.dir, air, noise, atlasTexel, split);
-#endif
     if (uMist > 0.0 || uShaftHaze > 0.0) {
-        fragColor = InFront(MarchAir(ray.dir, air, noise, atlasTexel, split, banks), fragColor);
-    } else {
-        fragColor = InFront(banks, fragColor);
+        fragColor = InFront(MarchAir(ray.dir, air, noise, atlasTexel), fragColor);
     }
     if (uPointCount > 0 && (uHaze > 0.0 || uMistHalo > 0.0)) {
         fragColor.rgb += MistHalos(ray.dir, ray.dist);

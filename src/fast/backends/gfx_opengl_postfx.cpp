@@ -553,11 +553,10 @@ struct PostFxWorldPlan {
     float mist;        // 0 when too faint to draw
     float cover;       // Ground cover's density, 0 when there is too little of it to draw
     float coverAmount; // Share of the ground it covers
-    float banks;       // Fog banks' density, 0 for none
     float haze;        // Glow around local lights, likewise
     float mistHalo;    // More of it where mist hangs around the lights
-    bool fogPass;      // Mist, ground cover, fog banks, god rays and beams, with the halos, at half resolution
-    bool mistMap;      // The mist, the fog banks and god rays read the floors from the mist map (kMistMapFs)
+    bool fogPass;      // Mist, ground cover, god rays and beams, with the halos, at half resolution
+    bool mistMap;      // The mist and god rays read the floors from the mist map (kMistMapFs)
     bool worldPass;
     bool depthOfField;
     bool bloom;
@@ -588,14 +587,13 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
     plan.mist = mist > kMinMist ? mist : 0.0f;
     plan.coverAmount = coverAmount > kMinCover ? coverAmount : 0.0f;
     plan.cover = plan.coverAmount > 0.0f ? std::max(s.coverDensity, 0.0f) : 0.0f;
-    plan.banks = s.fogBanks && s.bankAmount > 0.0f ? std::max(s.bankDensity, 0.0f) : 0.0f;
     plan.haze = haze > kMinHaze ? haze : 0.0f;
     plan.mistHalo = s.lightHalos && localLights && plan.mist > 0.0f ? s.haloStrength * kMistHalo : 0.0f;
     plan.beams = s.beams && s.beamStrength > 0.0f && frame.numBeams > 0;
     plan.windowShafts = windowMapsValid && s.windowShaftStrength > 0.0f;
-    plan.fogPass = plan.mist > 0.0f || plan.cover > 0.0f || plan.banks > 0.0f || plan.godRays || plan.beams ||
-                   plan.windowShafts || s.debugView == POSTFX_DEBUG_FOG;
-    plan.mistMap = plan.fogPass && (plan.mist > 0.0f || plan.banks > 0.0f || plan.godRays);
+    plan.fogPass = plan.mist > 0.0f || plan.cover > 0.0f || plan.godRays || plan.beams || plan.windowShafts ||
+                   s.debugView == POSTFX_DEBUG_FOG;
+    plan.mistMap = plan.fogPass && (plan.mist > 0.0f || plan.godRays);
     plan.worldPass = plan.water || plan.wet || plan.materials || plan.fogPass || plan.haze > 0.0f;
     plan.depthOfField = s.depthOfField;
     plan.bloom = s.bloom && s.bloomStrength > 0.0f;
@@ -667,9 +665,6 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mFogProgram{ "fog", PostFxShaders::kFullscreenVs, PostFxShaders::kFogFs,
                    kCore | kShadows | kLights | kClouds | kBeams | kWindows | kWater | kAir | kMist,
                    FogShaderDefines() },
-      mFogBanksProgram{ "fog_banks", PostFxShaders::kFullscreenVs, PostFxShaders::kFogFs,
-                        kCore | kShadows | kLights | kClouds | kBeams | kWindows | kWater | kAir | kMist,
-                        FogBankShaderDefines() },
       mMistMapProgram{ "mist_map", PostFxShaders::kFullscreenVs, PostFxShaders::kMistMapFs,
                        kCore | kWater | kAir | kMist, FogShaderDefines() },
       mAirMapProgram{ "air_map", PostFxShaders::kFullscreenVs, PostFxShaders::kAirMapFs, 0, WindShaderDefines() },
@@ -714,7 +709,6 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                  &mOpaqueCompositeProgram,
                  &mLightSourcesProgram,
                  &mFogProgram,
-                 &mFogBanksProgram,
                  &mMistMapProgram,
                  &mAirMapProgram,
                  &mStirAdvectProgram,
@@ -2010,15 +2004,10 @@ void PostFxOGL::DrawLitWorld(const FramebufferOGL& target, const PostFxFrame& fr
     }
 }
 
-PostFxOGL::Program& PostFxOGL::FogProgram(const PostFxWorldPlan& plan) {
-    return plan.banks > 0.0f ? mFogBanksProgram : mFogProgram;
-}
-
-// Mist, ground cover, fog banks, volumetric sun light and the glow of local lights in the air, at half resolution into
-// mFog
+// Mist, ground cover, volumetric sun light and the glow of local lights in the air, at half resolution into mFog
 void PostFxOGL::RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan) {
     const PostFxSettings& s = frame.params->settings;
-    Program& p = FogProgram(plan);
+    Program& p = mFogProgram;
     BindTexture(kUnitDepth, mWorldScene.depth.id);
     BindTexture(kUnitMistMap, mMistMap.Color().id);
     SetViewUniforms(p, frame);
@@ -2031,7 +2020,6 @@ void PostFxOGL::RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan) {
     glUniform1f(p.Loc("uCoverAmount"), plan.coverAmount);
     glUniform1f(p.Loc("uCoverHeight"), std::max(s.coverHeight, 1.0f));
     glUniform1f(p.Loc("uCoverWisps"), std::clamp(s.coverWisps, 0.0f, 1.0f));
-    SetFogBankUniforms(p, frame, plan.banks);
     glUniform1f(p.Loc("uHaze"), plan.haze);
     glUniform1f(p.Loc("uMistHalo"), plan.mistHalo);
     glUniform1f(p.Loc("uPointStrength"), s.pointLightStrength);
@@ -2203,7 +2191,7 @@ bool PostFxOGL::EnsureWorldTargets(const FramebufferOGL& target, const PostFxWor
 }
 
 void PostFxOGL::RunWorldStage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxWorldPlan& plan) {
-    bool ready = Ready(mFinalProgram) && (!plan.fogPass || Ready(FogProgram(plan))) &&
+    bool ready = Ready(mFinalProgram) && (!plan.fogPass || Ready(mFogProgram)) &&
                  (!plan.mistMap || Ready(mMistMapProgram)) && (!plan.worldPass || Ready(mWorldProgram)) &&
                  (!plan.depthOfField || Ready(mDofProgram)) &&
                  (!plan.bloom || (Ready(mBloomPrefilterProgram) && Ready(mBloomDownProgram) && Ready(mBloomUpProgram)));
@@ -2286,8 +2274,8 @@ void PostFxOGL::Apply(const FramebufferOGL& target, const PostFxFrame& frame) {
             RunWorldStage(target, frame, plan);
             EndStage(target, frame, saved);
         }
-        // Only what reads the air steps it: plants, the ground cover and the fog banks
-        StepAir(frame, PlantsMayGrow(frame) || plan.cover > 0.0f || plan.banks > 0.0f);
+        // Only what reads the air steps it: plants and the ground cover
+        StepAir(frame, PlantsMayGrow(frame) || plan.cover > 0.0f);
         mGBufferValid = mMapsValid = mSurfaceNormalsValid = mMotionValid = false;
         mKeptValid = false;
         mFloatLight = false;

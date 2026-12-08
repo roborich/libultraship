@@ -11,7 +11,6 @@
 #include "gfx_opengl.h"
 #include "../postfx_backend.h"
 #include "fast/postfx_floors.h"
-#include "fast/postfx_fog_banks.h"
 
 namespace Fast {
 
@@ -276,7 +275,6 @@ class PostFxOGL final : public PostFxBackend {
     void RunWorldStage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxWorldPlan& plan);
     void FinishImage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxWorldPlan& plan, GLuint source,
                      GLuint bloom);
-    Program& FogProgram(const PostFxWorldPlan& plan);
     void RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan);
     // The map of the scene's ground the mist lies on, in gfx_opengl_postfx_fog.cpp
     void UpdateTerrainMap(const PostFxParams& params);
@@ -284,10 +282,7 @@ class PostFxOGL final : public PostFxBackend {
     void SetTerrainUniforms(Program& p, float canopy);
     void SetMistUniforms(Program& p, const PostFxFrame& frame);
     void RunMistMap(const PostFxFrame& frame);
-    int PlaceFogBanks(const PostFxFrame& frame, const PostFxFogBankLayout& layout,
-                      PostFxFogBank out[kPostFxMaxFogBanks]) const;
-    void SetFogBankUniforms(Program& p, const PostFxFrame& frame, float density);
-    // The air the plants bend with and the fog drifts in, in gfx_opengl_postfx_air.cpp
+    // The air the plants bend with and the ground cover drifts in, in gfx_opengl_postfx_air.cpp
     void StepAir(const PostFxFrame& frame, bool wanted);
     void StepFogMotion(const PostFxSettings& s, float dt);
     void DrawAirMap(const PostFxFrame& frame);
@@ -420,7 +415,6 @@ class PostFxOGL final : public PostFxBackend {
     Program mOpaqueCompositeProgram;
     Program mLightSourcesProgram; // The opaque composite with the Light Sources debug view
     Program mFogProgram;
-    Program mFogBanksProgram; // The same, with the fog banks
     Program mMistMapProgram;
     Program mAirMapProgram;
     Program mStirAdvectProgram;
@@ -451,7 +445,7 @@ class PostFxOGL final : public PostFxBackend {
     Program mTaaProgram;
     Program mFxaaProgram;
     Program mSharpenProgram;
-    std::array<Program*, 40> mPrograms;
+    std::array<Program*, 39> mPrograms;
 
     GLuint mVao = 0;
     Texture mNoise;
@@ -693,10 +687,8 @@ class PostFxOGL final : public PostFxBackend {
     Texture mFlowerAtlas;
     uint32_t mFlowerAtlasVersion = 0;
     PostFxFloorIndex mFloorIndex;
-    // The scene's ground from above (PostFxTerrainMap), heights relative to mTerrainBaseY, built from the floors once,
-    // and the map itself, which the fog banks are laid on
+    // The scene's ground from above (PostFxTerrainMap), heights relative to mTerrainBaseY, built from the floors once
     Texture mTerrain;
-    PostFxTerrainMap mTerrainMap;
     float mTerrainRect[4] = {}; // World x and z of its corner, then 1 / its size along each
     float mTerrainBaseY = 0.0f;
     uint32_t mTerrainVersion = 0;

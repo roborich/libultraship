@@ -141,15 +141,12 @@ void MapRectAround(const float eye[3], float range, int size, float rect[4]);
 // World units from Link that the stir map reaches, and its texels along a side
 constexpr float kStirRange = 400.0f;
 constexpr int kStirMapSize = 160;
-// The wind, how far the mist reaches and how many fog banks there may be
+// The wind, and how far the mist reaches
 const char* FogShaderDefines();
-// ...and for the fog pass with fog banks, a program of its own so that the pass without them doesn't pay for them
-const char* FogBankShaderDefines();
-// Share of the air's motion the ground cover's streaks and the fog banks move with, so that they move together, which
-// carries what Link stirs of them along too
+// Share of the air's motion the ground cover's streaks move with, which carries what Link stirs of it along too
 constexpr float kFogShare = 0.5f;
-// World units a second the steady wind carries the air they drift in, at Fog Drift 1. The gusts that bend the plants
-// carry it back and forth on top of that, this many times as far at Fog Sway 1, so that it shows.
+// World units a second the steady wind carries the air the cover drifts in, at Fog Drift 1. The gusts that bend the
+// plants carry it back and forth on top of that, this many times as far at Fog Sway 1, so that it shows.
 constexpr float kFogSteadyWind = kPostFxWindSpeed * 0.4f;
 constexpr float kFogSwayGain = 1.5f;
 inline float FogSway(const PostFxSettings& s) {

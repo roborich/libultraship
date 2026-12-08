@@ -8,7 +8,7 @@
 #include <cmath>
 
 // The stir map: the air around Link, which he pushes as he moves and sweeps with his blade, so that the ground
-// cover, the fog banks and the plants around him follow it (see kStirAdvectFs)
+// cover and the plants around him follow it (see kStirAdvectFs)
 
 namespace Fast {
 
