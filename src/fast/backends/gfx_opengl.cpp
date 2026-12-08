@@ -316,6 +316,7 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
         { "vOutSurfaceNormal", "vOutSurfaceNormal" },
         { "vOutRelief", "vOutRelief" },
         { "vOutMotion", "vOutMotion" },
+        { "vOutFrontDepth", "vOutFrontDepth" },
 #elif defined(USE_OPENGLES)
         { "GLSL_VERSION", "#version 300 es\nprecision mediump float;" },
         { "attr", "in" },
@@ -328,6 +329,7 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
         { "vOutSurfaceNormal", "vOutSurfaceNormal" },
         { "vOutRelief", "vOutRelief" },
         { "vOutMotion", "vOutMotion" },
+        { "vOutFrontDepth", "vOutFrontDepth" },
 #else
         { "GLSL_VERSION", "#version 130" },
         { "attr", "varying" },
@@ -341,6 +343,7 @@ std::string GfxRenderingAPIOGL::BuildFsShader(const CCFeatures& cc_features) {
         { "vOutSurfaceNormal", "gl_FragData[3]" },
         { "vOutRelief", "gl_FragData[4]" },
         { "vOutMotion", "gl_FragData[5]" },
+        { "vOutFrontDepth", "gl_FragData[6]" },
 #endif
     };
     processor.populate(mContext);
@@ -734,6 +737,7 @@ void GfxRenderingAPIOGL::SetUseAlpha(bool use_alpha) {
             mPostFx->OnBlendEnabled();
         } else {
             glDisable(GL_BLEND);
+            mPostFx->OnBlendDisabled();
         }
     }
 }

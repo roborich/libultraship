@@ -1994,7 +1994,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
     key.options = cc_options;
 
     ColorCombiner* comb = LookupOrCreateColorCombiner(key);
-    const MaterialDraw material = mPostFx->SelectMaterialDraw(comb, postFx.opaqueSurface, !captureOnly);
+    const MaterialDraw material = mPostFx->SelectMaterialDraw(comb, postFx, !captureOnly);
 
     uint32_t tm = 0;
     uint32_t tex_width[2], tex_height[2], tex_width2[2], tex_height2[2];
@@ -2141,7 +2141,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
         mRapi->SetUseAlpha(use_alpha);
         mRenderingState.alpha_blend = use_alpha;
     }
-    mPostFx->SetGBufferWrite(material.gbufferWrite);
+    mPostFx->SetTargetWrites(material);
     uint8_t numInputs;
     bool usedTextures[2];
 

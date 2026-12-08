@@ -127,6 +127,9 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uSource", kUnitScene },
     { "uTex", kUnitScene },
     { "uSceneDepth", kUnitDepth },
+    { "uFrontDepth", kUnitFrontDepth },
+    { "uTranslucentDepth", kUnitFrontDepth },
+    { "uTranslucentSamples", kUnitFrontDepth },
     { "uShadowMap", kUnitShadowMap },
     { "uOpaqueDepth", kUnitOpaqueDepth },
     { "uLightTex", kUnitLight },
@@ -416,6 +419,8 @@ TextureFormat UploadFormat(GLenum internalFormat) {
             return { GL_RG, GL_HALF_FLOAT };
         case GL_R16F:
             return { GL_RED, GL_HALF_FLOAT };
+        case GL_R32F:
+            return { GL_RED, GL_FLOAT };
         case GL_RGB8:
             return { GL_RGB, GL_UNSIGNED_BYTE };
         case GL_R8:
@@ -610,6 +615,12 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
     return plan;
 }
 
+// The fog and depth of field measure to the front depth (gfx_opengl_postfx_front_depth.cpp)
+bool PostFxOGL::WorldStageReadsFrontDepth(const PostFxFrame& frame) const {
+    PostFxWorldPlan plan = PlanWorldStage(frame, mShadowsValid, mWindowMapsValid, mMapsValid, mFloatLight);
+    return plan.fogPass || plan.depthOfField;
+}
+
 namespace {
 
 // The anisotropic filtering extension is near universal, but still an extension
@@ -656,6 +667,9 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mShadowCutoutKeepProgram{ "shadow_cutout_keep", PostFxShaders::kShadowCutoutVs, PostFxShaders::kShadowCutoutFs, 0,
                                 kKeepPlaneDefines },
       mGBufferResolveProgram{ "gbuffer_resolve", PostFxShaders::kFullscreenVs, PostFxShaders::kGBufferResolveFs, 0 },
+      mFrontDepthProgram{ "front_depth", PostFxShaders::kFullscreenVs, PostFxShaders::kFrontDepthFs, kCore },
+      mFrontDepthMsProgram{ "front_depth_ms", PostFxShaders::kFullscreenVs, PostFxShaders::kFrontDepthFs, kCore,
+                            PostFxShaders::kMultisampleDefines },
       mLightingProgram{ "lighting", PostFxShaders::kFullscreenVs, PostFxShaders::kLightingFs,
                         kCore | kShadows | kLights | kGBuffer | kClouds | kWindows },
       mOpaqueCompositeProgram{ "opaque_composite", PostFxShaders::kFullscreenVs, PostFxShaders::kOpaqueCompositeFs,
@@ -705,6 +719,8 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                  &mShadowKeepProgram,
                  &mShadowCutoutKeepProgram,
                  &mGBufferResolveProgram,
+                 &mFrontDepthProgram,
+                 &mFrontDepthMsProgram,
                  &mLightingProgram,
                  &mOpaqueCompositeProgram,
                  &mLightSourcesProgram,
@@ -740,7 +756,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                  &mFxaaProgram,
                  &mSharpenProgram },
       mStartTime(std::chrono::steady_clock::now()), mDevTools(std::make_unique<PostFxDevTools>()) {
-    static_assert(kUnitCount <= 24, "SavedState::boundTextures holds 24 units");
+    static_assert(kUnitCount <= 25, "SavedState::boundTextures holds 25 units");
 }
 
 // GL objects go with the context, which is gone by the time the backend is deleted
@@ -1219,10 +1235,10 @@ void PostFxOGL::ReleaseIdleTargets() {
         }
     };
     for (Target* t :
-         { &mOpaqueScene,     &mWorldScene,     &mLighting,  &mLit,         &mFog,       &mMistMap,      &mAirMap,
-           &mPingA,           &mPingB,          &mGroundMap, &mFloorMap,    &mCornerMap, &mMossClumpMap, &mLeafClaims,
-           &mLeafKeep,        &mOpaqueCopy,     &mGraded,    &mAntiAliased, &mStir[0],   &mStir[1],      &mStirWork,
-           &mStirPressure[0], &mStirPressure[1] }) {
+         { &mOpaqueScene,     &mWorldScene,      &mLighting,  &mLit,         &mFog,       &mMistMap,      &mAirMap,
+           &mPingA,           &mPingB,           &mGroundMap, &mFloorMap,    &mCornerMap, &mMossClumpMap, &mLeafClaims,
+           &mLeafKeep,        &mOpaqueCopy,      &mGraded,    &mAntiAliased, &mStir[0],   &mStir[1],      &mStirWork,
+           &mStirPressure[0], &mStirPressure[1], &mFrontDepth }) {
         release(*t);
     }
     for (Target& t : mBloomChain) {
@@ -1240,6 +1256,9 @@ void PostFxOGL::ReleaseIdleTargets() {
     }
     if (mGBufferResolveFbo != 0 && idle(mGBufferLastUsed)) {
         DestroyGBuffer();
+    }
+    if (mTranslucentDepth.id != 0 && !mTranslucentDepthActive && idle(mTranslucentDepthLastUsed)) {
+        DestroyTranslucentDepth();
     }
 }
 
@@ -2008,7 +2027,7 @@ void PostFxOGL::DrawLitWorld(const FramebufferOGL& target, const PostFxFrame& fr
 void PostFxOGL::RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan) {
     const PostFxSettings& s = frame.params->settings;
     Program& p = mFogProgram;
-    BindTexture(kUnitDepth, mWorldScene.depth.id);
+    BindTexture(kUnitDepth, FrontDepth());
     BindTexture(kUnitMistMap, mMistMap.Color().id);
     SetViewUniforms(p, frame);
     SetMistUniforms(p, frame);
@@ -2048,6 +2067,7 @@ GLuint PostFxOGL::RunWorldPass(const PostFxFrame& frame, const PostFxWorldPlan& 
     }
     BindTexture(kUnitDepth, mWorldScene.depth.id);
     BindTexture(kUnitOpaqueDepth, mOpaqueScene.depth.id);
+    BindTexture(kUnitFrontDepth, FrontDepth());
     BindTexture(kUnitFog, fog);
     BindTexture(kUnitKept, mKeptValid ? mLit.colors[1].id : 0);
     SetViewUniforms(p, frame);
@@ -2078,7 +2098,7 @@ GLuint PostFxOGL::RunDof(const PostFxFrame& frame, GLuint source, Target& dest) 
     const PostFxSettings& s = frame.params->settings;
     Program& p = mDofProgram;
     BindTexture(kUnitScene, source);
-    BindTexture(kUnitDepth, mWorldScene.depth.id);
+    BindTexture(kUnitDepth, FrontDepth());
     SetViewUniforms(p, frame);
     glUniform1f(p.Loc("uFocusDistance"), frame.params->focusDistance);
     glUniform1f(p.Loc("uFocusRange"), s.dofFocusRange);
@@ -2199,6 +2219,7 @@ void PostFxOGL::RunWorldStage(const FramebufferOGL& target, const PostFxFrame& f
         return;
     }
     CaptureScene(target, mWorldScene, true, plan.needsDepth);
+    MergeFrontDepth(frame);
 
     GLuint image = mWorldScene.Color().id;
     GLuint fog = 0;

@@ -24,6 +24,12 @@ class PostFxBackend {
     virtual bool BeginPostFxGBuffer(int fbId, float parallaxDepth, bool materialMaps, bool motion) = 0;
     virtual void EndPostFxGBuffer(int fbId) = 0;
     virtual void SetPostFxGBufferWrite(bool enable) = 0;
+    // While the translucent world draws: how far away the nearest surface lies that hides most of what is behind it,
+    // which the game's depth buffer leaves out where such a surface doesn't write depth (tree cards), so the fog and
+    // depth of field measure to it. Begun only when the world stage will read it; frame is the opaque stage's.
+    virtual bool BeginPostFxTranslucentDepth(int fbId, const PostFxFrame& frame) = 0;
+    virtual void EndPostFxTranslucentDepth(int fbId) = 0;
+    virtual void SetPostFxTranslucentDepthWrite(bool enable) = 0;
     // The game framebuffer holds floats while the lighting runs, so light brighter than white lasts until the
     // final pass. The format takes effect at the framebuffer's next parameter update.
     virtual bool WantsFloatGameFramebuffer() = 0;

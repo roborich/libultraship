@@ -78,6 +78,7 @@ enum PostFxTextureUnit {
     kUnitWindowLight,
     kUnitWindowMap,
     kUnitTerrain,
+    kUnitFrontDepth,
     kUnitCount,
     // The grass passes' own textures, on units their programs read nothing else from
     kUnitGroundTex0 = kUnitScene,

@@ -59,6 +59,9 @@ class PostFxOGL final : public PostFxBackend {
     bool BeginPostFxGBuffer(int fbId, float parallaxDepth, bool materialMaps, bool motion) override;
     void EndPostFxGBuffer(int fbId) override;
     void SetPostFxGBufferWrite(bool enable) override;
+    bool BeginPostFxTranslucentDepth(int fbId, const PostFxFrame& frame) override;
+    void EndPostFxTranslucentDepth(int fbId) override;
+    void SetPostFxTranslucentDepthWrite(bool enable) override;
     bool WantsFloatGameFramebuffer() override;
     void SetFramebufferFloat(int fbId, bool enable) override;
     void UploadMaterialMap(const TextureMipLevel* levels, size_t count) override;
@@ -69,6 +72,8 @@ class PostFxOGL final : public PostFxBackend {
     // The GL backend's hooks
     // It turned blending on, which the G-buffer's targets must not do
     void OnBlendEnabled();
+    // ...or off, which the translucent depth target keeps on for itself
+    void OnBlendDisabled();
     // A game shader is about to draw
     void SetDrawUniforms(const ShaderProgram& prg);
     // Frees the render targets no effect has drawn into for a while, including after post-fx is turned off
@@ -171,7 +176,7 @@ class PostFxOGL final : public PostFxBackend {
         GLint readFbo, drawFbo, program, vao, arrayBuffer, activeTexture, depthFunc;
         GLfloat polygonOffsetFactor, polygonOffsetUnits;
         GLint viewport[4], scissorBox[4];
-        GLint boundTextures[24];
+        GLint boundTextures[25];
         GLboolean blend, depthTest, scissorTest, cullFace, polygonOffset, depthMask, depthClamp;
     };
 
@@ -218,6 +223,14 @@ class PostFxOGL final : public PostFxBackend {
     void ResolveGBuffer(const FramebufferOGL& target);
     void DisableGBufferBlend();
     void DestroyGBuffer();
+    // The translucent world's depth and the front depth, in gfx_opengl_postfx_front_depth.cpp
+    bool EnsureTranslucentDepth(int width, int height, uint32_t samples);
+    void AttachTranslucentDepth(bool attach);
+    void KeepTranslucentDepthBlend();
+    void DestroyTranslucentDepth();
+    void MergeFrontDepth(const PostFxFrame& frame);
+    GLuint FrontDepth() const;
+    bool WorldStageReadsFrontDepth(const PostFxFrame& frame) const;
     static void DestroyTexture(Texture& tex);
     static void DestroyTarget(Target& t);
     static void DestroyDepthAtlas(DepthAtlas& atlas);
@@ -411,6 +424,8 @@ class PostFxOGL final : public PostFxBackend {
     Program mShadowKeepProgram; // Both shadow programs, dropping casters behind a plane
     Program mShadowCutoutKeepProgram;
     Program mGBufferResolveProgram;
+    Program mFrontDepthProgram;
+    Program mFrontDepthMsProgram;
     Program mLightingProgram;
     Program mOpaqueCompositeProgram;
     Program mLightSourcesProgram; // The opaque composite with the Light Sources debug view
@@ -445,7 +460,7 @@ class PostFxOGL final : public PostFxBackend {
     Program mTaaProgram;
     Program mFxaaProgram;
     Program mSharpenProgram;
-    std::array<Program*, 39> mPrograms;
+    std::array<Program*, 41> mPrograms;
 
     GLuint mVao = 0;
     Texture mNoise;
@@ -555,6 +570,20 @@ class PostFxOGL final : public PostFxBackend {
     bool mSurfaceNormalsValid = false; // Likewise lit models' normals
     bool mMotionValid = false;         // ...and actors' motion, which TAA follows them back by
     float mGBufferLastUsed = 0.0f;
+
+    // The view depth of the nearest mostly opaque surface the translucent world drew, which may not write depth
+    // (multisampled while drawing when the game framebuffer is), and the depth the fog and depth of field measure to:
+    // the nearer of it and the scene's
+    Texture mTranslucentDepth;
+    GLuint mTranslucentDepthMsaa = 0;
+    uint32_t mTranslucentDepthSamples = 0;
+    GLuint mTranslucentCheckedFbo = 0;    // Game framebuffer the target was last checked against
+    bool mTranslucentAttaches = false;    // Whether it attaches to that framebuffer
+    bool mTranslucentDepthActive = false; // Attached to the game framebuffer
+    bool mTranslucentDepthDrawn = false;  // Holds this world's translucent surfaces
+    float mTranslucentDepthLastUsed = 0.0f;
+    Target mFrontDepth;
+    bool mFrontDepthValid = false;
 
     float mLightingLastRun = -1.0f; // Seconds; keeps the game framebuffer float a while after the lighting stops
     int mFloatRoundsDown = -1;      // Whether float writes round down: 1 or 0, -1 until measured

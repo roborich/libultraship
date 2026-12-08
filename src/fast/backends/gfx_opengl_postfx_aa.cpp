@@ -105,7 +105,7 @@ GLuint PostFxOGL::SmoothFog(const PostFxFrame& frame) {
         return mFog.Color().id;
     }
     Program& p = mSmoothFogProgram;
-    BindTexture(kUnitDepth, mWorldScene.depth.id);
+    BindTexture(kUnitDepth, FrontDepth());
     BindTexture(kUnitTerm0, mFog.Color().id);
     BindTexture(kUnitHistory0, history.ReadColor(0));
     BindTexture(kUnitHistoryDepth, history.ReadColor(1));

@@ -25,6 +25,7 @@ struct PostFxTriangle {
     bool captureCutout = false; // An alpha-tested shadow caster, captured with its texture coordinates
     bool captureGround = false; // A surface plants may grow from, captured with its textures and color
     bool wall = false;          // ...that doesn't face up, so only growth maps' moss grows on it
+    bool worldSurface = false;  // Not a rectangle or drawn offscreen, so it lies somewhere in the world
 };
 
 // The LabPBR maps one texture of a triangle draws
@@ -34,13 +35,15 @@ struct MaterialLayer {
     NormalMapHeights heights;
 };
 
-// What a triangle writes to the G-buffer: its model's own normal and its textures' LabPBR maps
+// What a triangle writes to the G-buffer, its model's own normal and its textures' LabPBR maps, and whether its depth
+// goes to the translucent depth
 struct MaterialDraw {
-    bool gbufferWrite = false;  // The triangle is an opaque world surface, filling the G-buffer
-    bool surfaceNormal = false; // It is lit, so its vertices carry normals
-    bool motion = false;        // It is an actor's, so its vertices carry how far they moved
-    MaterialLayer layers[2];    // Of texture 0 and 1
-    uint64_t shaderOpts = 0;    // SHADER_OPT bits of the program that draws them
+    bool gbufferWrite = false;     // The triangle is an opaque world surface, filling the G-buffer
+    bool surfaceNormal = false;    // It is lit, so its vertices carry normals
+    bool motion = false;           // It is an actor's, so its vertices carry how far they moved
+    bool translucentDepth = false; // A translucent world surface, whose depth the translucent depth target takes
+    MaterialLayer layers[2];       // Of texture 0 and 1
+    uint64_t shaderOpts = 0;       // SHADER_OPT bits of the program that draws them
 
     // Its vertices carry their position for a normal map of a texture the shader samples
     bool NormalMapped(const bool usedTextures[2]) const {
@@ -134,21 +137,24 @@ class InterpreterPostFx {
     // Captures a solid shadow caster before view culling, since geometry outside the view still casts into it
     PostFxTriangle BeginTriangle(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3,
                                  bool offscreenTarget) {
-        if (offscreenTarget ||
-            !(mCapture.CapturingCasters() || mCapture.InOpaqueWorld() || mCapture.CapturingGround())) {
-            return {};
+        PostFxTriangle tri;
+        if (!offscreenTarget &&
+            (mCapture.CapturingCasters() || mCapture.InOpaqueWorld() || mCapture.CapturingGround())) {
+            tri = ClassifyTriangle(v1, v2, v3);
         }
-        return ClassifyTriangle(v1, v2, v3);
+        tri.worldSurface = !offscreenTarget;
+        return tri;
     }
     void AddCutout(uint32_t textureId, bool billboard, const PostFxCutoutVertex tri[3]) {
         mCapture.AddCutout(textureId, billboard, tri);
     }
     // A ground triangle drawn with the current combiner, which reads the textures marked used
     void AddGround(const PostFxTriangle& tri, const bool usedTextures[2], PostFxGroundVertex verts[3]);
-    MaterialDraw SelectMaterialDraw(const ColorCombiner* comb, bool opaqueSurface, bool drawn);
+    MaterialDraw SelectMaterialDraw(const ColorCombiner* comb, const PostFxTriangle& tri, bool drawn);
     void BindMaterialMaps(const MaterialDraw& material, int tex, uint8_t cms, uint8_t cmt);
     ShaderProgram* MaterialShaderProgram(const ColorCombiner* comb, uint32_t tm, const MaterialDraw& material);
-    void SetGBufferWrite(bool enable);
+    // Which of the post-fx targets the draw writes: the G-buffer or the translucent depth
+    void SetTargetWrites(const MaterialDraw& material);
     const float* Eye() const {
         return mCapture.Eye();
     }
@@ -182,6 +188,9 @@ class InterpreterPostFx {
     void DrawGrass(const PostFxParams* params);
     void EndOpaque();
     void EndGBuffer();
+    void BeginTranslucentDepth(const PostFxFrame& frame);
+    void EndTranslucentDepth();
+    bool DepthTested() const;
     bool BuildFrame(int stage, const PostFxParams* params, PostFxFrame& frame) const;
     void BeginJitter(const PostFxParams* params);
     PostFxJitter ViewportJitter() const;
@@ -195,9 +204,11 @@ class InterpreterPostFx {
     PostFxMotion mMotion;
     PostFxFlowerImages mFlowers;
     MaterialMapCache mMaterialMaps;
-    int mGBufferFb = -1;        // Framebuffer the opaque world writes its G-buffer into, or -1
-    bool mGBufferWrite = false; // The G-buffer takes the current draw's output
-    bool mGroundMapped = false; // The last world's end mapped its ground for grass
+    int mGBufferFb = -1;                 // Framebuffer the opaque world writes its G-buffer into, or -1
+    bool mGBufferWrite = false;          // The G-buffer takes the current draw's output
+    int mTranslucentDepthFb = -1;        // Framebuffer the translucent world writes its surfaces' depth into, or -1
+    bool mTranslucentDepthWrite = false; // ...which takes the current draw's
+    bool mGroundMapped = false;          // The last world's end mapped its ground for grass
     // GL textures of the maps, by their pixels. They are kept apart from the game's texture cache, which would hand
     // a map's texture on to a game texture with its mip levels still attached.
     struct MapTextureEntry {

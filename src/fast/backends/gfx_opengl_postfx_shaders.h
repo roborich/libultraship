@@ -120,6 +120,46 @@ void main() {
 }
 )";
 
+// The depth the fog and depth of field measure to: the scene's, or where a mostly opaque surface of the translucent
+// world lies nearer, that surface's, which it may not have written. Multisampled, the nearest of a pixel's samples.
+static const char* kMultisampleDefines = "#define MULTISAMPLE 1\n";
+static const char* kFrontDepthFs = R"(
+uniform sampler2D uSceneDepth;
+#ifdef MULTISAMPLE
+uniform sampler2DMS uTranslucentSamples;
+uniform int uSamples;
+#else
+uniform sampler2D uTranslucentDepth;
+#endif
+out vec4 fragColor;
+
+const float NO_FRONT_SURFACE = 60000.0; // Pixels no such surface covers hold 65504
+const float SAME_DEPTH = 0.998;         // Half floats round a surface that also wrote depth this close to it
+
+float TranslucentViewDepth(ivec2 p) {
+#ifdef MULTISAMPLE
+    float w = texelFetch(uTranslucentSamples, p, 0).r;
+    for (int i = 1; i < uSamples; i++) {
+        w = min(w, texelFetch(uTranslucentSamples, p, i).r);
+    }
+    return w;
+#else
+    return texelFetch(uTranslucentDepth, p, 0).r;
+#endif
+}
+
+void main() {
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    vec2 fragCoord = vec2(p) + 0.5;
+    float depth = texelFetch(uSceneDepth, p, 0).r;
+    float w = TranslucentViewDepth(p);
+    if (w < NO_FRONT_SURFACE && w < LinearDepth(fragCoord, depth) * SAME_DEPTH) {
+        depth = DepthAtViewDepth(fragCoord, w);
+    }
+    fragColor = vec4(depth);
+}
+)";
+
 // The lit opaque world, drawn back into the game framebuffer
 static const char* kCopyFs = R"(
 uniform sampler2D uSceneColor;
@@ -190,6 +230,14 @@ vec3 Unproject(vec2 fragCoord, float depth) {
 float LinearDepth(vec2 fragCoord, float depth) {
     vec4 row = vec4(uClipToWorld[0].w, uClipToWorld[1].w, uClipToWorld[2].w, uClipToWorld[3].w);
     return 1.0 / dot(row, ClipAt(fragCoord, depth));
+}
+
+// The depth a pixel's surface at linear view depth w has: LinearDepth turned around
+float DepthAtViewDepth(vec2 fragCoord, float w) {
+    vec4 row = vec4(uClipToWorld[0].w, uClipToWorld[1].w, uClipToWorld[2].w, uClipToWorld[3].w);
+    vec4 clip = ClipAt(fragCoord, 0.5);
+    float clipZ = (1.0 / w - dot(row.xyw, clip.xyw)) / row.z;
+    return (clipZ * DEPTH_SCALE + 1.0) * 0.5;
 }
 
 // xy = framebuffer pixel, z = depth [0, 1], w = clip w (linear view depth)
@@ -1342,6 +1390,7 @@ static const char* kWorldFs = R"(
 uniform sampler2D uSceneColor;
 uniform sampler2D uSceneDepth;
 uniform sampler2D uOpaqueDepth;
+uniform sampler2D uFrontDepth; // The scene's depth with mostly opaque translucent surfaces in it, which the fog measured to
 uniform sampler2DShadow uShadowMap;
 uniform float uWaterOn;
 uniform float uWaterReflectivity;
@@ -1757,9 +1806,10 @@ vec3 ApplySurface(vec3 color, ivec2 p, vec3 viewDir, float noise) {
     return ApplyReflections(color, p, s, w, viewDir);
 }
 
-// Depth-aware upsample of the half resolution fog, so it doesn't bleed across silhouettes
+// Depth-aware upsample of the half resolution fog, so it doesn't bleed across silhouettes. The fog measured to the
+// front depth, which holds translucent surfaces the scene's depth may not.
 vec4 FogAt(ivec2 p) {
-    float z = PosAt(uSceneDepth, p).w;
+    float z = PosAt(uFrontDepth, p).w;
     ivec2 halfSize = textureSize(uFogTex, 0);
     vec2 f = vec2(p) * 0.5;
     ivec2 base = ivec2(floor(f));
@@ -1770,7 +1820,7 @@ vec4 FogAt(ivec2 p) {
         for (int x = 0; x < 2; x++) {
             ivec2 q = clamp(base + ivec2(x, y), ivec2(0), halfSize - 1);
             ivec2 full = min(q * 2, ivec2(uTexSize) - 1);
-            float zq = LinearDepth(vec2(full) + 0.5, texelFetch(uSceneDepth, full, 0).r);
+            float zq = LinearDepth(vec2(full) + 0.5, texelFetch(uFrontDepth, full, 0).r);
             float bilinear = (x == 0 ? 1.0 - t.x : t.x) * (y == 0 ? 1.0 - t.y : t.y);
             float w = bilinear * exp(-abs(zq - z) / max(z * 0.03, 1.0)) + 1e-5;
             sum += texelFetch(uFogTex, q, 0) * w;
@@ -1801,7 +1851,7 @@ void main() {
         color = uDebugView == DEBUG_FOG ? fog.rgb + vec3(0.0, 0.0, 1.0 - fog.a) : color * fog.a + fog.rgb;
     }
     if (uInlineHaze > 0.0) {
-        ViewRay front = RayThrough(vec2(p) + 0.5, texelFetch(uSceneDepth, p, 0).r);
+        ViewRay front = RayThrough(vec2(p) + 0.5, texelFetch(uFrontDepth, p, 0).r);
         color += Halos(front.dir, front.dist) * uInlineHaze;
     }
     fragColor = vec4(color, 1.0);

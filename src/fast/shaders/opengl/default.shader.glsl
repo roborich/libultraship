@@ -118,6 +118,9 @@
     layout(location = 3) out vec4 vOutSurfaceNormal;
     layout(location = 4) out vec4 vOutRelief;
     layout(location = 5) out vec4 vOutMotion;
+    // Post-fx, only attached while the translucent world draws: how far away a surface that hides most of what is
+    // behind it lies, as the game's depth buffer may not record it
+    layout(location = 6) out vec4 vOutFrontDepth;
     @end
 
     @for(i in 0..2)
@@ -708,8 +711,10 @@
                 texel.a = 0.0;
             @end
             @{vOutColor} = texel;
+            @{vOutFrontDepth} = vec4(texel.a >= 0.5 ? 1.0 / gl_FragCoord.w : 65504.0);
         @else
             @{vOutColor} = vec4(texel, 1.0);
+            @{vOutFrontDepth} = vec4(1.0 / gl_FragCoord.w);
         @end
 
         @if(srgb_mode)

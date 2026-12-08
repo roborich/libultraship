@@ -140,6 +140,7 @@ InterpreterPostFx::InterpreterPostFx(Interpreter& gfx) : mGfx(gfx) {
 
 void InterpreterPostFx::ResetFrame() {
     EndGBuffer();
+    EndTranslucentDepth();
     if (++mFramesSinceWorld == kFramesWithoutWorldBeforeRelease) {
         ClearMaterialMaps();
     }
@@ -213,10 +214,28 @@ void InterpreterPostFx::EndOpaqueWorld(const PostFxParams* params) {
     PostFxFrame frame{};
     if (BuildFrame(POSTFX_STAGE_OPAQUE_END, params, frame)) {
         mBackend->ApplyPostFx(GameFb(), frame);
+        BeginTranslucentDepth(frame);
+    }
+}
+
+// Translucent surfaces that hide most of what is behind them may not write depth, so while the translucent world
+// draws they write theirs into a target of the post-fx's own, which the fog and depth of field measure to
+void InterpreterPostFx::BeginTranslucentDepth(const PostFxFrame& frame) {
+    if (mGfx.mRendersToFb && !mGfx.mFbActive && mBackend->BeginPostFxTranslucentDepth(mGfx.mGameFb, frame)) {
+        mTranslucentDepthFb = mGfx.mGameFb;
+        mTranslucentDepthWrite = true;
+    }
+}
+
+void InterpreterPostFx::EndTranslucentDepth() {
+    if (mTranslucentDepthFb >= 0) {
+        mBackend->EndPostFxTranslucentDepth(mTranslucentDepthFb);
+        mTranslucentDepthFb = -1;
     }
 }
 
 void InterpreterPostFx::EndWorld(const PostFxParams* params) {
+    EndTranslucentDepth();
     mCapture.EndWorld();
     mSway.EndWorld();
     mJitterOn = false;
@@ -251,6 +270,7 @@ void InterpreterPostFx::DrawGrass(const PostFxParams* params) {
 
 void InterpreterPostFx::BeginWorld(const PostFxParams* params) {
     EndGBuffer();
+    EndTranslucentDepth();
     float eye[3] = {};
     if (params->viewingMtx != nullptr) {
         float viewing[4][4];
@@ -581,9 +601,11 @@ void InterpreterPostFx::ClearMaterialMaps() {
 // those with LabPBR maps write them.
 // A triangle that isn't drawn (captured for the post-fx only) keeps the program its neighbours draw with, but neither
 // uploads maps nor counts as maps seen
-MaterialDraw InterpreterPostFx::SelectMaterialDraw(const ColorCombiner* comb, bool opaqueSurface, bool drawn) {
+MaterialDraw InterpreterPostFx::SelectMaterialDraw(const ColorCombiner* comb, const PostFxTriangle& tri, bool drawn) {
     MaterialDraw draw;
-    if (!opaqueSurface || !mCapture.InOpaqueWorld()) {
+    draw.translucentDepth =
+        mTranslucentDepthFb >= 0 && tri.worldSurface && DrawsWithDefaultShader(comb) && DepthTested();
+    if (!tri.opaqueSurface || !mCapture.InOpaqueWorld()) {
         return draw;
     }
     draw.gbufferWrite = mGBufferFb >= 0 && DrawsWithDefaultShader(comb);
@@ -745,13 +767,27 @@ ShaderProgram* InterpreterPostFx::MaterialShaderProgram(const ColorCombiner* com
     return mPrevMaterialProgram.prg;
 }
 
-// Opaque world surfaces fill the G-buffer; everything else leaves it as it is
-void InterpreterPostFx::SetGBufferWrite(bool enable) {
-    if (mGBufferFb >= 0 && enable != mGBufferWrite) {
+// Opaque world surfaces fill the G-buffer, and translucent ones the translucent depth; everything else leaves them
+// as they are
+void InterpreterPostFx::SetTargetWrites(const MaterialDraw& material) {
+    if (mGBufferFb >= 0 && material.gbufferWrite != mGBufferWrite) {
         mGfx.Flush();
-        mBackend->SetPostFxGBufferWrite(enable);
-        mGBufferWrite = enable;
+        mBackend->SetPostFxGBufferWrite(material.gbufferWrite);
+        mGBufferWrite = material.gbufferWrite;
     }
+    if (mTranslucentDepthFb >= 0 && material.translucentDepth != mTranslucentDepthWrite) {
+        mGfx.Flush();
+        mBackend->SetPostFxTranslucentDepthWrite(material.translucentDepth);
+        mTranslucentDepthWrite = material.translucentDepth;
+    }
+}
+
+// The triangle's depth is compared with the depth buffer's, from its vertices rather than the RDP's primitive depth,
+// so it lies where its vertices put it
+bool InterpreterPostFx::DepthTested() const {
+    uint32_t otherModeL = mGfx.mRdp->other_mode_l;
+    return (mGfx.mRsp->geometry_mode & G_ZBUFFER) != 0 && (otherModeL & G_ZS_PRIM) == 0 &&
+           (otherModeL & Z_CMP) == Z_CMP;
 }
 
 } // namespace Fast
