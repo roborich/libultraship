@@ -109,9 +109,10 @@ class InterpreterPostFx {
     bool WantsWorldPositions() const {
         return mCapture.CapturingCasters() || mCapture.CapturingGround() || mGBufferFb >= 0 || mSway.On();
     }
-    // Whether the world's surfaces blend toward the game's fog color with distance
-    bool DrawsGameFog() const {
-        return mGameFog;
+    // Whether a draw with this fog position blends toward the fog color with distance. With the game's fog off, only
+    // the scene's own fog is dropped: actors' fog effects, like the flash of a hit enemy, set positions of their own.
+    bool DrawsFog(int16_t fogMul, int16_t fogOffset) const {
+        return mGameFog || fogMul != mSceneFogMul || fogOffset != mSceneFogOffset;
     }
     // The game's own plants: the model being drawn sways, and so do the cards of the textures it names
     const PostFxPlantSway& Sway() const {
@@ -248,6 +249,9 @@ class InterpreterPostFx {
     bool mOffKept = false;   // The off pass's image is kept for this frame
     bool mSplitView = false; // The last world asked for the split view
     int mSplitX = 0;         // Where, in framebuffer pixels
+    // The scene's fog position as the world began, which draws keep until an actor sets its own
+    int16_t mSceneFogMul = 0;
+    int16_t mSceneFogOffset = 0;
     // The material map variant of a shader program last drawn with
     struct {
         const ColorCombiner* comb = nullptr;

@@ -2257,7 +2257,8 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
                 mBufVbo[mBufVboLen++] = mRdp->fog_color.g / 255.0f;
                 mBufVbo[mBufVboLen++] = mRdp->fog_color.b / 255.0f;
                 // fog factor (not alpha)
-                mBufVbo[mBufVboLen++] = mPostFx->DrawsGameFog() ? v_arr[i]->color.a / 255.0f : 0.0f;
+                mBufVbo[mBufVboLen++] =
+                    mPostFx->DrawsFog(mRsp->fog_mul, mRsp->fog_offset) ? v_arr[i]->color.a / 255.0f : 0.0f;
             }
         }
 

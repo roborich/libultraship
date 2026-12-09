@@ -326,6 +326,8 @@ void InterpreterPostFx::BeginWorld(const PostFxParams* params) {
     mCapture.BeginWorld(*params, mCaps, eye);
     mSway.BeginWorld(*params, mBackend->PostFxTime());
     mGameFog = params->settings.gameFog != 0;
+    mSceneFogMul = mGfx.mRsp->fog_mul;
+    mSceneFogOffset = mGfx.mRsp->fog_offset;
     mWorldCount++;
     BeginJitter(params);
     mFramesSinceWorld = 0;
