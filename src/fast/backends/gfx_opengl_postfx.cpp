@@ -537,8 +537,9 @@ static PostFxOpaquePlan PlanOpaqueStage(const PostFxFrame& frame, bool mapsValid
     plan.sunShadows = s.shadows && params.hasSun;
     bool clouds = PostFxWantsClouds(params);
     plan.cloudShadows = clouds && params.hasSun && s.cloudShadowStrength > 0.0f;
-    plan.lighting = plan.sunShadows || plan.cloudShadows || s.ssao || s.bounceLight || plan.pointLights ||
-                    plan.windowLight || plan.lightningMap || params.dimming > 0.0f || mapsValid || debugOpaque;
+    plan.lighting = plan.sunShadows || plan.cloudShadows || PostFxWantsAo(s) || PostFxWantsBounce(s) ||
+                    plan.pointLights || plan.windowLight || plan.lightningMap || params.dimming > 0.0f || mapsValid ||
+                    debugOpaque;
     plan.sky = clouds || PostFxWantsStars(params);
     plan.captureColor = plan.lighting;
     plan.captureDepth = plan.lighting || plan.sky || (s.water && params.numWaterPlanes > 0) || plan.rainMap ||
@@ -677,10 +678,10 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mLightSourcesProgram{ "light_sources", PostFxShaders::kFullscreenVs, PostFxShaders::kOpaqueCompositeFs,
                             kCore | kLights | kGBuffer | kWindows, kLightSourcesDefines },
       mFogProgram{ "fog", PostFxShaders::kFullscreenVs, PostFxShaders::kFogFs,
-                   kCore | kShadows | kLights | kClouds | kBeams | kWindows | kWater | kAir | kMist,
+                   kCore | kShadows | kLights | kClouds | kBeams | kWindows | kWater | kAir | kFloors | kCover,
                    FogShaderDefines() },
-      mMistMapProgram{ "mist_map", PostFxShaders::kFullscreenVs, PostFxShaders::kMistMapFs,
-                       kCore | kWater | kAir | kMist, FogShaderDefines() },
+      mMistMapProgram{ "mist_map", PostFxShaders::kFullscreenVs, PostFxShaders::kMistMapFs, kCore | kWater | kFloors,
+                       FogShaderDefines() },
       mAirMapProgram{ "air_map", PostFxShaders::kFullscreenVs, PostFxShaders::kAirMapFs, 0, WindShaderDefines() },
       mStirAdvectProgram{ "stir_advect", PostFxShaders::kFullscreenVs, PostFxShaders::kStirAdvectFs, 0 },
       mStirPressureProgram{ "stir_pressure", PostFxShaders::kFullscreenVs, PostFxShaders::kStirPressureFs, 0 },
@@ -1009,7 +1010,8 @@ void PostFxOGL::CompileProgram(Program& p) {
                                                          { kWindows, PostFxShaders::kPreludeWindows },
                                                          { kWater, PostFxShaders::kPreludeWater },
                                                          { kAir, PostFxShaders::kAirRead },
-                                                         { kMist, PostFxShaders::kPreludeMist },
+                                                         { kFloors, PostFxShaders::kPreludeFloors },
+                                                         { kCover, PostFxShaders::kPreludeCover },
                                                          { kTemporal, PostFxShaders::kPreludeTemporal } };
     if (p.preludes & kWindows) {
         fs += WindowShaderDefines();
@@ -1298,7 +1300,7 @@ void PostFxOGL::ReleaseIdleTargets() {
     if (mGBufferResolveFbo != 0 && idle(mGBufferLastUsed)) {
         DestroyGBuffer();
     }
-    if (mTranslucentDepth.id != 0 && !mTranslucentDepthActive && idle(mTranslucentDepthLastUsed)) {
+    if (mTranslucentDepthSamples != 0 && !mTranslucentDepthActive && idle(mTranslucentDepthLastUsed)) {
         DestroyTranslucentDepth();
     }
 }
@@ -1871,7 +1873,7 @@ static float PlannedWindowStrength(const PostFxFrame& frame, const PostFxOpaqueP
 PostFxOGL::LightingTermsUsed PostFxOGL::UsedLightingTerms(const PostFxFrame& frame,
                                                           const PostFxOpaquePlan& plan) const {
     const PostFxSettings& s = frame.params->settings;
-    return { .bounce = (s.ssao && s.aoStrength > 0.0f) || (s.bounceLight && s.bounceStrength > 0.0f),
+    return { .bounce = PostFxWantsAo(s) || PostFxWantsBounce(s),
              .pointShadows = plan.pointLights && AnyShadowSlot(mPointShadowSlot, frame.numPointLights),
              .windows = LitWindowCount(PlannedWindowStrength(frame, plan)) > 0 };
 }
@@ -1911,8 +1913,8 @@ void PostFxOGL::RunLightingPass(const PostFxFrame& frame, const PostFxOpaquePlan
         glUniform1fv(p.Loc("uPointShadowBias"), POSTFX_MAX_POINT_SHADOWS, mPointShadowBias);
     }
     glUniform1f(p.Loc("uShadowsOn"), plan.sunShadows && mShadowsValid ? 1.0f : 0.0f);
-    glUniform1f(p.Loc("uAoOn"), s.ssao ? 1.0f : 0.0f);
-    glUniform1f(p.Loc("uBounceOn"), s.bounceLight ? 1.0f : 0.0f);
+    glUniform1f(p.Loc("uAoOn"), PostFxWantsAo(s) ? 1.0f : 0.0f);
+    glUniform1f(p.Loc("uBounceOn"), PostFxWantsBounce(s) ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uAoRadius"), s.aoRadius);
     // Noise that changes every frame, which the frames blended together average out
     glUniform1f(p.Loc("uFrameNoise"), s.smoothEffects || PostFxWantsJitter(*frame.params) ? 1.0f : 0.0f);
@@ -2071,7 +2073,8 @@ void PostFxOGL::RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan) {
     BindTexture(kUnitDepth, FrontDepth());
     BindTexture(kUnitMistMap, mMistMap.Color().id);
     SetViewUniforms(p, frame);
-    SetMistUniforms(p, frame);
+    SetFloorUniforms(p, frame);
+    SetCoverUniforms(p, frame);
     SetShadowUniforms(p, frame);
     SetPointLightUniforms(p, frame);
     glUniform1f(p.Loc("uMist"), plan.mist);

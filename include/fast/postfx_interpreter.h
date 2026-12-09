@@ -86,10 +86,9 @@ class InterpreterPostFx {
         return mFloatGameFb;
     }
     // The Shaders Off | On debug view draws each frame twice: first as if post-fx weren't there, keeping the image for
-    // the left of the view, then as usual. Whether the last world asked for it.
-    bool SplitsView() const {
-        return mSplitView && mCaps.effects;
-    }
+    // the left of the view, then as usual. Whether the last world asked for it and the game draws to its own
+    // framebuffer, where the off pass's image can be kept.
+    bool SplitsView() const;
     // A pass over the frame's display list into the game framebuffer: the off pass, or the frame's own, which learns
     // again whether the view is split
     void BeginPass(bool off);
@@ -164,7 +163,8 @@ class InterpreterPostFx {
     }
     // A ground triangle drawn with the current combiner, which reads the textures marked used
     void AddGround(const PostFxTriangle& tri, const bool usedTextures[2], PostFxGroundVertex verts[3]);
-    MaterialDraw SelectMaterialDraw(const ColorCombiner* comb, const PostFxTriangle& tri, bool drawn);
+    // depthTested: compared with the depth buffer by its vertices' depth rather than the RDP's primitive depth
+    MaterialDraw SelectMaterialDraw(const ColorCombiner* comb, const PostFxTriangle& tri, bool drawn, bool depthTested);
     void BindMaterialMaps(const MaterialDraw& material, int tex, uint8_t cms, uint8_t cmt);
     ShaderProgram* MaterialShaderProgram(const ColorCombiner* comb, uint32_t tm, const MaterialDraw& material);
     // Which of the post-fx targets the draw writes: the G-buffer or the translucent depth
@@ -204,7 +204,6 @@ class InterpreterPostFx {
     void EndGBuffer();
     void BeginTranslucentDepth(const PostFxFrame& frame);
     void EndTranslucentDepth();
-    bool DepthTested() const;
     bool BuildFrame(int stage, const PostFxParams* params, PostFxFrame& frame) const;
     void BeginJitter(const PostFxParams* params);
     PostFxJitter ViewportJitter() const;

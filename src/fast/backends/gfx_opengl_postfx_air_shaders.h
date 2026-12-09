@@ -1,8 +1,8 @@
 #pragma once
 
 // GLSL for the air: how the wind moves it over the ground, drawn into the air map once a world, and how Link stirs it
-// around him, stepped into the stir map, both read by everything it moves (the plants and the fog), so that they all
-// move with the same air
+// around him, stepped into the stir map, both read by everything it moves (the plants and the ground cover), so that
+// they all move with the same air
 
 namespace Fast::PostFxShaders {
 

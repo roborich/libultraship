@@ -5,6 +5,8 @@
 
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
+
 // The front depth: the game draws some surfaces that hide what is behind them (tree cards) in its translucent world,
 // without writing depth, so the scene's depth holds what lies behind them. While the translucent world draws, the
 // game shader writes each surface's view depth into a target of its own, keeping the nearest, and at the world's end
@@ -22,37 +24,33 @@ constexpr int kTranslucentDepthBuffer = 6;
 } // namespace
 
 #ifndef USE_OPENGLES
-// True when the target was rebuilt
+// True when the target was rebuilt. Only the texture drawn into is made: the multisampled one with MSAA, which the
+// merge reads directly.
 bool PostFxOGL::EnsureTranslucentDepth(int width, int height, uint32_t samples) {
-    if (mTranslucentDepth.id != 0 && mTranslucentDepth.width == width && mTranslucentDepth.height == height &&
-        mTranslucentDepthSamples == samples) {
+    samples = std::max(samples, 1u);
+    if (mTranslucentDepthSamples == samples && mTranslucentDepth.width == width && mTranslucentDepth.height == height) {
         return false;
     }
-    GLint boundTexture;
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &boundTexture);
-    if (mTranslucentDepth.id == 0) {
-        glGenTextures(1, &mTranslucentDepth.id);
-    }
-    glBindTexture(GL_TEXTURE_2D, mTranslucentDepth.id);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_R16F, width, height, 0, GL_RED, GL_HALF_FLOAT, nullptr);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    mTranslucentDepth.width = width;
-    mTranslucentDepth.height = height;
-    mTranslucentDepth.format = GL_R16F;
+    DestroyTranslucentDepth();
     if (samples > 1) {
-        if (mTranslucentDepthMsaa == 0) {
-            glGenTextures(1, &mTranslucentDepthMsaa);
-        }
+        glGenTextures(1, &mTranslucentDepthMsaa);
         glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, mTranslucentDepthMsaa);
         glTexImage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, (GLsizei)samples, GL_R16F, width, height, GL_TRUE);
         glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, 0);
-    } else if (mTranslucentDepthMsaa != 0) {
-        glDeleteTextures(1, &mTranslucentDepthMsaa);
-        mTranslucentDepthMsaa = 0;
+    } else {
+        GLint boundTexture;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &boundTexture);
+        glGenTextures(1, &mTranslucentDepth.id);
+        glBindTexture(GL_TEXTURE_2D, mTranslucentDepth.id);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R16F, width, height, 0, GL_RED, GL_HALF_FLOAT, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glBindTexture(GL_TEXTURE_2D, (GLuint)boundTexture);
     }
+    mTranslucentDepth.width = width;
+    mTranslucentDepth.height = height;
+    mTranslucentDepth.format = GL_R16F;
     mTranslucentDepthSamples = samples;
-    glBindTexture(GL_TEXTURE_2D, (GLuint)boundTexture);
     return true;
 }
 
@@ -133,16 +131,20 @@ bool PostFxOGL::BeginPostFxTranslucentDepth(int fbId, const PostFxFrame& frame) 
     return mTranslucentDepthActive;
 }
 
+// The draw state goes back even when the game framebuffer is gone, so blending and the write mask don't stay set
 void PostFxOGL::EndPostFxTranslucentDepth(int fbId) {
-    FramebufferOGL* target = fbId > 0 ? Framebuffer(fbId) : nullptr;
-    if (!mTranslucentDepthActive || target == nullptr) {
+    if (!mTranslucentDepthActive) {
         return;
     }
     mTranslucentDepthActive = false;
-    mTranslucentDepthDrawn = true;
     glColorMaski(kTranslucentDepthBuffer, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glBlendEquationi(kTranslucentDepthBuffer, GL_FUNC_ADD);
     glDisablei(GL_BLEND, kTranslucentDepthBuffer);
+    FramebufferOGL* target = fbId > 0 ? Framebuffer(fbId) : nullptr;
+    if (target == nullptr) {
+        return;
+    }
+    mTranslucentDepthDrawn = true;
 
     GLint drawFbo;
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawFbo);

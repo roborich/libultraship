@@ -149,6 +149,7 @@ void InterpreterPostFx::ResetFrame() {
     mMotion.EndWorld();
     mJitterOn = false;
     mOffOnly = false;
+    mGameFog = true;
     // Something else may have drawn with their texture units since
     ForgetBoundMaps();
     mBackend = mGfx.mRapi->GetPostFx();
@@ -264,6 +265,10 @@ void InterpreterPostFx::RememberSplit(const PostFxParams* params, const PostFxFr
         float share = std::clamp(params->settings.splitPosition, 0.0f, 1.0f);
         mSplitX = frame->viewport[0] + (int)lroundf(frame->viewport[2] * share);
     }
+}
+
+bool InterpreterPostFx::SplitsView() const {
+    return mSplitView && mCaps.effects && mGfx.mRendersToFb;
 }
 
 void InterpreterPostFx::BeginPass(bool off) {
@@ -642,10 +647,12 @@ void InterpreterPostFx::ClearMaterialMaps() {
 // those with LabPBR maps write them.
 // A triangle that isn't drawn (captured for the post-fx only) keeps the program its neighbours draw with, but neither
 // uploads maps nor counts as maps seen
-MaterialDraw InterpreterPostFx::SelectMaterialDraw(const ColorCombiner* comb, const PostFxTriangle& tri, bool drawn) {
+MaterialDraw InterpreterPostFx::SelectMaterialDraw(const ColorCombiner* comb, const PostFxTriangle& tri, bool drawn,
+                                                   bool depthTested) {
     MaterialDraw draw;
     draw.translucentDepth =
-        mTranslucentDepthFb >= 0 && tri.worldSurface && DrawsWithDefaultShader(comb) && DepthTested();
+        !drawn ? mTranslucentDepthWrite
+               : mTranslucentDepthFb >= 0 && tri.worldSurface && DrawsWithDefaultShader(comb) && depthTested;
     if (!tri.opaqueSurface || !mCapture.InOpaqueWorld()) {
         return draw;
     }
@@ -821,14 +828,6 @@ void InterpreterPostFx::SetTargetWrites(const MaterialDraw& material) {
         mBackend->SetPostFxTranslucentDepthWrite(material.translucentDepth);
         mTranslucentDepthWrite = material.translucentDepth;
     }
-}
-
-// The triangle's depth is compared with the depth buffer's, from its vertices rather than the RDP's primitive depth,
-// so it lies where its vertices put it
-bool InterpreterPostFx::DepthTested() const {
-    uint32_t otherModeL = mGfx.mRdp->other_mode_l;
-    return (mGfx.mRsp->geometry_mode & G_ZBUFFER) != 0 && (otherModeL & G_ZS_PRIM) == 0 &&
-           (otherModeL & Z_CMP) == Z_CMP;
 }
 
 } // namespace Fast

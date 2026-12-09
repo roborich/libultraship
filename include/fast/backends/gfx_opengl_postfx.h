@@ -95,8 +95,9 @@ class PostFxOGL final : public PostFxBackend {
         kWindows = 1 << 6,  // Needs kCore
         kWater = 1 << 7,    // Needs kCore
         kTemporal = 1 << 8, // Needs kCore
-        kMist = 1 << 9,     // Needs kCore, kWater and kAir
+        kCover = 1 << 9,    // Needs kFloors and kAir
         kAir = 1 << 10,
+        kFloors = 1 << 11, // Needs kCore and kWater
     };
 
     struct Program {
@@ -294,8 +295,8 @@ class PostFxOGL final : public PostFxBackend {
     // The map of the scene's ground the mist lies on, in gfx_opengl_postfx_fog.cpp
     void UpdateTerrainMap(const PostFxParams& params);
     void BuildTerrainMap(const PostFxParams& params);
-    void SetTerrainUniforms(Program& p, float canopy);
-    void SetMistUniforms(Program& p, const PostFxFrame& frame);
+    void SetFloorUniforms(Program& p, const PostFxFrame& frame);
+    void SetCoverUniforms(Program& p, const PostFxFrame& frame);
     void RunMistMap(const PostFxFrame& frame);
     // The air the plants bend with and the ground cover drifts in, in gfx_opengl_postfx_air.cpp
     void StepAir(const PostFxFrame& frame, bool wanted);

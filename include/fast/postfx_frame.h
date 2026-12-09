@@ -212,12 +212,21 @@ inline bool PostFxWantsCasters(const PostFxParams& p) {
            PostFxWantsWindowLight(p) || (p.settings.lightning && p.stormy);
 }
 
+// Ambient occlusion and bounce light at strength 0 draw as they do turned off, so they cost nothing either
+inline bool PostFxWantsAo(const PostFxSettings& s) {
+    return s.ssao && s.aoStrength > 0.0f;
+}
+
+inline bool PostFxWantsBounce(const PostFxSettings& s) {
+    return s.bounceLight && s.bounceStrength > 0.0f;
+}
+
 // Lighting that turns with the surface. N64 models have few faces, so lit ones shade with their own normals, which
 // are smooth across them, rather than the flat ones from depth.
 inline bool PostFxWantsSurfaceNormals(const PostFxParams& p) {
     const PostFxSettings& s = p.settings;
-    return (s.shadows && p.hasSun) || s.ssao || s.bounceLight || s.pointLights || PostFxWantsWindowLight(p) ||
-           (s.lightning && p.stormy);
+    return (s.shadows && p.hasSun) || PostFxWantsAo(s) || PostFxWantsBounce(s) || s.pointLights ||
+           PostFxWantsWindowLight(p) || (s.lightning && p.stormy);
 }
 
 // Moves the image a world -> clip matrix draws by x and y in clip units per unit of w, as TAA's jitter moves the world

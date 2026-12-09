@@ -5,28 +5,13 @@
 
 namespace Fast::PostFxShaders {
 
-// What the mist lies on and how the air moves the cover, for the mist map and the fog pass. Needs kCore, kWater and
-// kAir.
-static const char* kPreludeMist = R"(
-uniform sampler2D uNoiseTex;
+// The floors the mist lies on, for the mist map and the fog pass. Needs kCore and kWater.
+static const char* kPreludeFloors = R"(
 uniform sampler2D uTerrainMap;
 uniform vec4 uTerrainRect;   // World x and z of the map's corner, then 1 / its size along each
 uniform float uTerrainBaseY; // The map's heights are relative to this
 uniform float uTerrainOn;    // 0 with no floors to map: mist lies at uMistGroundY
-uniform float uCoverCanopy;  // How high the grass stands where it grows, which the ground cover lies on
 uniform float uMistGroundY;  // Where the mist settles with no map
-uniform vec2 uFogSteady;     // How far the steady wind has carried the air the fog drifts in along x and z
-uniform float uFogSway;      // How many times as far as the air that bends the plants the gusts sway it
-uniform float uFogBoiled;    // Seconds its shapes have changed for, at the rate Fog Sway sets
-
-// ValueNoise from lattice values in a texture: the filter does the blend, with its weights eased the same way
-float LatticeNoise(vec2 p) {
-    const float NOISE_SIZE = 256.0;
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    return textureLod(uNoiseTex, (i + f + 0.5) / NOISE_SIZE, 0.0).r;
-}
 
 // The scene's ground from above (PostFxTerrainMap): x = the highest floor, y = the lowest, z = the highest smoothed,
 // w = how much of the highest is grass
@@ -55,6 +40,24 @@ float WaterOver(vec2 xz, float ground, float top) {
         }
     }
     return ground;
+}
+)";
+
+// What the ground cover lies on and how the air moves it, for the fog pass. Needs kFloors and kAir.
+static const char* kPreludeCover = R"(
+uniform sampler2D uNoiseTex;
+uniform float uCoverCanopy; // How high the grass stands where it grows, which the ground cover lies on
+uniform vec2 uFogSteady;    // How far the steady wind has carried the air the cover drifts in along x and z
+uniform float uFogSway;     // How many times as far as the air that bends the plants the gusts sway it
+uniform float uFogBoiled;   // Seconds its shapes have changed for, at the rate Fog Sway sets
+
+// ValueNoise from lattice values in a texture: the filter does the blend, with its weights eased the same way
+float LatticeNoise(vec2 p) {
+    const float NOISE_SIZE = 256.0;
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return textureLod(uNoiseTex, (i + f + 0.5) / NOISE_SIZE, 0.0).r;
 }
 
 const float NO_FLOOR = -1e9;
@@ -113,7 +116,7 @@ vec2 FogCarried(Air air) {
     return (uFogSteady + air.carried * uFogSway) * FOG_SHARE;
 }
 
-// The fog's shapes change as it goes, even where no wind carries it on: the slow curls that bend them drift across
+// The cover's shapes change as it goes, even where no wind carries it on: the slow curls that bend them drift across
 // them at this many world units a second
 const vec2 FOG_BOIL = vec2(3.0, -5.0);
 
@@ -194,22 +197,27 @@ vec3 AirLocalLight(vec3 p) {
     return total * (AIR_LOCAL_LIGHT * uPointStrength);
 }
 
-// The sun reaching a point in the air past trees, buildings and clouds: the near cascade where it covers the point, so
-// the shadows of trees and posts show as shafts, then the far one
-float AirSunVisibility(vec3 p, float atlasTexel) {
+// The sun reaching a point past trees and buildings: the near cascade where it covers the point, so the shadows of
+// trees and posts show as shafts, then the far one. The lookup moves toward the sun by lift texels of each cascade.
+float SunShadowTap(vec3 p, float lift, float atlasTexel) {
     const float NEAR_BIAS = 0.0005;
-    float lit = 1.0;
-    if (uShadowsValid > 0.5) {
-        vec3 uvz = ShadowCoord(0, p);
-        lit = CascadeEdge(uvz) > 0.0 ? AtlasTap(uShadowMap, 0, uvz.xy, uvz.z - NEAR_BIAS, atlasTexel)
-                                     : FarCascadeTap(uShadowMap, p, atlasTexel);
+    if (uShadowsValid < 0.5) {
+        return 1.0;
     }
-    return lit * CloudShadow(p);
+    vec3 uvz = ShadowCoord(0, p + uLightDir * uShadowTexel[0] * lift);
+    if (CascadeEdge(uvz) > 0.0) {
+        return AtlasTap(uShadowMap, 0, uvz.xy, uvz.z - NEAR_BIAS, atlasTexel);
+    }
+    return FarCascadeTap(uShadowMap, p + uLightDir * uShadowTexel[1] * lift, atlasTexel);
+}
+
+// The sun reaching a point in the air past trees, buildings and clouds
+float AirSunVisibility(vec3 p, float atlasTexel) {
+    return SunShadowTap(p, 0.0, atlasTexel) * CloudShadow(p);
 }
 
 // Mist hugging the ground, thinning above it, the same everywhere: a look across it passes through so much of it that
-// any shape in it would even out. Past MIST_RANGE (from the backend, as far as the mist map reaches) the game's own fog
-// takes over.
+// any shape in it would even out. It fades out toward MIST_RANGE (from the backend, as far as the mist map reaches).
 const float MIST_EXTINCTION = 1.0 / 1800.0; // At full density, at the ground
 const float MIST_REFERENCE_HEIGHT = 70.0;   // Mist height the density setting is tuned at
 const float MIST_TOP = 4.6;                 // Mist heights above the ground where the layer has thinned to 1%
@@ -305,10 +313,10 @@ const int COVER_PIECES = 4;
 const float COVER_SHALLOWEST = 0.35;
 
 // The cover's slow patterns where it lies: x = the curl that bends its streaks, y = its pools, both about -0.5 to 0.5
-vec2 CoverSwirl(vec2 xz, Air air) {
-    vec2 flow = FogCarried(air);
-    return vec2(LatticeNoise((xz - flow - air.swept - FogBoil()) / 350.0 + 5.3),
-                LatticeNoise((xz - flow * COVER_POOL_DRIFT - air.swept) / COVER_POOL_SIZE + 9.1)) -
+// flow: FogCarried, swept: Air.swept
+vec2 CoverSwirl(vec2 xz, vec2 flow, vec2 swept) {
+    return vec2(LatticeNoise((xz - flow - swept - FogBoil()) / 350.0 + 5.3),
+                LatticeNoise((xz - flow * COVER_POOL_DRIFT - swept) / COVER_POOL_SIZE + 9.1)) -
            0.5;
 }
 
@@ -330,9 +338,10 @@ float CoverLevel() {
 // ground's (CoverPooling).
 vec2 CoverShapeAt(vec2 xz, float dist, float pooling) {
     Air air = AirAt(xz);
-    vec2 swirl = CoverSwirl(xz, air);
+    vec2 flow = FogCarried(air);
+    vec2 swirl = CoverSwirl(xz, flow, air.swept);
     float pools = swirl.y + 0.5;
-    vec2 q = xz - FogCarried(air) - air.swept;
+    vec2 q = xz - flow - air.swept;
     // Streaks are drawn out along the wind and bent by a slower curl
     vec2 wind = vec2(dot(q, WIND_DIR.xz), dot(q, vec2(-WIND_DIR.z, WIND_DIR.x)));
     float blobs = LatticeNoise((q + swirl * 60.0) / COVER_BLOB_SIZE + 23.1);
@@ -372,16 +381,7 @@ float CoverIntegral(float r0, float r1, float len, float top) {
 // The sun reaching the cover. A low sun spreads the ground's own shadow over many units of the shadow map's depth, so
 // the lookup moves toward the sun by a couple of texels' worth of it.
 float CoverShadow(vec3 p, float atlasTexel) {
-    const float NEAR_BIAS = 0.0005;
-    if (uShadowsValid < 0.5) {
-        return 1.0;
-    }
-    float lift = 2.0 / max(uLightDir.y, 0.08);
-    vec3 uvz = ShadowCoord(0, p + uLightDir * uShadowTexel[0] * lift);
-    if (CascadeEdge(uvz) > 0.0) {
-        return AtlasTap(uShadowMap, 0, uvz.xy, uvz.z - NEAR_BIAS, atlasTexel);
-    }
-    return FarCascadeTap(uShadowMap, p + uLightDir * uShadowTexel[1] * lift, atlasTexel);
+    return SunShadowTap(p, 2.0 / max(uLightDir.y, 0.08), atlasTexel);
 }
 
 // The ray's height over the ground at the points along it (COVER_ALONG), between which it changes evenly

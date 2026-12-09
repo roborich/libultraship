@@ -1998,7 +1998,8 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
     key.options = cc_options;
 
     ColorCombiner* comb = LookupOrCreateColorCombiner(key);
-    const MaterialDraw material = mPostFx->SelectMaterialDraw(comb, postFx, !captureOnly);
+    const MaterialDraw material =
+        mPostFx->SelectMaterialDraw(comb, postFx, !captureOnly, depth_test && !prim_depth_enabled);
 
     uint32_t tm = 0;
     uint32_t tex_width[2], tex_height[2], tex_width2[2], tex_height2[2];

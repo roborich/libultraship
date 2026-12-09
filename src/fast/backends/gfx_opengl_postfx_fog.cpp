@@ -95,35 +95,34 @@ void PostFxOGL::BuildTerrainMap(const PostFxParams& params) {
                 map.width, map.height, map.texelSize, highY - lowY, params.numFloorTris, ms);
 }
 
-// canopy: how high the grass stands where it grows, which the ground cover lies on
-void PostFxOGL::SetTerrainUniforms(Program& p, float canopy) {
+// What the mist lies on (kPreludeFloors), for the mist map and the fog pass
+void PostFxOGL::SetFloorUniforms(Program& p, const PostFxFrame& frame) {
     bool on = mTerrain.width > 0;
     BindTexture(kUnitTerrain, on ? mTerrain.id : mNoise.id);
     glUniform1f(p.Loc("uTerrainOn"), on ? 1.0f : 0.0f);
     glUniform4fv(p.Loc("uTerrainRect"), 1, mTerrainRect);
     glUniform1f(p.Loc("uTerrainBaseY"), mTerrainBaseY);
-    glUniform1f(p.Loc("uCoverCanopy"), canopy);
+    glUniform1f(p.Loc("uMistGroundY"), frame.params->mistGroundY);
+    glUniform4fv(p.Loc("uMistMapRect"), 1, mMistMapRect);
+    SetWaterUniforms(p, *frame.params);
 }
 
-// What the mist lies on and how the wind moves it, for the mist map and the fog pass
-void PostFxOGL::SetMistUniforms(Program& p, const PostFxFrame& frame) {
+// What the ground cover lies on and how the air moves it (kPreludeCover), for the fog pass
+void PostFxOGL::SetCoverUniforms(Program& p, const PostFxFrame& frame) {
     const PostFxSettings& s = frame.params->settings;
-    SetTerrainUniforms(p, s.grass ? s.grassHeight * kCoverCanopy : 0.0f);
     SetAirUniforms(p);
     BindTexture(kUnitNoise, mNoise.id);
-    glUniform1f(p.Loc("uMistGroundY"), frame.params->mistGroundY);
+    glUniform1f(p.Loc("uCoverCanopy"), s.grass ? s.grassHeight * kCoverCanopy : 0.0f);
     glUniform2fv(p.Loc("uFogSteady"), 1, mFogDrifted);
     glUniform1f(p.Loc("uFogSway"), FogSway(s));
     glUniform1f(p.Loc("uFogBoiled"), mFogBoiled);
-    glUniform4fv(p.Loc("uMistMapRect"), 1, mMistMapRect);
-    SetWaterUniforms(p, *frame.params);
 }
 
 void PostFxOGL::RunMistMap(const PostFxFrame& frame) {
     MapRectAround(frame.eye, kMistRange, kMistMapSize, mMistMapRect);
     Program& p = mMistMapProgram;
     SetViewUniforms(p, frame);
-    SetMistUniforms(p, frame);
+    SetFloorUniforms(p, frame);
     DrawFullscreen(mMistMap.fbo, kMistMapSize, kMistMapSize);
 }
 

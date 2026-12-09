@@ -8,7 +8,7 @@
 #include <cmath>
 #include <string>
 
-// The air map: how the air moves around the camera, which the plants bend with and the fog drifts in
+// The air map: how the air moves around the camera, which the plants bend with and the ground cover drifts in
 
 namespace Fast {
 
@@ -38,7 +38,7 @@ void MapRectAround(const float eye[3], float range, int size, float rect[4]) {
 }
 
 // The air steps once a world, at the end of it, for the next one: its plants, on the GPU and the CPU (PostFxTime), and
-// its fog all move with the same air, and with Link's stirring of it
+// its ground cover all move with the same air, and with Link's stirring of it
 void PostFxOGL::StepAir(const PostFxFrame& frame, bool wanted) {
     float now = Seconds();
     StepFogMotion(frame.params->settings, std::clamp(now - mAirTime, 0.0f, kMaxFogStep));
