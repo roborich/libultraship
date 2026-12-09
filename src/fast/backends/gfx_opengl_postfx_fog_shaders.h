@@ -273,14 +273,14 @@ float MistRangeFade(float t) {
 // passes through more of it, but past the gaps between patches too.
 const float COVER_RANGE = 6000.0;
 const float COVER_EXTINCTION = 0.03; // At the ground in the thick of a patch, at density 1
-const float COVER_POOL_DRIFT = 0.25;       // Share of the streaks' motion the pools move with
-// Where its patches lie: streaks drawn out along the wind, COVER_STREAK_SIZE world units along and across it and bent
-// by a slower curl, and the slower, wider pools make a pattern about 0.5 on average, and the cover lies where it rises
-// over a level set by the amount, fading in over COVER_EDGE either side of it, so that its patches have soft edges. The
-// streaks' lattice lies along the wind, not the world's axes, and the curl bends it, so the patches show no grid.
-// Within a patch, finer streaks (COVER_GRAIN_SIZE) make it thicker and thinner. Far off, where a look across the
-// ground would skip over patches, they even out: the pattern fades to its average and the edges widen by
-// COVER_FAR_EDGE, from COVER_PATCH_FADE.x to .y world units away.
+const float COVER_POOL_DRIFT = 0.25; // Share of the streaks' motion the pools move with
+// Where its patches lie: streaks drawn out along the wind (COVER_STREAK_SIZE world units along and across it) and
+// slower, wider pools make a pattern about 0.5 on average. The cover lies where that rises over a level set by the
+// amount, fading in over COVER_EDGE either side of it, so its patches have soft edges. The streaks' lattice lies along
+// the wind, not the world's axes, and a slower curl bends it, so the patches show no grid. Within a patch, finer grain
+// (COVER_GRAIN_SIZE) makes it thicker and thinner. Far off, where a look across the ground would skip over patches,
+// the pattern and grain fade to their average and the edges widen by COVER_FAR_EDGE, from COVER_PATCH_FADE.x to .y
+// world units away.
 const vec2 COVER_STREAK_SIZE = vec2(240.0, 60.0);
 const vec2 COVER_GRAIN_SIZE = vec2(110.0, 28.0);
 const float COVER_CURL = 180.0; // How far across the wind the curl bends the streaks
@@ -293,7 +293,7 @@ const vec2 COVER_PATCH_FADE = vec2(2880.0, 5760.0);
 const float COVER_POOLING = 1.0 / 400.0;
 const float COVER_POOL_MOST = 0.1;
 // A patch stands this tall at its edge and in its thick, relative to the height setting, and its top rolls up and down
-// by COVER_LUMPS of it with its finer streaks
+// by COVER_LUMPS of it with its grain
 const vec2 COVER_PATCH_HEIGHT = vec2(0.3, 1.2);
 const float COVER_LUMPS = 0.35;
 // Wisps: finer detail that tears the patches into strands drawn out along the wind and bent with the streaks,
@@ -347,7 +347,7 @@ vec2 CoverShapeAt(vec2 xz, float dist, float pooling) {
     vec2 swirl = CoverSwirl(xz, flow, air.swept);
     float pools = swirl.y + 0.5;
     vec2 q = xz - flow - air.swept;
-    // Streaks are drawn out along the wind and bent by a slower curl
+    // Along and across the wind, bent by the curl
     vec2 wind = vec2(dot(q, WIND_DIR.xz), dot(q, vec2(-WIND_DIR.z, WIND_DIR.x))) + vec2(0.0, swirl.x * COVER_CURL);
     float streaks = LatticeNoise(wind / COVER_STREAK_SIZE);
     float far = smoothstep(COVER_PATCH_FADE.x, COVER_PATCH_FADE.y, dist);
@@ -358,7 +358,7 @@ vec2 CoverShapeAt(vec2 xz, float dist, float pooling) {
     if (thick <= 0.0) {
         return vec2(0.0, 1.0);
     }
-    float grain = LatticeNoise(wind / COVER_GRAIN_SIZE + vec2(13.1, 4.7));
+    float grain = far < 1.0 ? mix(LatticeNoise(wind / COVER_GRAIN_SIZE + vec2(13.1, 4.7)), 0.5, far) : 0.5;
     float height = mix(COVER_PATCH_HEIGHT.x, COVER_PATCH_HEIGHT.y, thick) * (1.0 + (grain - 0.5) * 2.0 * COVER_LUMPS);
     float density = thick * mix(0.35, 1.65, grain);
     float wisps = uCoverWisps * (1.0 - smoothstep(COVER_WISP_FADE.x, COVER_WISP_FADE.y, dist));
