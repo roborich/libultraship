@@ -8,9 +8,10 @@ namespace Fast::PostFxShaders {
 
 // Plants on walls whose growth maps grow them, and flowers on the ground, which are placed as they are. A moss instance
 // draws uInstanceClumps of a triangle's clumps, spread evenly over it, starting from its first and taking every step'th
-// (aClumps: triangle, first, count, step); a vine instance draws one plant the backend chose (aClumps: triangle, then
-// as float bits where on it the plant's top is and the height it roots at). The triangles' corners come in uPlantTris,
-// three texels each: x y z u0, v0 u1 v1 and the lit shade, then the rest of it.
+// (aClumps: triangle, first, count, step); a vine instance draws one plant the backend chose (aClumps: its triangle, or
+// -1 - it for a plant hanging from its spot, then as float bits where on the triangle the spot is and the height the
+// plant's stem ends at, its root or its tip). The triangles' corners come in uPlantTris, three texels each: x y z u0,
+// v0 u1 v1 and the lit shade, then the rest of it.
 static const char* kPlacedPlantsVs = R"(
 layout(location = 0) in ivec4 aClumps;
 uniform sampler2D uPlantTris;
@@ -283,14 +284,17 @@ void main() {
 
 // Ivy climbing walls. Each plant's top is a spot the growth map paints and it roots on the floor below, which the
 // backend found; it chose fewer of the spots the higher above their floors they lie, so a painted wall is thick with
-// stems near the floor and fewer reach higher. A plant is a main stem and up to five branches, each a flat strip along
+// stems near the floor and fewer reach higher. Where no floor lies close enough below, and on ceilings, the plant
+// hangs from the spot instead: down the wall, or in the air under a ceiling, its leaves turned every way around it
+// and the whole plant swinging in the wind. A plant is a main stem and up to five branches, each a flat strip along
 // the wall of VINE_ROWS rows, curving through a few points that turn it this way and that; then its leaves,
 // IVY_LEAF_VERTS each: a short stem out from the stalk, then a three-lobed blade lying along the wall, cupped a little
 // along its middle.
 static const char* kWallVinesVsMain = R"(
-uniform vec4 uVineStems;  // Winding, wandering, chance of each split, stalk width
-uniform vec2 uVineLeaves; // Leaf size, spacing between leaves
-uniform vec3 uVineSway;   // How far the wind moves leaves, how stiff they are, and how much they bounce
+uniform vec4 uVineStems;     // Winding, wandering, chance of each split, stalk width
+uniform vec2 uVineLeaves;    // Leaf size, spacing between leaves
+uniform vec3 uVineSway;      // How far the wind moves leaves, how stiff they are, and how much they bounce
+uniform float uVineHangSway; // How far the wind swings plants hanging in the air
 
 const int STALK_POINTS = 2 * (VINE_ROWS + 1);
 const int STALK_VERTS = STALK_POINTS + 2; // With the repeated ends
@@ -307,8 +311,14 @@ const float STALK_STANDOFF = 0.25; // World units off the wall, clear of its dep
 const float SEGMENT_LENGTH = 16.0;
 const int SEGMENTS = 8;
 const float TURN = 0.6;
-// Radians off straight up a stem may turn: nearly sideways, never down
+// Radians off straight up a stem may turn: nearly sideways, never down. Hanging ones the same, the other way up.
 const float STEEPEST = 1.45;
+// Plants hanging in the air from ceilings (surfaces facing down further than CEILING_FACING, which the backend defines)
+// hang nearly straight: they turn this share as far as those on walls
+const float DANGLE_TURN = 0.15;
+// How far a plant hanging in the air swings at its tip, as a share of its length, for each share of a blade's height
+// the wind leans grass
+const float HANG_SWING = 0.5;
 // The leaves' darker green with a tenth of bark's brown
 const vec3 STALK_TONE = vec3(104.0, 125.0, 39.0) / 255.0;
 // An ivy leaf's outline, as shares of its length: down its middle from where its stem joins to its tip (x), and the
@@ -344,12 +354,17 @@ const vec2 REST_TILT = vec2(0.09, 0.18);
 const float WALL_CLEARANCE = 0.3;
 const float WALL_EASE = 0.08;
 
-// The plant this vertex draws part of
+// The plant this vertex draws part of. Its frame is its wall's, but up runs the way its stems grow: down for one
+// hanging. One hanging in the air lies in an upright plane turned its own way.
 struct Plant {
-    vec3 root;
-    vec3 up;   // Up the wall
+    vec3 root; // Where its stems set out: their root, or the spot it hangs from
+    vec3 up;   // The way its stems grow
     vec3 side; // Across it
     vec3 normal;
+    bool dangles; // Hanging in the air, from a ceiling
+    float down;   // Which way along up is down the wall: -1, or 1 for a plant hanging
+    float wander; // How far its stems turn, as a share of the settings'
+    vec3 swing;   // How far the wind swings its tip, as a share of its main stem's length
     vec4 hash;
     vec2 seed;
     float heading;         // Radians off straight up the main stem sets out at
@@ -386,7 +401,8 @@ void CurveStem(int stem, vec2 start, float heading) {
     curve.points[0] = start;
     curve.headings[0] = Upward(heading);
     for (int k = 1; k <= curve.segments; k++) {
-        float turn = (Hash4(plant.seed * 1.37 + float(stem * 8 + k) * 3.11).x * 2.0 - 1.0) * TURN * uVineStems.x;
+        float turn =
+            (Hash4(plant.seed * 1.37 + float(stem * 8 + k) * 3.11).x * 2.0 - 1.0) * TURN * uVineStems.x * plant.wander;
         curve.headings[k] = Upward(heading + turn);
         float middle = 0.5 * (curve.headings[k - 1] + curve.headings[k]);
         curve.points[k] = curve.points[k - 1] + HeadingDir(middle) * curve.segment;
@@ -418,8 +434,14 @@ void CurveTo(int stem) {
     }
 }
 
+// A point of the plant at rest, across and along it from its root
 vec3 WallPoint(vec2 offset) {
     return plant.root + plant.side * offset.x + plant.up * offset.y;
+}
+
+// How far the wind moves a point of a plant hanging in the air this far along it: the further along, the further
+vec3 Swung(float along) {
+    return plant.swing * (along * along / max(plant.length[0], 1.0));
 }
 
 vec3 WallDir(vec2 dir) {
@@ -439,33 +461,60 @@ void GrowBranch(int b) {
     plant.splitAt[b] = parentLength * mix(0.05, 0.7, h.x);
     bool splits = parentLength > 4.0 && h.y < uVineStems.z;
     plant.length[b] = splits ? (parentLength - plant.splitAt[b]) * (0.15 + 0.85 * h.z * h.z) : 0.0;
-    plant.away[b] = (b % 2 == 0 ? 1.0 : -1.0) * (0.08 + 0.9 * uVineStems.y) * (0.6 + 0.6 * h.w);
+    plant.away[b] = (b % 2 == 0 ? 1.0 : -1.0) * (0.08 + 0.9 * uVineStems.y) * (0.6 + 0.6 * h.w) * plant.wander;
     plant.width[b] = StemWidth(parent, plant.splitAt[b]) * 0.8;
 }
 
-// The plant topping out at a spot, rooted at a height below it. The backend chose the spot by the growth map's amount
-// there; false only where the wall has no way up.
-bool GrowPlant(PlantSpot spot, float rootY, float scale) {
-    plant.normal = spot.normal;
+// The plant's frame: along its wall, its stems growing up it or hanging down it, or for one hanging from a ceiling, in
+// an upright plane turned its own way
+void PlantFrame(PlantSpot spot, bool hangs) {
+    plant.dangles = spot.normal.y < -CEILING_FACING;
+    plant.down = hangs ? 1.0 : -1.0;
+    plant.wander = plant.dangles ? DANGLE_TURN : 1.0;
+    if (plant.dangles) {
+        float turn = spot.hash.z * 6.2832;
+        plant.normal = vec3(cos(turn), 0.0, sin(turn));
+        plant.up = vec3(0.0, -1.0, 0.0);
+    } else {
+        plant.normal = spot.normal;
+        plant.up = normalize(vec3(0.0, 1.0, 0.0) - spot.normal * spot.normal.y) * -plant.down;
+    }
+    plant.side = cross(plant.normal, plant.up);
+}
+
+// The plant at a spot: climbing to it from a root at a height below, or hanging from it down to a height. The backend
+// chose the spot by the growth map's amount there, and only hangs plants from ceilings. A plant hanging in the air
+// swings in the wind, unless it's wanted at rest.
+bool GrowPlant(PlantSpot spot, float endY, bool hangs, float scale, bool atRest) {
     plant.hash = spot.hash;
     plant.seed = spot.seed;
-    vec3 up = vec3(0.0, 1.0, 0.0) - spot.normal * spot.normal.y;
-    if (length(up) < 0.3) {
+    PlantFrame(spot, hangs);
+    if (plant.dangles && !hangs) {
         return false;
     }
-    plant.up = normalize(up);
-    plant.side = cross(plant.normal, plant.up);
-    float height = max(spot.root.y - rootY, 2.0);
-    float along = height / plant.up.y;
-    plant.root = spot.root - plant.up * along;
-    // The main stem wanders less than its branches, and grows long enough to reach about the spot
-    plant.heading = uVineStems.y * STEEPEST * 0.75 * (spot.hash.x * 2.0 - 1.0);
-    plant.length[0] = along * (0.95 + 0.15 * spot.hash.y) / max(cos(plant.heading), 0.4);
+    float along = max(abs(spot.root.y - endY), 2.0) / abs(plant.up.y);
+    plant.root = hangs ? spot.root : spot.root - plant.up * along;
+    // The main stem wanders less than its branches, and grows long enough to reach about the spot (or the height a
+    // hanging one ends at, which the backend chose at random)
+    plant.heading = uVineStems.y * STEEPEST * 0.75 * (spot.hash.x * 2.0 - 1.0) * plant.wander;
+    plant.length[0] = along * (hangs ? 1.0 : 0.95 + 0.15 * spot.hash.y) / max(cos(plant.heading), 0.4);
     plant.width[0] = uVineStems.w * scale * mix(0.6, 1.0, min(along / 60.0, 1.0));
+    plant.swing = plant.dangles && !atRest ? Wind(spot.root) * uVineHangSway * HANG_SWING : vec3(0.0);
     for (int b = 1; b < STEMS; b++) {
         GrowBranch(b);
     }
     return true;
+}
+
+// The way a stalk or leaf's light comes off what it grows on: its wall's normal, or hanging in the air, up and toward
+// the camera, so it's lit about as the ground under it is
+vec3 RestNormal(vec3 pos) {
+    if (!plant.dangles) {
+        return plant.normal;
+    }
+    vec2 toEye = uEye.xz - pos.xz;
+    vec2 level = dot(toEye, toEye) > 1e-4 ? normalize(toEye) : vec2(0.0);
+    return normalize(vec3(level.x, 1.0, level.y));
 }
 
 void VineStalk(int stem, int vertex, vec3 light) {
@@ -480,12 +529,20 @@ void VineStalk(int stem, int vertex, vec3 light) {
     float side = float(k % 2) * 2.0 - 1.0;
     float s = t * len;
     vec2 dir;
-    vec3 center = WallPoint(CurvePoint(s, dir));
+    vec2 offset = CurvePoint(s, dir);
+    vec3 center = WallPoint(offset) + Swung(offset.y);
     vec3 tangent = WallDir(dir);
-    vec3 across = normalize(cross(plant.normal, tangent));
-    vec3 pos = center + across * side * StemWidth(stem, s) * 0.5 + plant.normal * STALK_STANDOFF;
+    vec3 across = cross(plant.normal, tangent);
+    if (plant.dangles) {
+        // A stalk in the air turns its width to the camera, unless the camera lies along it
+        vec3 facing = cross(tangent, uEye - center);
+        across = dot(facing, facing) > 1e-6 ? facing : plant.side;
+    }
+    across = normalize(across);
+    float standoff = plant.dangles ? 0.0 : STALK_STANDOFF;
+    vec3 pos = center + across * side * StemWidth(stem, s) * 0.5 + plant.normal * standoff;
     float shade = (1.0 - 0.3 * abs(side)) * 0.9;
-    Emit(pos, light * STALK_TONE * shade, LeafNormal(across, tangent, side, pos, plant.normal, WALL_SHARE));
+    Emit(pos, light * STALK_TONE * shade, LeafNormal(across, tangent, side, pos, RestNormal(pos), WALL_SHARE));
 }
 
 // Which stem a leaf grows on and where along it: the main stem's first, then each branch's
@@ -507,21 +564,34 @@ vec2 LeafPoint(int row, bool edge, float halfSide) {
     return edge ? LEAF_EDGE[r] : vec2(LEAF_MID[r], 0.0);
 }
 
-// A leaf's frame: where its stem leaves the stalk and meets the blade, the way the blade's middle runs, across it,
-// and the way its face looks
+// A leaf's frame at rest: where its stem leaves the stalk and meets the blade, the way the blade's middle runs, across
+// it, the way its face looks, and the way of what it lies along; then how far the wind moves it all, hanging in the air
 struct Leaf {
+    vec3 drift;
     vec3 node;
     vec3 base;
     vec3 along;
     vec3 across;
     vec3 face;
+    vec3 wall;
     float size;
     float grown; // 0 for the newest at a stem's very end, 1 once grown
     int stem;
     vec4 hash;
 };
 
-// Leaves alternate sides up a stalk. Each stem reaches out to the side and a little off the wall; its blade lies
+// The upright plane a leaf lies along, across and down it as the plant's are: its wall, or hanging in the air, turned
+// about the stalk its own way, so the leaves face every way around it
+void LeafFrame(vec4 hash, out vec3 wall, out vec3 side) {
+    wall = plant.normal;
+    if (plant.dangles) {
+        float turn = Hash4(hash.yz * 5.1 + 2.7).x * 6.2832;
+        wall = vec3(cos(turn), 0.0, sin(turn));
+    }
+    side = cross(wall, plant.up);
+}
+
+// Leaves alternate sides along a stalk. Each stem reaches out to the side and a little off the wall; its blade lies
 // nearly flat along the wall, mostly pointing down and away, its tip tilted out.
 bool PlaceLeaf(int leaf, float scale, out Leaf l) {
     int stem, index;
@@ -537,18 +607,24 @@ bool PlaceLeaf(int leaf, float scale, out Leaf l) {
     }
     CurveTo(stem);
     vec2 dir;
-    l.node = WallPoint(CurvePoint(s, dir)) + plant.normal * STALK_STANDOFF;
+    vec3 side;
+    LeafFrame(l.hash, l.wall, side);
+    vec2 offset = CurvePoint(s, dir);
+    l.drift = Swung(offset.y);
+    l.node = WallPoint(offset) + l.wall * (plant.dangles ? 0.0 : STALK_STANDOFF);
+    vec3 tangent = WallDir(dir);
     float alt = (index % 2 == 0) == (l.hash.y < 0.5) ? 1.0 : -1.0;
     l.grown = smoothstep(0.0, NEW_GROWTH * uVineLeaves.x, len - s);
     l.size = uVineLeaves.x * scale * (0.9 + 0.1 * l.hash.z) * mix(NEWEST_LEAF, 1.0, l.grown);
-    vec2 outward = vec2(dir.y, -dir.x) * alt;
-    vec3 stemDir = normalize(WallDir(normalize(outward + dir * 0.3)) + plant.normal * 0.35);
-    l.base = l.node + stemDir * l.size * PETIOLE + plant.normal * l.hash.w * 0.15 * l.size;
+    vec3 outward = normalize(cross(l.wall, tangent)) * alt;
+    vec3 stemDir = normalize(normalize(outward + tangent * 0.3) + l.wall * 0.35);
+    l.base = l.node + stemDir * l.size * PETIOLE + l.wall * l.hash.w * 0.15 * l.size;
     float turn = alt * (0.25 + 1.2 * l.hash.x);
-    l.along = normalize(WallDir(vec2(sin(turn), -cos(turn))) + plant.normal * mix(REST_TILT.x, REST_TILT.y, l.hash.w));
-    l.across = normalize(cross(plant.normal, l.along));
+    vec3 pointing = side * sin(turn) + plant.up * (plant.down * cos(turn));
+    l.along = normalize(pointing + l.wall * mix(REST_TILT.x, REST_TILT.y, l.hash.w));
+    l.across = normalize(cross(l.wall, l.along));
     l.face = normalize(cross(l.along, l.across));
-    l.face *= sign(dot(l.face, plant.normal) + 1e-4);
+    l.face *= sign(dot(l.face, l.wall) + 1e-4);
     return true;
 }
 
@@ -572,8 +648,12 @@ vec3 Turn(vec3 v, vec3 axis, float sine, float cosine) {
 }
 
 // Kept off the wall: the further the wind turns a blade toward it, the more it eases off, approaching the angle at
-// which its tip would touch a flat wall without reaching it. Its stem holds it off the wall that far.
+// which its tip would touch a flat wall without reaching it. Its stem holds it off the wall that far. In the air
+// there's no wall.
 vec3 OffWall(Leaf l, vec3 tip) {
+    if (plant.dangles) {
+        return tip;
+    }
     float clearance = max(dot(l.base - plant.root, plant.normal) - WALL_CLEARANCE, 0.0);
     float least = -min(clearance / l.size, 1.0);
     float lean = dot(tip, plant.normal);
@@ -601,19 +681,21 @@ void SwingLeaf(inout Leaf l) {
     l.face = Turn(l.face, axis, sine, cosine);
 }
 
-// The spot this instance's plant tops out at
-PlantSpot ThisPlantSpot() {
+// The spot this instance's plant tops out at or hangs from, and whether it hangs
+PlantSpot ThisPlantSpot(out bool hangs) {
+    hangs = aClumps.x < 0;
     Corner a, b, c;
-    TriangleCorners(aClumps.x, a, b, c);
+    TriangleCorners(hangs ? -1 - aClumps.x : aClumps.x, a, b, c);
     vec2 at = intBitsToFloat(aClumps.yz);
     return SpotOn(a, b, c, at, TriangleSeed(a, b) + at * 97.0);
 }
 
 // This instance's plant, and how large it grows this far off; false where none grows
 bool GrowThisPlant(out PlantSpot spot, out float scale) {
-    spot = ThisPlantSpot();
+    bool hangs;
+    spot = ThisPlantSpot(hangs);
     scale = 1.0 - smoothstep(uReach * 0.8, uReach, distance(spot.root, uEye));
-    return scale > 0.0 && GrowPlant(spot, intBitsToFloat(aClumps.w), scale);
+    return scale > 0.0 && GrowPlant(spot, intBitsToFloat(aClumps.w), hangs, scale, false);
 }
 )";
 
@@ -637,6 +719,8 @@ void VineLeaf(int leaf, int vertex, float scale, vec3 light) {
     float width = mix(0.85, 1.1, halfSide < 0.0 ? l.hash.z : l.hash.w);
     vec3 pos = row == 0 ? l.node + l.across * at.y * l.size
                         : l.base + (l.along * at.x + l.across * halfSide * at.y * width + l.face * at.y * CUP) * l.size;
+    // Its room was judged at rest, where leaves claimed it; it moves with its stalk
+    pos += l.drift;
     // Two tones: the upper half, which the cup turns from the sky, is shaded, and the blade darkens into its stem; its
     // middle is lighter
     vec3 halfNormal = normalize(l.face - l.across * halfSide * CUP);
@@ -644,7 +728,7 @@ void VineLeaf(int leaf, int vertex, float scale, vec3 light) {
                   (edge ? 1.0 : 1.06) * (0.92 + 0.16 * l.hash.z);
     vec3 tone = row < 2 ? STALK_TONE : TOWN_GRASS_TONES[int(l.hash.y < 0.5)];
     vec3 facing = halfNormal * sign(dot(halfNormal, uEye - pos) + 1e-4);
-    vec3 normal = normalize(mix(facing, plant.normal, WALL_SHARE));
+    vec3 normal = normalize(mix(facing, RestNormal(pos), WALL_SHARE));
     Emit(pos, light * tone * shade, normal);
 }
 
@@ -747,7 +831,9 @@ vec4 ClaimPoint(ivec2 texel, float depth) {
 // backend passes only the plants within reach, so the claims don't change as the camera moves.
 bool ThisRestingLeaf(out Leaf l) {
     gl_PointSize = 1.0;
-    return GrowPlant(ThisPlantSpot(), intBitsToFloat(aClumps.w), 1.0) && PlaceLeaf(gl_VertexID, 1.0, l);
+    bool hangs;
+    PlantSpot spot = ThisPlantSpot(hangs);
+    return GrowPlant(spot, intBitsToFloat(aClumps.w), hangs, 1.0, true) && PlaceLeaf(gl_VertexID, 1.0, l);
 }
 )";
 

@@ -352,23 +352,23 @@ class PostFxOGL final : public PostFxBackend {
     // Plants on walls, in gfx_opengl_postfx_walls.cpp
     struct PlacedPlant;
     struct PlantInstances;
-    // A place a vine may grow: the top of its stem on a wall triangle, as shares of the way along its second and third
-    // sides, and the root below it
+    // A place a vine grows on a wall or ceiling triangle, as shares of the way along its second and third sides, and
+    // the height its stem ends at below: the root of a plant climbing to the spot, or the tip of one hanging from it
     struct VineSpot {
         size_t batch;
         int tri;
         float at[2];
-        float root[3];
-        float height;
+        float endY;
+        bool hangs;
         bool draws; // On screen (every spot is within reach)
     };
-    // A spot on a wall triangle that roots a plant wherever the camera is: where on the triangle, its top, and the
-    // height it roots at below
+    // A spot on a wall or ceiling triangle that grows a plant wherever the camera is: where on the triangle, the point
+    // there, and where its stem ends below
     struct VineCandidate {
         float at[2];
         float top[3];
-        float rootY;
-        float height;
+        float endY;
+        bool hangs;
     };
     void DrawWallPlants(const FramebufferOGL& target, const PostFxFrame& frame);
     void DrawPlantInstances(Program& p, const PostFxGroundBatch* batches, const PlantInstances& instances,
@@ -385,6 +385,8 @@ class PostFxOGL final : public PostFxBackend {
     void ValidateVineCandidates(const PostFxFrame& frame);
     const std::vector<VineCandidate>& VineCandidatesOf(const PostFxFrame& frame, size_t batch, int tri, uint64_t key);
     void FindVineCandidates(const PostFxFrame& frame, size_t batch, int tri, std::vector<VineCandidate>& out) const;
+    static float PlaceVine(const PostFxSettings& s, bool ceiling, bool floorFound, float floorY, float pick,
+                           VineCandidate& c);
     static PlacedPlant VinePlant(const PostFxSettings& s);
     static PlacedPlant WallGrassPlant(const PostFxSettings& s);
     void SetWallGrassUniforms(Program& p, const PostFxFrame& frame);
@@ -692,6 +694,9 @@ class PostFxOGL final : public PostFxBackend {
         uint64_t water = 0;
         float density = 0.0f;
         float height = 0.0f;
+        float hangDensity = 0.0f;
+        float hangLength = 0.0f;
+        float leafSize = 0.0f;
         bool valid = false;
     } mVineCandidates;
     std::vector<int32_t> mVineClaims; // Every plant within reach, on screen or not, whose leaves claim room

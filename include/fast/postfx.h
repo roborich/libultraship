@@ -191,6 +191,9 @@ typedef struct PostFxSettings {
     float vineDistance;        // World units from the camera that they reach
     float vineDensity;         // Share of the spots where growth maps ask for vines that root one, 0 to 1
     float vineHeight;          // World units above their floor that plants climb at most
+    float vineHangDensity;     // Share of painted spots with no floor within vineHeight, or on ceilings, that hang ivy
+    float vineHangLength;      // World units hanging ivy reaches down at most
+    float vineHangSway;        // How far the wind swings ivy hanging in the air, 0 for still
     float vineWinding;         // How much stems curve as they climb, relative to the default
     float vineWandering;       // How far stems turn off straight up, 0 (straight) to 1 (nearly sideways)
     float vineSplits;          // Chance each of a plant's branches splits off, 0 to 1

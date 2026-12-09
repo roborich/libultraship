@@ -25,10 +25,17 @@ constexpr int kVineBranchLeaves = 8;
 constexpr int kVineStalkVerts = 2 * (kVineRows + 1) + 2;
 // Where the floor under a plant's top is looked for: this far out from its wall. Plants whose tops are this high above
 // it or lower always grow (at full density), higher ones less often, so fewer stems climb higher. Walls must lean at
-// least this far out of level for them, as a share of their facing.
+// least this far out of level for them to climb, as a share of their facing. Triangles facing down further than this
+// share (45 degrees off level) are ceilings, which plants hang from in the air (the vine shader's CEILING_FACING).
 constexpr float kVineFloorProbe = 6.0f;
 constexpr float kVineSureHeight = 15.0f;
 constexpr float kVineSteepest = 0.3f;
+constexpr float kCeilingFacing = 0.7f;
+// Hanging plants reach down from this share of the hanging length to all of it, stopping this far above the floor (and
+// a leaf's size more, for the leaves below their tips), and don't grow shorter than the least
+constexpr float kHangShortest = 0.35f;
+constexpr float kHangClearance = 8.0f;
+constexpr float kHangLeast = 6.0f;
 // Plants spread over a triangle as evenly as an R2 sequence lays points, as the shader spreads moss
 constexpr float kR2Step[2] = { 0.7548776662f, 0.5698402910f };
 // An ivy leaf: two halves, each a strip from its middle to its edge over its stem's two rows and its blade's five
@@ -46,10 +53,10 @@ constexpr int kWallKeyFloats = 7;
 // Wall triangles whose vine candidates are kept at most, before they are found again
 constexpr size_t kVineCacheTriangles = 8192;
 
-// How far vines reach out of their triangle's bounds: down to the floor they root on, wandering off to the side, and
-// their leaves
+// How far vines reach out of their triangle's bounds: down to the floor they root on or as far as they hang, wandering
+// off to the side, and their leaves
 float VinePad(const PostFxSettings& s) {
-    return s.vineHeight + s.vineLeafSize * 1.5f;
+    return std::max(s.vineHeight, s.vineHangLength) + s.vineLeafSize * 1.5f;
 }
 
 // A wall or ground triangle as captured: its corners, its area and which way it faces
@@ -163,6 +170,37 @@ float Outward(const PlantTriangle& t) {
     return std::sqrt(t.normal[0] * t.normal[0] + t.normal[2] * t.normal[2]);
 }
 
+// Facing down too far for plants to lie along it
+bool IsCeiling(const PlantTriangle& t) {
+    return t.normal[1] < -kCeilingFacing;
+}
+
+// Whether vines grow on the triangle: walls they climb or hang on, and ceilings they hang from; level ones facing up
+// are floors
+bool GrowsVines(const PlantTriangle& t) {
+    return Outward(t) >= kVineSteepest || IsCeiling(t);
+}
+
+// The k'th of the spots spread over a triangle: where on it and the point there
+void VineSpotOn(const PlantTriangle& t, uint32_t seed, int k, float at[2], float point[3]) {
+    at[0] = Fract(HashUnit(seed, 0) + k * kR2Step[0]);
+    at[1] = Fract(HashUnit(seed, 1) + k * kR2Step[1]);
+    if (at[0] + at[1] > 1.0f) {
+        at[0] = 1.0f - at[0];
+        at[1] = 1.0f - at[1];
+    }
+    for (int j = 0; j < 3; j++) {
+        point[j] = t.corners[0][j] * (1.0f - at[0] - at[1]) + t.corners[1][j] * at[0] + t.corners[2][j] * at[1];
+    }
+}
+
+// The floor under a spot, or the water over it: looked for a little out from a wall, or straight under a ceiling
+bool FloorUnder(const PostFxFloorIndex& floors, const PostFxParams& params, const PlantTriangle& t,
+                const float point[3], float& floorY) {
+    const float probe = IsCeiling(t) ? 0.0f : kVineFloorProbe / Outward(t);
+    return floors.RootBelow(params, point[0] + t.normal[0] * probe, point[1], point[2] + t.normal[2] * probe, floorY);
+}
+
 // A 64-bit hash of a run of words
 class KeyHash {
   public:
@@ -234,7 +272,8 @@ const char* WallShaderDefines() {
         std::to_string(kVineStems) + "\n#define VINE_MAIN_LEAVES " + std::to_string(kVineMainLeaves) +
         "\n#define VINE_BRANCH_LEAVES " + std::to_string(kVineBranchLeaves) + "\n#define IVY_LEAF_VERTS " +
         std::to_string(kIvyLeafVerts) + "\n#define LEAF_CLAIMS_SIZE " + std::to_string(kLeafClaimsSize) +
-        "\n#define PLANT_TRIS_WIDTH " + std::to_string(kPlantTrisWidth) + "\n";
+        "\n#define PLANT_TRIS_WIDTH " + std::to_string(kPlantTrisWidth) + "\n#define CEILING_FACING " +
+        std::to_string(kCeilingFacing) + "\n";
     return defines.c_str();
 }
 
@@ -326,6 +365,7 @@ void PostFxOGL::SetVineUniforms(Program& p, const PostFxFrame& frame) {
     glUniform2f(p.Loc("uVineLeaves"), s.vineLeafSize, std::max(s.vineLeafSpacing, 0.5f));
     glUniform3f(p.Loc("uVineSway"), s.vineWind, std::clamp(s.vineStiffness, 0.0f, 1.0f),
                 std::clamp(s.vineBounce, 0.0f, 1.0f));
+    glUniform1f(p.Loc("uVineHangSway"), std::max(s.vineHangSway, 0.0f));
 }
 
 // Plants on walls are lit as the grass is where the game lights their wall, and shadowed as their wall is
@@ -378,9 +418,11 @@ PostFxOGL::PlacedPlant PostFxOGL::VinePlant(const PostFxSettings& s) {
     return { kPostFxWallVines, kVineCellArea, std::max(s.vineDistance, 1.0f), VinePad(s), false };
 }
 
-// A spot's plant as the vine shaders read it: its triangle, where on it, and the height it roots at
+// A spot's plant as the vine shaders read it: its triangle (-1 - it for one hanging), where on it, and the height its
+// stem ends at
 void PostFxOGL::AddVinePlant(const VineSpot& spot, std::vector<int32_t>& out) {
-    out.insert(out.end(), { spot.tri, FloatBits(spot.at[0]), FloatBits(spot.at[1]), FloatBits(spot.root[1]) });
+    const int32_t tri = spot.hangs ? -1 - spot.tri : spot.tri;
+    out.insert(out.end(), { tri, FloatBits(spot.at[0]), FloatBits(spot.at[1]), FloatBits(spot.endY) });
 }
 
 // The frame's vine spots, found again unless this world's plants found them on the same walls
@@ -408,15 +450,14 @@ void PostFxOGL::FindVineSpots(const PostFxFrame& frame, const PlacedPlant& plant
     }
 }
 
-// Ivy on a wall triangle within reach: its candidates within reach, each the top of a plant. Triangles off screen add
-// theirs too, so their leaves claim room, and which leaves grow doesn't change as the view turns.
+// Ivy on a wall or ceiling triangle within reach: its candidates within reach, each the top of a plant. Triangles off
+// screen add theirs too, so their leaves claim room, and which leaves grow doesn't change as the view turns.
 void PostFxOGL::AddVineSpots(const PostFxFrame& frame, size_t batch, int tri, const PlacedPlant& plant,
                              std::vector<VineSpot>& out) {
     const PlantTriangle t = WallTriangleOf(frame, tri);
     PostFxBounds bounds;
     float distSq;
-    // Ceilings have no way up
-    if (Outward(t) < kVineSteepest || !TriangleNear(frame, t, plant.reach, plant.pad, bounds, distSq)) {
+    if (!GrowsVines(t) || !TriangleNear(frame, t, plant.reach, plant.pad, bounds, distSq)) {
         return;
     }
     const bool shows = PostFxBoxVisible(&frame.viewProj[0][0], bounds, true);
@@ -424,7 +465,7 @@ void PostFxOGL::AddVineSpots(const PostFxFrame& frame, size_t batch, int tri, co
     for (const VineCandidate& c : VineCandidatesOf(frame, batch, tri, key)) {
         const float dx = c.top[0] - frame.eye[0], dy = c.top[1] - frame.eye[1], dz = c.top[2] - frame.eye[2];
         if (dx * dx + dy * dy + dz * dz < plant.reach * plant.reach) {
-            out.push_back({ batch, tri, { c.at[0], c.at[1] }, { c.top[0], c.rootY, c.top[2] }, c.height, shows });
+            out.push_back({ batch, tri, { c.at[0], c.at[1] }, c.endY, c.hangs, shows });
         }
     }
 }
@@ -435,7 +476,8 @@ void PostFxOGL::ValidateVineCandidates(const PostFxFrame& frame) {
     const PostFxSettings& s = frame.params->settings;
     const uint64_t water = WaterKey(*frame.params);
     if (c.valid && c.floorsVersion == frame.params->floorsVersion && c.water == water && c.density == s.vineDensity &&
-        c.height == s.vineHeight && c.triangles.size() <= kVineCacheTriangles) {
+        c.height == s.vineHeight && c.hangDensity == s.vineHangDensity && c.hangLength == s.vineHangLength &&
+        c.leafSize == s.vineLeafSize && c.triangles.size() <= kVineCacheTriangles) {
         return;
     }
     c.triangles.clear();
@@ -443,6 +485,9 @@ void PostFxOGL::ValidateVineCandidates(const PostFxFrame& frame) {
     c.water = water;
     c.density = s.vineDensity;
     c.height = s.vineHeight;
+    c.hangDensity = s.vineHangDensity;
+    c.hangLength = s.vineHangLength;
+    c.leafSize = s.vineLeafSize;
     c.valid = true;
 }
 
@@ -455,47 +500,52 @@ const std::vector<PostFxOGL::VineCandidate>& PostFxOGL::VineCandidatesOf(const P
     return it->second;
 }
 
-// Of the spots spread over a wall triangle, each is the top of a plant rooted on the floor below, or the water over it
-// (at the triangle's foot with neither). It grows by a chance of the growth map's amount there that falls the higher
-// above its root it is, so fewer stems climb higher.
+// Of the spots spread over a wall or ceiling triangle, each grows a plant by a chance of the growth map's amount there
 void PostFxOGL::FindVineCandidates(const PostFxFrame& frame, size_t batch, int tri,
                                    std::vector<VineCandidate>& out) const {
     const PlantTriangle t = WallTriangleOf(frame, tri);
-    const float outward = Outward(t);
+    const bool ceiling = IsCeiling(t);
     const PostFxGroundMaterial& material = frame.wallBatches[batch].material;
     const PostFxSettings& s = frame.params->settings;
-    const float density = std::clamp(s.vineDensity, 0.0f, 1.0f);
-    const float bottom = std::min({ t.corners[0][1], t.corners[1][1], t.corners[2][1] });
+    const float best = std::clamp(ceiling ? s.vineHangDensity : std::max(s.vineDensity, s.vineHangDensity), 0.0f, 1.0f);
     const uint32_t seed = TriangleSeed(t);
     const int spots = (int)std::ceil(t.area / kVineCellArea);
     for (int k = 0; k < spots; k++) {
         // Rolled first, against the best chance a spot can have, so most spots stop before their lookups
-        const float roll = HashUnit(seed + (uint32_t)k * 0x9E3779B9u, 2);
-        if (roll >= density) {
+        const uint32_t spotSeed = seed + (uint32_t)k * 0x9E3779B9u;
+        const float roll = HashUnit(spotSeed, 2);
+        if (roll >= best) {
             continue;
         }
         VineCandidate c;
-        c.at[0] = Fract(HashUnit(seed, 0) + k * kR2Step[0]);
-        c.at[1] = Fract(HashUnit(seed, 1) + k * kR2Step[1]);
-        if (c.at[0] + c.at[1] > 1.0f) {
-            c.at[0] = 1.0f - c.at[0];
-            c.at[1] = 1.0f - c.at[1];
-        }
-        for (int j = 0; j < 3; j++) {
-            c.top[j] =
-                t.corners[0][j] * (1.0f - c.at[0] - c.at[1]) + t.corners[1][j] * c.at[0] + t.corners[2][j] * c.at[1];
-        }
-        const float probe = kVineFloorProbe / outward;
-        if (!mFloorIndex.RootBelow(*frame.params, c.top[0] + t.normal[0] * probe, c.top[1],
-                                   c.top[2] + t.normal[2] * probe, c.rootY)) {
-            c.rootY = bottom;
-        }
-        c.height = std::max(c.top[1] - c.rootY, 2.0f);
-        const float chance = density * std::min(1.0f, kVineSureHeight / c.height);
-        if (c.height <= s.vineHeight && roll < chance && roll < chance * VineAmountAt(material, t, c.at)) {
+        VineSpotOn(t, seed, k, c.at, c.top);
+        float floorY;
+        const bool floorFound = FloorUnder(mFloorIndex, *frame.params, t, c.top, floorY);
+        const float chance = PlaceVine(s, ceiling, floorFound, floorY, HashUnit(spotSeed, 3), c);
+        if (roll < chance && roll < chance * VineAmountAt(material, t, c.at)) {
             out.push_back(c);
         }
     }
+}
+
+// A spot on a wall within Vine Height of the floor below tops a plant climbing from that floor, by a chance that falls
+// the higher above it the spot is, so fewer stems climb higher. Higher up, where no floor lies below, and on ceilings,
+// a plant hangs from the spot instead, as far as a share (pick) of the hanging length, stopping short of any floor.
+// Returns the chance it grows, 0 where there's no room to hang.
+float PostFxOGL::PlaceVine(const PostFxSettings& s, bool ceiling, bool floorFound, float floorY, float pick,
+                           VineCandidate& c) {
+    const float height = floorFound ? std::max(c.top[1] - floorY, 2.0f) : INFINITY;
+    if (!ceiling && height <= s.vineHeight) {
+        c.hangs = false;
+        c.endY = c.top[1] - height;
+        return std::clamp(s.vineDensity, 0.0f, 1.0f) * std::min(1.0f, kVineSureHeight / height);
+    }
+    const float clearance = kHangClearance + std::max(s.vineLeafSize, 0.0f);
+    const float length =
+        std::min(s.vineHangLength * (kHangShortest + (1.0f - kHangShortest) * pick), height - clearance);
+    c.hangs = true;
+    c.endY = c.top[1] - length;
+    return length >= kHangLeast ? std::clamp(s.vineHangDensity, 0.0f, 1.0f) : 0.0f;
 }
 
 // The plants of the spots that draw, in a draw for each batch
