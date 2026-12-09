@@ -152,6 +152,7 @@ void PostFxOGL::PreparePostFxGrass(const PostFxFrame& frame) {
     if (frame.params == nullptr) {
         return;
     }
+    UpdateTerrainMap(*frame.params);
     const bool ground = GroundPlantsMayGrow(frame);
     const bool leaves = WantsLeafRoom(frame);
     const bool wallMoss = AnyWallMossMayGrow(frame);
@@ -332,6 +333,8 @@ void PostFxOGL::DrawSolidGround(const PostFxFrame& frame) {
     glUniform1f(p.Loc("uMapHalfSize"), mGroundMapHalfSize);
     glUniform1f(p.Loc("uMapDepthRange"), kGroundMapDepthRange);
     BindTexture(kUnitFloors, mFloorMap.Color().id);
+    SetTerrainUniforms(p);
+    SetWaterUniforms(p, *frame.params);
     glBindVertexArray(mGroundVao);
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LESS);

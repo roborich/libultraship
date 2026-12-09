@@ -160,6 +160,9 @@ typedef struct PostFxSettings {
     float coverDensity;  // How thick a patch of it is
     float coverHeight;   // World units it reaches above the ground
     float coverWisps;    // How much fine detail tears it into wisps, 0 for smooth patches
+    float ledgeFade;     // World units over which it thins out to nothing toward a ledge's edge, 0 for none
+    float cornerPooling; // How much more of it gathers at the foot of walls, 0 for none
+    float cornerReach;   // World units from a wall its pooling reaches
     uint8_t stirAir;     // Link stirs the air he moves through: the ground cover and the plants follow
     float stirStrength;  // How hard he stirs it, 1 as tuned
     float haloStrength;

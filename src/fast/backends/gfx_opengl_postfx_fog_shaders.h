@@ -1,26 +1,71 @@
 #pragma once
 
-// GLSL for the fog pass: mist lying on the land, a thin cover of it on the ground drifting with the wind, haze lit into shafts, and
-// the glow of lights, beams and windows in the air
+// GLSL for the fog pass: mist lying on the land, a thin cover of it on the ground drifting with the wind, haze lit into
+// shafts, and the glow of lights, beams and windows in the air
 
 namespace Fast::PostFxShaders {
 
-// The floors the mist lies on, for the mist map and the fog pass. Needs kCore and kWater.
-static const char* kPreludeFloors = R"(
+// The scene's floors from above (PostFxTerrainMap), heights relative to uTerrainBaseY: the map the mist lies on, and
+// the floors stacked over each texel, the highest first, with how far each goes on to its edges. For the fog and the
+// ground map.
+static const char* kTerrainRead = R"(
 uniform sampler2D uTerrainMap;
+uniform sampler2D uTerrainLayers;
+uniform sampler2D uTerrainEdges;
 uniform vec4 uTerrainRect;   // World x and z of the map's corner, then 1 / its size along each
 uniform float uTerrainBaseY; // The map's heights are relative to this
-uniform float uTerrainOn;    // 0 with no floors to map: mist lies at uMistGroundY
-uniform float uMistGroundY;  // Where the mist settles with no map
+uniform float uTerrainOn;    // 0 with no floors to map
 
-// The scene's ground from above (PostFxTerrainMap): x = the highest floor, y = the lowest, z = the highest smoothed,
-// w = how much of the highest is grass
-vec4 TerrainAt(vec2 xz) {
-    vec4 t = textureLod(uTerrainMap, (xz - uTerrainRect.xy) * uTerrainRect.zw, 0.0);
-    return vec4(t.xyz + uTerrainBaseY, t.w);
+const float FLOOR_MARGIN = 8.0; // A point this far under a floor still stands on it
+const float NO_LAYER = -1e9;    // A layer's height past a texel's last floor
+const int TERRAIN_LAYERS = 4;
+
+// The scene's ground from above: x = the highest floor, y = the lowest, z = the highest smoothed
+vec3 TerrainAt(vec2 xz) {
+    return textureLod(uTerrainMap, (xz - uTerrainRect.xy) * uTerrainRect.zw, 0.0).xyz + uTerrainBaseY;
 }
 
-const float FLOOR_MARGIN = 8.0; // A point this far under the highest floor still stands on it
+// Texel coordinates of world xz in the layers, with texel centers on whole numbers
+vec2 LayerCoord(vec2 xz) {
+    return (xz - uTerrainRect.xy) * uTerrainRect.zw * vec2(textureSize(uTerrainLayers, 0)) - 0.5;
+}
+
+ivec2 ClampLayerTexel(ivec2 texel) {
+    return clamp(texel, ivec2(0), textureSize(uTerrainLayers, 0) - 1);
+}
+
+// World heights of floors as the layers hold them, NO_LAYER for the missing ones, which the map marks far below any
+// floor (PostFxTerrainMap::kNoLayer)
+vec4 WorldLayers(vec4 layers) {
+    return mix(layers + uTerrainBaseY, vec4(NO_LAYER), lessThan(layers, vec4(-30000.0)));
+}
+
+// The floors over a texel, the highest first, NO_LAYER past the last
+vec4 LayersAt(ivec2 texel) {
+    return WorldLayers(texelFetch(uTerrainLayers, ClampLayerTexel(texel), 0));
+}
+
+// The floor over a texel that a point at height y stands on: the highest one not above it, or -1 for none
+int LayerUnder(vec4 layers, float y) {
+    for (int i = 0; i < TERRAIN_LAYERS; i++) {
+        if (layers[i] > NO_LAYER && layers[i] - FLOOR_MARGIN <= y) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// A floor's edges (PostFxTerrainMap::Edge): how far it goes on to a ledge (x) and to a wall (y), as shares of
+// EDGE_REACH, and whether it is grass (z)
+vec3 LayerEdges(ivec2 texel, int layer) {
+    ivec2 t = ClampLayerTexel(texel);
+    return texelFetch(uTerrainEdges, ivec2(t.x * TERRAIN_LAYERS + layer, t.y), 0).xyz;
+}
+)";
+
+// The floors the mist lies on, for the mist map and the fog pass. Needs kCore, kWater and kTerrain.
+static const char* kPreludeFloors = R"(
+uniform float uMistGroundY;  // Where the mist settles with no map
 
 // The floor a point stands over: the highest one, or the lowest where the point lies beneath it, under a bridge or roof
 float FloorUnder(float y, vec2 floors) {
@@ -61,52 +106,66 @@ float LatticeNoise(vec2 p) {
 }
 
 const float NO_FLOOR = -1e9;
-const float COVER_LEDGE = 40.0; // Neighboring texels' floors this far apart in height are a ledge, not a slope
 
-// The terrain map's four texels around texel coordinate c + 1, in textureGather's order: (0, 1), (1, 1), (1, 0),
-// (0, 0). x = the highest floors, y = the lowest, z = the grass shares (PostFxTerrainMap::kNoFloor where no floor lies).
-mat3x4 TerrainQuad(vec2 c) {
+// The four texels around a point, in the order its bilinear weights are taken
+const ivec2 COVER_CORNERS[4] = ivec2[](ivec2(0, 1), ivec2(1, 1), ivec2(1, 0), ivec2(0, 0));
+
+// The highest floors of the four texels around texel c + 0.5, in COVER_CORNERS' order (textureGather's)
+vec4 HighestLayers(ivec2 c) {
 #if __VERSION__ < 400 // textureGather with a component, as here, needs GLSL 4.00
-    ivec2 last = textureSize(uTerrainMap, 0) - 1;
-    ivec2 i = ivec2(c);
-    vec4 a = texelFetch(uTerrainMap, clamp(i + ivec2(0, 1), ivec2(0), last), 0);
-    vec4 b = texelFetch(uTerrainMap, clamp(i + ivec2(1, 1), ivec2(0), last), 0);
-    vec4 d = texelFetch(uTerrainMap, clamp(i + ivec2(1, 0), ivec2(0), last), 0);
-    vec4 e = texelFetch(uTerrainMap, clamp(i, ivec2(0), last), 0);
-    return mat3x4(vec4(a.x, b.x, d.x, e.x), vec4(a.y, b.y, d.y, e.y), vec4(a.w, b.w, d.w, e.w));
+    return vec4(LayersAt(c + COVER_CORNERS[0]).x, LayersAt(c + COVER_CORNERS[1]).x, LayersAt(c + COVER_CORNERS[2]).x,
+                LayersAt(c + COVER_CORNERS[3]).x);
 #else
-    vec2 uv = (c + 1.0) / vec2(textureSize(uTerrainMap, 0));
-    return mat3x4(textureGather(uTerrainMap, uv, 0), textureGather(uTerrainMap, uv, 1),
-                  textureGather(uTerrainMap, uv, 3));
+    return WorldLayers(textureGather(uTerrainLayers, (vec2(c) + 1.0) / vec2(textureSize(uTerrainLayers, 0)), 0));
 #endif
 }
 
-// What the ground cover lies on under a point: the ground, or the top of the grass where grass grows. The grass is
-// only drawn so far out, and past it the cover lies as high as on the grass, which hides where it ends. Each of the
-// four texels around the point offers the floor under the point it holds, if any: none where no floor lies, as under a
-// wall, or where its floors are all above the point. The highest is the one it lies on, blended with those that lie
-// near it, so the cover follows slopes smoothly; filtering the map instead would lay it on walls, between a ledge and
-// the ground below it.
-float CoverFloor(vec3 p) {
+// What the ground cover lies on under a point (x): the ground, or the top of the grass where grass grows. The grass is
+// only drawn so far out, and past it the cover lies as high as on the grass, which hides where it ends. Also how far
+// that floor goes on from there to a ledge (y) and to a wall (z), in world units, EDGE_REACH where it is further, where
+// water lies over it, or where the point is more than above over it, too high for its edges to matter.
+// Each of the four texels around the point offers its floor the point stands over (LayerUnder), if any: none where no
+// floor lies, as under a wall, or where its floors are all above the point. Floors stack, as a ledge does between a
+// balcony and the pit under both. The highest offered is the one it lies on, blended with those that lie near it, so the
+// cover follows slopes smoothly; filtering the map instead would lay it on walls, between a ledge and the ground below it.
+vec3 CoverFloor(vec3 p, float above) {
     if (uTerrainOn < 0.5) {
-        return uMistGroundY;
+        return vec3(uMistGroundY, EDGE_REACH, EDGE_REACH);
     }
-    vec2 g = (p.xz - uTerrainRect.xy) * uTerrainRect.zw * vec2(textureSize(uTerrainMap, 0)) - 0.5;
-    vec2 c = floor(g);
-    vec2 f = g - c;
-    mat3x4 t = TerrainQuad(c);
-    vec4 highest = t[0] + uTerrainBaseY;
-    vec4 lowest = t[1] + uTerrainBaseY;
-    vec4 floors = mix(mix(vec4(NO_FLOOR), lowest, step(lowest - FLOOR_MARGIN, vec4(p.y))),
-                      highest + uCoverCanopy * t[2], step(highest - FLOOR_MARGIN, vec4(p.y)));
-    floors = mix(floors, vec4(NO_FLOOR), step(t[2], vec4(-0.5)));
+    vec2 g = LayerCoord(p.xz);
+    ivec2 c = ivec2(floor(g));
+    vec2 f = g - vec2(c);
+    // Mostly the point is over every texel's highest floor, and needs no other
+    vec4 floors = HighestLayers(c);
+    ivec4 under = ivec4(greaterThan(floors, vec4(NO_LAYER))) - 1;
+    if (any(lessThan(vec4(p.y + FLOOR_MARGIN), floors))) {
+        for (int k = 0; k < 4; k++) {
+            vec4 layers = LayersAt(c + COVER_CORNERS[k]);
+            under[k] = LayerUnder(layers, p.y);
+            floors[k] = under[k] < 0 ? NO_FLOOR : layers[under[k]];
+        }
+    }
     float top = max(max(floors.x, floors.y), max(floors.z, floors.w));
     vec4 weights = vec4((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y)) *
-                   (1.0 - smoothstep(COVER_LEDGE * 0.5, COVER_LEDGE, top - floors));
+                   (1.0 - smoothstep(TERRAIN_STEP * 0.5, TERRAIN_STEP, top - floors));
     // The top floor's own texel may lie a whole texel away, with no weight of its own
     float total = dot(weights, vec4(1.0));
-    float ground = total > 1e-6 ? dot(floors, weights) / total : top;
-    return WaterOver(p.xz, ground, p.y + FLOOR_MARGIN);
+    vec3 ground = vec3(top, EDGE_REACH, EDGE_REACH);
+    if (total > 1e-6) {
+        weights /= total;
+        ground.x = dot(floors, weights);
+    }
+    if (total > 1e-6 && p.y - ground.x <= above) {
+        ground.yz = vec2(0.0);
+        for (int k = 0; k < 4; k++) {
+            if (weights[k] > 0.0) {
+                vec3 edges = LayerEdges(c + COVER_CORNERS[k], under[k]);
+                ground += weights[k] * vec3(uCoverCanopy * edges.z, edges.xy * EDGE_REACH);
+            }
+        }
+    }
+    float water = WaterOver(p.xz, ground.x, p.y + FLOOR_MARGIN);
+    return water > ground.x ? vec3(water, EDGE_REACH, EDGE_REACH) : ground;
 }
 
 // How far the air has carried the ground cover's streaks, which move with a share of it (FOG_SHARE): on with the
@@ -159,7 +218,10 @@ uniform float uMistHeight;     // How quickly it thins above the ground
 uniform float uCover;          // Ground cover: how thick a patch of it is, 0 for none
 uniform float uCoverAmount;    // ...the share of the ground its patches cover, 0 to 1
 uniform float uCoverHeight;    // ...how high it reaches above the ground at its thickest
-uniform float uCoverWisps;     // ...and how much fine detail tears it into wisps, 0 to 1
+uniform float uCoverWisps;     // ...how much fine detail tears it into wisps, 0 to 1
+uniform float uLedgeFade;      // ...world units over which it thins out to nothing toward a ledge's edge, 0 for none
+uniform float uCornerPooling;  // ...how much more of it gathers at the foot of walls, 0 for none
+uniform float uCornerReach;    // ...within this many world units of them
 uniform float uHalo;           // Glow around local lights
 uniform float uMistHalo;       // ...and how much more of it the mist around them adds
 uniform float uHaze;           // How hazy the air is, which the sun lights into shafts: 0 for haze off
@@ -288,10 +350,15 @@ const float COVER_POOL_SIZE = 700.0;
 const float COVER_EDGE = 0.12;
 const float COVER_FAR_EDGE = 0.15;
 const vec2 COVER_PATCH_FADE = vec2(2880.0, 5760.0);
-// Cold mist settles in hollows and at the foot of walls and steps, and runs off hilltops and the edges of ledges: per
-// world unit the ground lies under the land around it, the pattern rises this much, by at most COVER_POOL_MOST
+// Cold mist settles in hollows and runs off hilltops: per world unit the ground lies under the land around it, the
+// pattern rises this much, by at most COVER_POOL_MOST
 const float COVER_POOLING = 1.0 / 400.0;
 const float COVER_POOL_MOST = 0.1;
+// It thins out toward the edge of a ledge (uLedgeFade) instead of stopping at it, and gathers at the foot of walls and
+// steps (uCornerPooling): thicker there, CORNER_LIFT of its height taller and over more of the ground, its pattern
+// risen by up to CORNER_RISE
+const float CORNER_LIFT = 0.5;
+const float CORNER_RISE = 0.15;
 // A patch stands this tall at its edge and in its thick, relative to the height setting, and its top rolls up and down
 // by COVER_LUMPS of it with its grain
 const vec2 COVER_PATCH_HEIGHT = vec2(0.3, 1.2);
@@ -325,13 +392,26 @@ vec2 CoverSwirl(vec2 xz, vec2 flow, vec2 swept) {
            0.5;
 }
 
-// How much lower the ground at xz lies than the land around it, as a rise in the cover's pattern
-float CoverPooling(vec2 xz) {
+// How much lower ground at p lies than the land around it, as a rise in the cover's pattern. The land around is the
+// highest floors', so ground under a higher floor, as under a balcony, has none.
+float CoverPooling(vec3 p) {
     if (uTerrainOn < 0.5) {
         return 0.0;
     }
-    vec4 t = TerrainAt(xz);
+    vec3 t = TerrainAt(p.xz);
+    if (p.y < t.x - TERRAIN_STEP) {
+        return 0.0;
+    }
     return clamp((t.z - t.x) * COVER_POOLING, -COVER_POOL_MOST, COVER_POOL_MOST);
+}
+
+// How the edges of the floor under the cover shape it, from how far that floor goes on to a ledge (x) and to a wall
+// (y): x = its density's scale, y = its height's, z = the rise in its pattern
+vec3 CoverAtEdges(vec2 dist) {
+    float fade = uLedgeFade > 0.0 ? smoothstep(0.0, uLedgeFade, dist.x) : 1.0;
+    float near = uCornerReach > 0.0 ? 1.0 - smoothstep(0.0, uCornerReach, dist.y) : 0.0;
+    float pool = uCornerPooling * near;
+    return vec3(fade * (1.0 + pool), 1.0 + CORNER_LIFT * pool, CORNER_RISE * pool);
 }
 
 // The pattern's level the cover lies over: about half the ground at amount 0.5, none at 0, nearly all at 1
@@ -389,26 +469,28 @@ float CoverShadow(vec3 p, float atlasTexel) {
     return SunShadowTap(p, 2.0 / max(uLightDir.y, 0.08), atlasTexel);
 }
 
-// The ray's height over the ground at the points along it (COVER_ALONG), between which it changes evenly
+// The ground under the points along the ray (COVER_ALONG), between which it changes evenly: x = how high the ray is
+// over it, y and z = how far its floor goes on to a ledge and a wall (CoverFloor)
 struct CoverRay {
     float t[COVER_POINTS];
-    float rel[COVER_POINTS];
+    vec3 ground[COVER_POINTS];
 };
 
-float CoverRelAt(CoverRay r, float t) {
+vec3 CoverGroundAt(CoverRay r, float t) {
     for (int i = 1; i < COVER_POINTS; i++) {
         if (t <= r.t[i] || i == COVER_POINTS - 1) {
-            return mix(r.rel[i - 1], r.rel[i], clamp((t - r.t[i - 1]) / max(r.t[i] - r.t[i - 1], 1e-3), 0.0, 1.0));
+            return mix(r.ground[i - 1], r.ground[i],
+                       clamp((t - r.t[i - 1]) / max(r.t[i] - r.t[i - 1], 1e-3), 0.0, 1.0));
         }
     }
-    return r.rel[COVER_POINTS - 1];
+    return r.ground[COVER_POINTS - 1];
 }
 
 // The part of the ray under the cover's top: from where it first comes down under it to where it last is under it
 vec2 CoverUnder(CoverRay r, float tallest) {
     vec2 under = vec2(-1.0);
     for (int i = 1; i < COVER_POINTS; i++) {
-        float r0 = r.rel[i - 1], r1 = r.rel[i];
+        float r0 = r.ground[i - 1].x, r1 = r.ground[i].x;
         if (min(r0, r1) >= tallest || r.t[i] <= r.t[i - 1]) {
             continue;
         }
@@ -427,34 +509,38 @@ vec4 GroundCover(vec3 dir, vec2 air, float noise, float atlasTexel) {
     if (end <= start) {
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
-    float tallest = uCoverHeight * COVER_PATCH_HEIGHT.y * (1.0 + COVER_LUMPS) * (1.0 + COVER_CHURN_LIFT);
+    float tallest = uCoverHeight * COVER_PATCH_HEIGHT.y * (1.0 + COVER_LUMPS) * (1.0 + COVER_CHURN_LIFT) *
+                    (1.0 + CORNER_LIFT * uCornerPooling);
     CoverRay ray;
     for (int i = 0; i < COVER_POINTS; i++) {
         ray.t[i] = mix(start, end, COVER_ALONG[i]);
         vec3 p = uEye + dir * ray.t[i];
-        ray.rel[i] = max(p.y - CoverFloor(p), 0.0);
+        vec3 ground = CoverFloor(p, tallest);
+        ray.ground[i] = vec3(max(p.y - ground.x, 0.0), ground.yz);
     }
     vec2 under = CoverUnder(ray, tallest);
     if (under.y <= under.x) {
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
     // The pieces lie near where the ray meets the ground, which says how much the cover pools there for all of them
-    float pooling = CoverPooling((uEye + dir * end).xz);
+    float pooling = CoverPooling(uEye + dir * end);
     float depth = 0.0;
     vec3 center = vec3(0.0);
     vec2 crossed = vec2(0.0); // How far the ray rose or fell over the ground under the cover's top, and how far it went
     float len = (under.y - under.x) / float(COVER_PIECES);
     for (int k = 0; k < COVER_PIECES; k++) {
         float t0 = under.x + len * float(k);
-        float r0 = CoverRelAt(ray, t0);
-        float r1 = CoverRelAt(ray, t0 + len);
+        vec3 g0 = CoverGroundAt(ray, t0);
+        vec3 g1 = CoverGroundAt(ray, t0 + len);
+        float r0 = g0.x, r1 = g1.x;
         crossed += vec2(abs(r1 - r0), len);
         if (min(r0, r1) >= tallest) {
             continue;
         }
         float at = t0 + len * noise;
         vec3 s = uEye + dir * at;
-        vec2 shape = CoverShapeAt(s.xz, at, pooling);
+        vec3 edges = CoverAtEdges(mix(g0.yz, g1.yz, noise));
+        vec2 shape = CoverShapeAt(s.xz, at, pooling + edges.z) * edges.xy;
         if (shape.x <= 0.0) {
             continue;
         }

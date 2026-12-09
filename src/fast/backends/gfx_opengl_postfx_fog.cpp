@@ -33,9 +33,41 @@ std::pair<float, float> HeightRange(const PostFxTerrainMap& map) {
     return { lo, hi };
 }
 
-// Fog settings that read the terrain map: the mist and the ground cover lie on it, and the haze thins above its floors
-bool WantsTerrain(const PostFxSettings& s) {
-    return s.groundMist || s.groundCover || s.haze;
+// What reads the terrain map: the mist and the ground cover lie on it, the haze thins above its floors, and ground
+// plants grow on any of its floors
+bool WantsTerrain(const PostFxParams& params) {
+    const PostFxSettings& s = params.settings;
+    return s.groundMist || s.groundCover || s.haze || PostFxWantsPlants(params);
+}
+
+// Heights relative to baseY, but for the layers past each texel's last floor
+std::vector<float> RelativeLayers(const PostFxTerrainMap& map, float baseY) {
+    std::vector<float> relative(map.layers);
+    for (float& y : relative) {
+        y = y == PostFxTerrainMap::kNoLayer ? y : y - baseY;
+    }
+    return relative;
+}
+
+struct TextureFormat {
+    GLint internalFormat;
+    GLenum format;
+    GLenum type;
+    GLint filter;
+};
+
+// The terrain map's heights are filtered; its layers are read texel by texel
+constexpr TextureFormat kTerrainFormat = { GL_RGB16F, GL_RGB, GL_FLOAT, GL_LINEAR };
+constexpr TextureFormat kLayersFormat = { GL_RGBA16F, GL_RGBA, GL_FLOAT, GL_NEAREST };
+constexpr TextureFormat kEdgesFormat = { GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, GL_NEAREST };
+
+void UploadTexture(GLuint id, const TextureFormat& f, int width, int height, const void* data) {
+    glBindTexture(GL_TEXTURE_2D, id);
+    glTexImage2D(GL_TEXTURE_2D, 0, f.internalFormat, width, height, 0, f.format, f.type, data);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, f.filter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, f.filter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 }
 
 } // namespace
@@ -43,14 +75,15 @@ bool WantsTerrain(const PostFxSettings& s) {
 const char* FogShaderDefines() {
     static const std::string defines = std::string(WindShaderDefines()) + "#define MIST_RANGE " +
                                        std::to_string(kMistRange) + "\n#define FOG_SHARE " + std::to_string(kFogShare) +
-                                       "\n";
+                                       "\n#define TERRAIN_STEP " + std::to_string(PostFxTerrainMap::kStep) +
+                                       "\n#define EDGE_REACH " + std::to_string(PostFxTerrainMap::kEdgeReach) + "\n";
     return defines.c_str();
 }
 
 // Built when the scene's floors change, which is when a scene loads, while any fog setting reads it, so that the fog
 // pass starting later in the scene, as the mist rises or the sun comes out, doesn't wait on it
 void PostFxOGL::UpdateTerrainMap(const PostFxParams& params) {
-    if (!WantsTerrain(params.settings) || (mTerrainBuilt && mTerrainVersion == params.floorsVersion)) {
+    if (!WantsTerrain(params) || (mTerrainBuilt && mTerrainVersion == params.floorsVersion)) {
         return;
     }
     SavedState saved = SaveState();
@@ -70,20 +103,18 @@ void PostFxOGL::BuildTerrainMap(const PostFxParams& params) {
     auto [lowY, highY] = HeightRange(map);
     mTerrainBaseY = (lowY + highY) * 0.5f;
     std::vector<float> relative(map.texels);
-    for (size_t i = 0; i < relative.size(); i += PostFxTerrainMap::kChannels) {
-        for (int c : { PostFxTerrainMap::kHighest, PostFxTerrainMap::kLowest, PostFxTerrainMap::kSmooth }) {
-            relative[i + c] -= mTerrainBaseY;
+    for (float& y : relative) {
+        y -= mTerrainBaseY;
+    }
+    for (Texture* t : { &mTerrain, &mTerrainLayers, &mTerrainEdges }) {
+        if (t->id == 0) {
+            glGenTextures(1, &t->id);
         }
     }
-    if (mTerrain.id == 0) {
-        glGenTextures(1, &mTerrain.id);
-    }
-    BindTexture(kUnitTerrain, mTerrain.id);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, map.width, map.height, 0, GL_RGBA, GL_FLOAT, relative.data());
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glActiveTexture(GL_TEXTURE0 + kUnitTerrain);
+    UploadTexture(mTerrain.id, kTerrainFormat, map.width, map.height, relative.data());
+    UploadTexture(mTerrainLayers.id, kLayersFormat, map.width, map.height, RelativeLayers(map, mTerrainBaseY).data());
+    UploadTexture(mTerrainEdges.id, kEdgesFormat, map.width * PostFxTerrainMap::kLayers, map.height, map.edges.data());
     mTerrain.width = map.width;
     mTerrain.height = map.height;
     mTerrainRect[0] = map.originX;
@@ -95,13 +126,20 @@ void PostFxOGL::BuildTerrainMap(const PostFxParams& params) {
                 map.width, map.height, map.texelSize, highY - lowY, params.numFloorTris, ms);
 }
 
-// What the mist lies on (kPreludeFloors), for the mist map and the fog pass
-void PostFxOGL::SetFloorUniforms(Program& p, const PostFxFrame& frame) {
+// The terrain map and its layers of floors (kTerrainRead), for the fog and the ground map
+void PostFxOGL::SetTerrainUniforms(Program& p) {
     bool on = mTerrain.width > 0;
     BindTexture(kUnitTerrain, on ? mTerrain.id : mNoise.id);
+    BindTexture(kUnitTerrainLayers, on ? mTerrainLayers.id : mNoise.id);
+    BindTexture(kUnitTerrainEdges, on ? mTerrainEdges.id : mNoise.id);
     glUniform1f(p.Loc("uTerrainOn"), on ? 1.0f : 0.0f);
     glUniform4fv(p.Loc("uTerrainRect"), 1, mTerrainRect);
     glUniform1f(p.Loc("uTerrainBaseY"), mTerrainBaseY);
+}
+
+// What the mist lies on (kPreludeFloors), for the mist map and the fog pass
+void PostFxOGL::SetFloorUniforms(Program& p, const PostFxFrame& frame) {
+    SetTerrainUniforms(p);
     glUniform1f(p.Loc("uMistGroundY"), frame.params->mistGroundY);
     glUniform4fv(p.Loc("uMistMapRect"), 1, mMistMapRect);
     SetWaterUniforms(p, *frame.params);

@@ -25,19 +25,30 @@ in vec3 vWorld;
 in float vGrass;
 uniform vec3 uMapCenter;
 uniform float uNoFloor;
-uniform int uNumWater;
-uniform vec4 uWaterRect[16];
-uniform float uWaterY[16];
 out vec4 oFloor;
 void main() {
-    for (int i = 0; i < uNumWater; i++) {
-        vec4 r = uWaterRect[i];
-        if (vWorld.y < uWaterY[i] && vWorld.x >= r.x && vWorld.x <= r.z && vWorld.z >= r.y && vWorld.z <= r.w) {
-            discard;
-        }
+    if (UnderWater(vWorld)) {
+        discard;
     }
     float height = vWorld.y - uMapCenter.y;
     oFloor = vec4(vGrass > 0.5 ? height : uNoFloor, height, 0.0, 0.0);
+}
+)";
+
+// The game's water as rectangles at a height, for the floor map and the ground map: floors under water grow no plants
+static const char* kFloorWater = R"(
+uniform int uNumWater;
+uniform vec4 uWaterRect[16];
+uniform float uWaterY[16];
+
+bool UnderWater(vec3 p) {
+    for (int i = 0; i < uNumWater; i++) {
+        vec4 r = uWaterRect[i];
+        if (p.y < uWaterY[i] && p.x >= r.x && p.x <= r.z && p.z >= r.y && p.z <= r.w) {
+            return true;
+        }
+    }
+    return false;
 }
 )";
 
@@ -74,7 +85,9 @@ float Fullness(float amount) {
 )";
 
 // The ground seen from straight above, around the camera, where it lies on a grass floor. Higher ground is nearer, so
-// it hides what lies under it, but what stands well above the floor (a tree's branches, a bridge) is left out.
+// it hides what lies under it, but what stands well above the floor (a tree's branches, a bridge) is left out. The
+// floor map holds only the highest floor, so ground on a floor under another, as on a ledge under a balcony, is found
+// on the terrain map's layers of floors instead (needs kTerrainRead and kFloorWater).
 static const char* kGroundMapVs = R"(
 in vec3 aPos;
 in vec2 aUv;
@@ -87,7 +100,9 @@ out vec2 vUv0;
 out vec2 vUv1;
 out vec3 vShade;
 out float vHeight;
+out vec3 vWorld;
 void main() {
+    vWorld = aPos;
     vUv0 = aUv;
     vUv1 = aUv1;
     vShade = aShade;
@@ -111,6 +126,7 @@ in vec2 vUv0;
 in vec2 vUv1;
 in vec3 vShade;
 in float vHeight;
+in vec3 vWorld;
 uniform sampler2D uGroundTex0;
 uniform sampler2D uGroundTex1;
 uniform sampler2D uGrowth0;
@@ -129,6 +145,30 @@ layout(location = 2) out vec4 oKinds;
 
 // How far the drawn ground may lie from the floor under it, which the game's collision only roughly follows
 const float FLOOR_MATCH = 30.0;
+
+// Whether a floor lies at the ground's height on any of the terrain map's texels around it, a grass floor unless the
+// ground's growth map says what grows. Floors under water don't count.
+bool OnLowerFloor(bool grows) {
+    if (uTerrainOn < 0.5 || UnderWater(vWorld)) {
+        return false;
+    }
+    ivec2 c = ivec2(floor(LayerCoord(vWorld.xz)));
+    for (int k = 0; k < 4; k++) {
+        ivec2 texel = c + ivec2(k & 1, k >> 1);
+        vec4 layers = LayersAt(texel);
+        for (int i = 0; i < TERRAIN_LAYERS; i++) {
+            if (abs(vWorld.y - layers[i]) <= FLOOR_MATCH && (grows || LayerEdges(texel, i).z > 0.5)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool OnFloor(bool grows) {
+    vec2 floors = texelFetch(uFloors, ivec2(gl_FragCoord.xy), 0).rg;
+    return abs(vHeight - (grows ? floors.g : floors.r)) <= FLOOR_MATCH || OnLowerFloor(grows);
+}
 
 // On a floor the game calls grass, its green texels are the grass; dirt paths drawn over it lean red
 float Grassiness(vec3 c) {
@@ -157,8 +197,7 @@ vec3 Growth() {
 
 void main() {
     bool grows = uHasGrowth.x > 0.5 || uHasGrowth.y > 0.5;
-    vec2 floors = texelFetch(uFloors, ivec2(gl_FragCoord.xy), 0).rg;
-    if (abs(vHeight - (grows ? floors.g : floors.r)) > FLOOR_MATCH) {
+    if (!OnFloor(grows)) {
         discard;
     }
     vec4 t0 = texture(uGroundTex0, vUv0);

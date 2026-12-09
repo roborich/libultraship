@@ -97,7 +97,8 @@ class PostFxOGL final : public PostFxBackend {
         kTemporal = 1 << 8, // Needs kCore
         kCover = 1 << 9,    // Needs kFloors and kAir
         kAir = 1 << 10,
-        kFloors = 1 << 11, // Needs kCore and kWater
+        kFloors = 1 << 11, // Needs kCore, kWater and kTerrain
+        kTerrain = 1 << 12,
     };
 
     struct Program {
@@ -179,7 +180,7 @@ class PostFxOGL final : public PostFxBackend {
         GLint readFbo, drawFbo, program, vao, arrayBuffer, activeTexture, depthFunc;
         GLfloat polygonOffsetFactor, polygonOffsetUnits;
         GLint viewport[4], scissorBox[4];
-        GLint boundTextures[25];
+        GLint boundTextures[27];
         GLboolean blend, depthTest, scissorTest, cullFace, polygonOffset, depthMask, depthClamp;
     };
 
@@ -295,6 +296,7 @@ class PostFxOGL final : public PostFxBackend {
     // The map of the scene's ground the mist lies on, in gfx_opengl_postfx_fog.cpp
     void UpdateTerrainMap(const PostFxParams& params);
     void BuildTerrainMap(const PostFxParams& params);
+    void SetTerrainUniforms(Program& p);
     void SetFloorUniforms(Program& p, const PostFxFrame& frame);
     void SetCoverUniforms(Program& p, const PostFxFrame& frame);
     void RunMistMap(const PostFxFrame& frame);
@@ -725,8 +727,11 @@ class PostFxOGL final : public PostFxBackend {
     Texture mFlowerAtlas;
     uint32_t mFlowerAtlasVersion = 0;
     PostFxFloorIndex mFloorIndex;
-    // The scene's ground from above (PostFxTerrainMap), heights relative to mTerrainBaseY, built from the floors once
+    // The scene's ground from above (PostFxTerrainMap), heights relative to mTerrainBaseY, built from the floors once:
+    // the mist's heights, the layers of floors and their edges
     Texture mTerrain;
+    Texture mTerrainLayers;
+    Texture mTerrainEdges;
     float mTerrainRect[4] = {}; // World x and z of its corner, then 1 / its size along each
     float mTerrainBaseY = 0.0f;
     uint32_t mTerrainVersion = 0;

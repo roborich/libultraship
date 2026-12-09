@@ -13,13 +13,15 @@ namespace {
 // Texels at least this wide, and at most this many along a side
 constexpr float kMinTexelSize = 8.0f;
 constexpr int kMaxTexels = 1024;
-// World units over which the smoothed heights are spread (about one standard deviation), and the grass
+// World units over which the smoothed heights are spread (about one standard deviation)
 constexpr float kSmoothRadius = 160.0f;
-constexpr float kGrassRadius = 16.0f;
 // Box blurs that make up the smoothing; three are close to a gaussian
 constexpr int kSmoothPasses = 3;
 
 constexpr float kNone = std::numeric_limits<float>::quiet_NaN();
+
+constexpr int kLayers = PostFxTerrainMap::kLayers;
+constexpr float kStep = PostFxTerrainMap::kStep;
 
 // One channel of heights, NaN where no floor lies
 struct Grid {
@@ -61,20 +63,65 @@ PostFxTerrainMap LayOut(const Bounds& b) {
     return map;
 }
 
+// The floors over one texel, the highest first. Floors within kStep of each other are one, as high as the highest.
+// Past kLayers the lowest are left out.
+struct TexelLayers {
+    float y[kLayers];
+    bool grass[kLayers];
+    int count = 0;
+};
+
+void AddFloor(TexelLayers& t, float y, bool grass) {
+    // All of them in order, this one among them
+    float ys[kLayers + 1];
+    bool grasses[kLayers + 1];
+    int at = 0;
+    while (at < t.count && t.y[at] >= y) {
+        at++;
+    }
+    std::copy(t.y, t.y + at, ys);
+    std::copy(t.grass, t.grass + at, grasses);
+    ys[at] = y;
+    grasses[at] = grass;
+    std::copy(t.y + at, t.y + t.count, ys + at + 1);
+    std::copy(t.grass + at, t.grass + t.count, grasses + at + 1);
+    const int n = t.count + 1;
+    t.count = 0;
+    for (int i = 0; i < n && t.count < kLayers; i++) {
+        if (t.count > 0 && t.y[t.count - 1] - ys[i] <= kStep) {
+            continue;
+        }
+        t.y[t.count] = ys[i];
+        t.grass[t.count++] = grasses[i];
+    }
+}
+
+struct LayerGrid {
+    int width;
+    int height;
+    std::vector<TexelLayers> texels;
+
+    TexelLayers& At(int x, int z) {
+        return texels[(size_t)z * width + x];
+    }
+    // Null outside the map
+    const TexelLayers* Find(int x, int z) const {
+        return x < 0 || z < 0 || x >= width || z >= height ? nullptr : &texels[(size_t)z * width + x];
+    }
+};
+
 struct Floors {
     Grid highest;
     Grid lowest;
-    Grid grass; // Of the highest
+    LayerGrid layers;
 };
 
 void Keep(Floors& floors, int x, int z, float y, float grass) {
     float& hi = floors.highest.At(x, z);
     float& lo = floors.lowest.At(x, z);
-    if (std::isnan(hi) || y > hi) {
-        hi = y;
-        floors.grass.At(x, z) = grass;
-    }
+    hi = std::isnan(hi) ? y : std::max(hi, y);
     lo = std::isnan(lo) ? y : std::min(lo, y);
+    AddFloor(floors.layers.At(x, z), y, grass > 0.5f);
 }
 
 // Each floor's height at the texel centers it covers, and at its corners' texels so that floors narrower than a texel
@@ -191,11 +238,122 @@ Grid Smoothed(const Grid& grid, float radiusUnits, float texelSize) {
     return smooth;
 }
 
-// Grass shares of kNoFloor where no floor lies
-void MarkNoFloor(Grid& grass, const std::vector<bool>& covered) {
-    for (size_t i = 0; i < covered.size(); i++) {
-        if (!covered[i]) {
-            grass.values[i] = PostFxTerrainMap::kNoFloor;
+// The eight texels around one, and how far each lies, in texels. The first four come before it in a sweep along the
+// rows, the last four after it.
+constexpr int kNeighbors = 8;
+constexpr int kNeighborX[kNeighbors] = { -1, 0, 1, -1, 1, 0, -1, 1 };
+constexpr int kNeighborZ[kNeighbors] = { -1, -1, -1, 0, 0, 1, 1, 1 };
+constexpr float kNeighborDistance[kNeighbors] = { 1.41421356f, 1.0f, 1.41421356f, 1.0f,
+                                                  1.0f,        1.0f, 1.41421356f, 1.41421356f };
+
+// The layer of a texel that goes on with a floor at height y, the nearest within kStep, or -1
+int Continuing(const TexelLayers& t, float y) {
+    int best = -1;
+    for (int i = 0; i < t.count; i++) {
+        float gap = std::abs(t.y[i] - y);
+        if (gap <= kStep && (best < 0 || gap < std::abs(t.y[best] - y))) {
+            best = i;
+        }
+    }
+    return best;
+}
+
+enum class Ending { kNone, kLedge, kWall };
+
+// How a floor at height y ends going into the next texel: at a ledge where a lower floor lies there, otherwise at a
+// wall, where only higher floors or none lie
+Ending EndingInto(const TexelLayers* next, float y) {
+    if (next != nullptr && Continuing(*next, y) >= 0) {
+        return Ending::kNone;
+    }
+    if (next != nullptr && std::any_of(next->y, next->y + next->count, [&](float other) { return other < y; })) {
+        return Ending::kLedge;
+    }
+    return Ending::kWall;
+}
+
+// Each layer's distance in texels to its floor's nearest ledge and wall
+struct EdgeDistances {
+    std::vector<float> ledge;
+    std::vector<float> wall;
+};
+
+// Edges lie between texels: half a step from the texel where the floor ends
+void SeedEdges(const LayerGrid& grid, EdgeDistances& d) {
+    for (int z = 0; z < grid.height; z++) {
+        for (int x = 0; x < grid.width; x++) {
+            const TexelLayers& t = *grid.Find(x, z);
+            for (int i = 0; i < t.count; i++) {
+                size_t node = ((size_t)z * grid.width + x) * kLayers + i;
+                for (int n = 0; n < kNeighbors; n++) {
+                    Ending end = EndingInto(grid.Find(x + kNeighborX[n], z + kNeighborZ[n]), t.y[i]);
+                    float at = kNeighborDistance[n] * 0.5f;
+                    if (end == Ending::kLedge) {
+                        d.ledge[node] = std::min(d.ledge[node], at);
+                    } else if (end == Ending::kWall) {
+                        d.wall[node] = std::min(d.wall[node], at);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Carries the distances along each floor from the neighbors already swept: the four before each texel going forward
+// along the rows, the four after it going back (a chamfer distance)
+void SweepEdges(const LayerGrid& grid, EdgeDistances& d, bool forward) {
+    const int first = forward ? 0 : kNeighbors / 2;
+    for (int k = 0; k < grid.width * grid.height; k++) {
+        int texel = forward ? k : grid.width * grid.height - 1 - k;
+        int x = texel % grid.width, z = texel / grid.width;
+        const TexelLayers& t = grid.texels[texel];
+        for (int i = 0; i < t.count; i++) {
+            size_t node = (size_t)texel * kLayers + i;
+            for (int n = first; n < first + kNeighbors / 2; n++) {
+                int nx = x + kNeighborX[n], nz = z + kNeighborZ[n];
+                const TexelLayers* next = grid.Find(nx, nz);
+                int j = next != nullptr ? Continuing(*next, t.y[i]) : -1;
+                if (j < 0) {
+                    continue;
+                }
+                size_t from = ((size_t)nz * grid.width + nx) * kLayers + j;
+                d.ledge[node] = std::min(d.ledge[node], d.ledge[from] + kNeighborDistance[n]);
+                d.wall[node] = std::min(d.wall[node], d.wall[from] + kNeighborDistance[n]);
+            }
+        }
+    }
+}
+
+EdgeDistances FindEdges(const LayerGrid& grid, float texelSize) {
+    const float far = PostFxTerrainMap::kEdgeReach / texelSize;
+    const size_t nodes = grid.texels.size() * kLayers;
+    EdgeDistances d{ std::vector<float>(nodes, far), std::vector<float>(nodes, far) };
+    SeedEdges(grid, d);
+    // Twice each way reaches around the corners of floors that wind
+    for (int pass = 0; pass < 2; pass++) {
+        SweepEdges(grid, d, true);
+        SweepEdges(grid, d, false);
+    }
+    return d;
+}
+
+uint8_t EdgeByte(float texels, float texelSize) {
+    return (uint8_t)std::lround(std::clamp(texels * texelSize / PostFxTerrainMap::kEdgeReach, 0.0f, 1.0f) * 255.0f);
+}
+
+void WriteLayers(PostFxTerrainMap& map, const LayerGrid& grid, const EdgeDistances& d) {
+    const size_t texels = grid.texels.size();
+    map.layers.assign(texels * kLayers, PostFxTerrainMap::kNoLayer);
+    map.edges.assign(texels * kLayers * PostFxTerrainMap::kEdgeChannels, 0);
+    for (size_t t = 0; t < texels; t++) {
+        const TexelLayers& layers = grid.texels[t];
+        for (int i = 0; i < layers.count; i++) {
+            size_t node = t * kLayers + i;
+            map.layers[node] = layers.y[i];
+            uint8_t* edge = &map.edges[node * PostFxTerrainMap::kEdgeChannels];
+            edge[PostFxTerrainMap::kToLedge] = EdgeByte(d.ledge[node], map.texelSize);
+            edge[PostFxTerrainMap::kToWall] = EdgeByte(d.wall[node], map.texelSize);
+            edge[PostFxTerrainMap::kGrass] = layers.grass[i] ? 255 : 0;
         }
     }
 }
@@ -218,18 +376,15 @@ PostFxTerrainMap BuildPostFxTerrainMap(const float* floorTris, int numTris) {
     }
     PostFxTerrainMap map = LayOut(FloorBounds(floorTris, numTris));
     Grid empty{ map.width, map.height, std::vector<float>((size_t)map.width * map.height, kNone) };
-    Floors floors{ empty, empty, empty };
+    LayerGrid layers{ map.width, map.height, std::vector<TexelLayers>((size_t)map.width * map.height) };
+    Floors floors{ empty, empty, std::move(layers) };
     Rasterize(map, floorTris, numTris, floors);
-    std::vector<bool> covered(floors.highest.values.size());
-    std::transform(floors.highest.values.begin(), floors.highest.values.end(), covered.begin(),
-                   [](float y) { return !std::isnan(y); });
-    for (Grid* grid : { &floors.highest, &floors.lowest, &floors.grass }) {
+    WriteLayers(map, floors.layers, FindEdges(floors.layers, map.texelSize));
+    for (Grid* grid : { &floors.highest, &floors.lowest }) {
         FillGaps(*grid);
     }
     Grid smooth = Smoothed(floors.highest, kSmoothRadius, map.texelSize);
-    Grid grass = Smoothed(floors.grass, kGrassRadius, map.texelSize);
-    MarkNoFloor(grass, covered);
-    const Grid* channels[] = { &floors.highest, &floors.lowest, &smooth, &grass };
+    const Grid* channels[] = { &floors.highest, &floors.lowest, &smooth };
     Interleave(map, channels);
     return map;
 }

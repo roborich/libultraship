@@ -1,6 +1,7 @@
 #ifdef ENABLE_OPENGL
 
 #include "fast/backends/gfx_opengl_postfx.h"
+#include "fast/postfx_terrain.h"
 #include "gfx_opengl_postfx_devtools.h"
 #include "gfx_opengl_postfx_shaders.h"
 #include "gfx_opengl_postfx_grass_shaders.h"
@@ -28,7 +29,13 @@ namespace {
 
 // The ground map's and the plants' shaders, put together from the parts they share
 const char* GroundMapFs() {
-    static const std::string source = std::string(PostFxShaders::kGrowthCodes) + PostFxShaders::kGroundMapFs;
+    static const std::string source =
+        std::string(PostFxShaders::kFloorWater) + PostFxShaders::kGrowthCodes + PostFxShaders::kGroundMapFs;
+    return source.c_str();
+}
+
+const char* FloorFs() {
+    static const std::string source = std::string(PostFxShaders::kFloorWater) + PostFxShaders::kFloorFs;
     return source.c_str();
 }
 
@@ -182,6 +189,8 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uOpaqueImage", kUnitOpaqueImage },
     { "uWorldImage", kUnitWorldImage },
     { "uTerrainMap", kUnitTerrain },
+    { "uTerrainLayers", kUnitTerrainLayers },
+    { "uTerrainEdges", kUnitTerrainEdges },
     { "uMistMap", kUnitMistMap },
     { "uAirMap", kUnitAirMap },
     { "uStirMap", kUnitStirMap },
@@ -678,10 +687,11 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mLightSourcesProgram{ "light_sources", PostFxShaders::kFullscreenVs, PostFxShaders::kOpaqueCompositeFs,
                             kCore | kLights | kGBuffer | kWindows, kLightSourcesDefines },
       mFogProgram{ "fog", PostFxShaders::kFullscreenVs, PostFxShaders::kFogFs,
-                   kCore | kShadows | kLights | kClouds | kBeams | kWindows | kWater | kAir | kFloors | kCover,
+                   kCore | kShadows | kLights | kClouds | kBeams | kWindows | kWater | kAir | kTerrain | kFloors |
+                       kCover,
                    FogShaderDefines() },
-      mMistMapProgram{ "mist_map", PostFxShaders::kFullscreenVs, PostFxShaders::kMistMapFs, kCore | kWater | kFloors,
-                       FogShaderDefines() },
+      mMistMapProgram{ "mist_map", PostFxShaders::kFullscreenVs, PostFxShaders::kMistMapFs,
+                       kCore | kWater | kTerrain | kFloors, FogShaderDefines() },
       mAirMapProgram{ "air_map", PostFxShaders::kFullscreenVs, PostFxShaders::kAirMapFs, 0, WindShaderDefines() },
       mStirAdvectProgram{ "stir_advect", PostFxShaders::kFullscreenVs, PostFxShaders::kStirAdvectFs, 0 },
       mStirPressureProgram{ "stir_pressure", PostFxShaders::kFullscreenVs, PostFxShaders::kStirPressureFs, 0 },
@@ -694,7 +704,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mBloomUpProgram{ "bloom_up", PostFxShaders::kFullscreenVs, PostFxShaders::kBloomUpFs, 0 },
       mFinalProgram{ "final", PostFxShaders::kFullscreenVs, PostFxShaders::kFinalFs, kCore },
       mCopyProgram{ "copy", PostFxShaders::kFullscreenVs, PostFxShaders::kCopyFs, 0 },
-      mGroundMapProgram{ "ground_map", PostFxShaders::kGroundMapVs, GroundMapFs(), 0, GrassShaderDefines() },
+      mGroundMapProgram{ "ground_map", PostFxShaders::kGroundMapVs, GroundMapFs(), kTerrain, GrassShaderDefines() },
       mGrassProgram{ "grass", GrassVs(), PostFxShaders::kGrassFs, 0, GrassShaderDefines() },
       mGroundMossProgram{ "ground_moss", GroundMossVs(), PostFxShaders::kGrassFs, 0, GrassShaderDefines() },
       mWallMossProgram{ "wall_moss", WallMossVs(), PostFxShaders::kGrassFs, 0, WallShaderDefines() },
@@ -703,7 +713,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mFlowerProgram{ "flowers", FlowerVs(), PostFxShaders::kFlowerFs, 0, FlowerShaderDefines() },
       mLeafClaimsProgram{ "leaf_claims", LeafClaimsVs(), PostFxShaders::kLeafClaimsFs, 0, WallShaderDefines() },
       mLeafKeepProgram{ "leaf_keep", LeafKeepVs(), PostFxShaders::kLeafKeepFs, 0, WallShaderDefines() },
-      mFloorProgram{ "floor", PostFxShaders::kFloorVs, PostFxShaders::kFloorFs, 0 },
+      mFloorProgram{ "floor", PostFxShaders::kFloorVs, FloorFs(), 0 },
       mMossClumpMapProgram{ "moss_clump_map", PostFxShaders::kFullscreenVs, MossClumpMapFs(), 0 },
       mGrassCornerProgram{ "grass_corners", PostFxShaders::kFullscreenVs, PostFxShaders::kGrassCornerFs, 0,
                            GrassShaderDefines() },
@@ -757,7 +767,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                  &mFxaaProgram,
                  &mSharpenProgram },
       mStartTime(std::chrono::steady_clock::now()), mDevTools(std::make_unique<PostFxDevTools>()) {
-    static_assert(kUnitCount <= 25, "SavedState::boundTextures holds 25 units");
+    static_assert(kUnitCount <= 27, "SavedState::boundTextures holds 27 units");
 }
 
 // GL objects go with the context, which is gone by the time the backend is deleted
@@ -1010,6 +1020,7 @@ void PostFxOGL::CompileProgram(Program& p) {
                                                          { kWindows, PostFxShaders::kPreludeWindows },
                                                          { kWater, PostFxShaders::kPreludeWater },
                                                          { kAir, PostFxShaders::kAirRead },
+                                                         { kTerrain, PostFxShaders::kTerrainRead },
                                                          { kFloors, PostFxShaders::kPreludeFloors },
                                                          { kCover, PostFxShaders::kPreludeCover },
                                                          { kTemporal, PostFxShaders::kPreludeTemporal } };
@@ -2083,6 +2094,9 @@ void PostFxOGL::RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan) {
     glUniform1f(p.Loc("uCoverAmount"), plan.coverAmount);
     glUniform1f(p.Loc("uCoverHeight"), std::max(s.coverHeight, 1.0f));
     glUniform1f(p.Loc("uCoverWisps"), std::clamp(s.coverWisps, 0.0f, 1.0f));
+    glUniform1f(p.Loc("uLedgeFade"), std::clamp(s.ledgeFade, 0.0f, PostFxTerrainMap::kEdgeReach));
+    glUniform1f(p.Loc("uCornerPooling"), std::max(s.cornerPooling, 0.0f));
+    glUniform1f(p.Loc("uCornerReach"), std::clamp(s.cornerReach, 0.0f, PostFxTerrainMap::kEdgeReach));
     glUniform1f(p.Loc("uHalo"), plan.halo);
     glUniform1f(p.Loc("uMistHalo"), plan.mistHalo);
     glUniform1f(p.Loc("uPointStrength"), s.pointLightStrength);
