@@ -296,9 +296,10 @@ const float COVER_POOL_MOST = 0.1;
 // by COVER_LUMPS of it with its finer streaks
 const vec2 COVER_PATCH_HEIGHT = vec2(0.3, 1.2);
 const float COVER_LUMPS = 0.35;
-// Wisps: finer detail that tears the patches into strands, COVER_WISP_SIZE world units across, fading out with
-// distance from COVER_WISP_FADE.x to .y, where they would only shimmer
-const float COVER_WISP_SIZE = 30.0;
+// Wisps: finer detail that tears the patches into strands drawn out along the wind and bent with the streaks,
+// COVER_WISP_SIZE world units along and across it, fading out with distance from COVER_WISP_FADE.x to .y, where they
+// would only shimmer
+const vec2 COVER_WISP_SIZE = vec2(80.0, 18.0);
 const vec2 COVER_WISP_FADE = vec2(800.0, 2000.0);
 // Where Link has stirred it all the way up, the cover is kicked up this many times taller and thinned out this many
 // times, mostly into the clear air above it, so that he leaves a clearing in it that fills back in. It thins with the
@@ -364,7 +365,7 @@ vec2 CoverShapeAt(vec2 xz, float dist, float pooling) {
     float churn = min(air.churn * 2.0, 1.0);
     float tear = max(wisps, churn);
     if (tear > 0.0) {
-        float strands = LatticeNoise((q + swirl * 40.0) / COVER_WISP_SIZE + 17.3);
+        float strands = LatticeNoise(wind / COVER_WISP_SIZE + vec2(17.3, 3.9));
         density *= mix(1.0, smoothstep(0.25, 0.75, strands) * 2.0, tear);
     }
     density /= 1.0 + COVER_CHURN_THIN * air.churn * air.churn;
