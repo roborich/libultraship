@@ -150,6 +150,7 @@ void InterpreterPostFx::ResetFrame() {
     mWater.EndWorld();
     mWater.ClearRun();
     mWaterRun = false;
+    mActorWater = false;
     mWorldParams = nullptr;
     mJitterOn = false;
     mOffOnly = false;
@@ -197,6 +198,12 @@ void InterpreterPostFx::Run(int stage, const void* data) {
         mMotion.EndActor();
         return;
     }
+    if (stage == POSTFX_STAGE_ACTOR_WATER_BEGIN || stage == POSTFX_STAGE_ACTOR_WATER_END) {
+        BreakWaterRun();
+        mActorWater = stage == POSTFX_STAGE_ACTOR_WATER_BEGIN;
+        return;
+    }
+    mActorWater = false;
     const PostFxParams* params = (const PostFxParams*)data;
     if (!mCaps.effects || params == nullptr) {
         return;
@@ -209,6 +216,8 @@ void InterpreterPostFx::Run(int stage, const void* data) {
             break;
         case POSTFX_STAGE_OPAQUE_END:
             EndOpaqueWorld(params);
+            // Water drawn with the opaque world shows what lies behind it, all drawn by now
+            DrawWaterRun();
             break;
         case POSTFX_STAGE_WORLD_END:
             EndWorld(params);
@@ -462,8 +471,9 @@ PostFxTriangle InterpreterPostFx::ClassifyTriangle(const LoadedVertex* v1, const
     tri.water = IsWaterSurface(v1, v2, v3, tri.waveScale);
     tri.lodFrac = tri.water ? WaterLodFraction(mGfx.mRdp->other_mode_l, v1->w) : 0.0f;
     TrackWaterRun(tri.water);
-    tri.opaqueSurface = caster != CasterKind::None;
-    if (mCapture.CapturingCasters()) {
+    // Water drawn opaque neither casts shadows nor lies in the G-buffer: the surface drawn in its place has its own
+    tri.opaqueSurface = caster != CasterKind::None && !tri.water;
+    if (mCapture.CapturingCasters() && !tri.water) {
         if (caster == CasterKind::Solid) {
             mCapture.AddCaster(v1->world, v2->world, v3->world, v1->billboard);
         }
@@ -473,21 +483,25 @@ PostFxTriangle InterpreterPostFx::ClassifyTriangle(const LoadedVertex* v1, const
     return tri;
 }
 
-// The game's water: translucent room triangles lying flat on a water box's surface. Room triangles that aren't
-// translucent, or drawn with the opaque world, are the ground.
+// The game's water: translucent room triangles lying flat on a water box's surface, or any an actor marks as its
+// water lying so. Room triangles that aren't translucent, or drawn with the opaque world, are the ground.
 bool InterpreterPostFx::IsWaterSurface(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3,
                                        float& waveScale) {
-    if (!mWater.On() || mCapture.InOpaqueWorld()) {
+    if (!mWater.On()) {
         return false;
     }
-    uint32_t mode = mGfx.mRdp->other_mode_l;
-    bool translucent = (mGfx.mRsp->geometry_mode & G_ZBUFFER) && (mode & Z_CMP) && !(mode & Z_UPD);
-    bool room = v1->ground && v2->ground && v3->ground;
-    if (!translucent || !room) {
+    if (!mActorWater && !IsRoomWater(v1, v2, v3)) {
         return false;
     }
     const void* texture = mGfx.mRdp->loaded_texture[0].addr;
     return mWater.Matches(v1->world, v2->world, v3->world, texture, waveScale);
+}
+
+bool InterpreterPostFx::IsRoomWater(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3) const {
+    uint32_t mode = mGfx.mRdp->other_mode_l;
+    bool translucent = (mGfx.mRsp->geometry_mode & G_ZBUFFER) && (mode & Z_CMP) && !(mode & Z_UPD);
+    bool room = v1->ground && v2->ground && v3->ground;
+    return translucent && room && !mCapture.InOpaqueWorld();
 }
 
 // A run of water triangles is held back until something else draws, then drawn as one surface in their place. What
@@ -501,12 +515,15 @@ void InterpreterPostFx::TrackWaterRun(bool water) {
     }
 }
 
+// Ends a run of water triangles. One drawn with the opaque world waits for it to end, to show what lies behind it.
 void InterpreterPostFx::BreakWaterRun() {
     if (!mWaterRun) {
         return;
     }
     mWaterRun = false;
-    DrawWaterRun();
+    if (!mCapture.InOpaqueWorld()) {
+        DrawWaterRun();
+    }
 }
 
 void InterpreterPostFx::DrawWaterRun() {

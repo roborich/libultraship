@@ -18,6 +18,10 @@
 // shadows stand in for: the frame drawn with the effects on skips them
 #define POSTFX_STAGE_OFF_ONLY_BEGIN 8
 #define POSTFX_STAGE_OFF_ONLY_END 9
+// Around the draws of an actor that draws water of its own, in both of its lists: its triangles lying flat on a water
+// box's surface are water, even opaque ones
+#define POSTFX_STAGE_ACTOR_WATER_BEGIN 10
+#define POSTFX_STAGE_ACTOR_WATER_END 11
 
 #define POSTFX_MAX_WATER_PLANES 16
 #define POSTFX_MAX_POINT_LIGHTS 8

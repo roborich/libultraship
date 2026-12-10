@@ -191,6 +191,7 @@ class InterpreterPostFx {
     PostFxTriangle ClassifyTriangle(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3);
     bool IsPlantSurface(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3, bool& wall) const;
     bool IsWaterSurface(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3, float& waveScale);
+    bool IsRoomWater(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3) const;
     void TrackWaterRun(bool water);
     void BreakWaterRun();
     void DrawWaterRun();
@@ -229,7 +230,8 @@ class InterpreterPostFx {
     PostFxCaps mCaps;
     PostFxCapture mCapture;
     PostFxWaterCapture mWater;
-    bool mWaterRun = false; // The triangles drawn since the last other one are water, held back from drawing
+    bool mWaterRun = false;   // The triangles drawn since the last other one are water, held back from drawing
+    bool mActorWater = false; // Between an actor's water markers
     const PostFxParams* mWorldParams = nullptr; // The open world's, which water runs draw with
     PostFxPlantSway mSway;
     PostFxMotion mMotion;
