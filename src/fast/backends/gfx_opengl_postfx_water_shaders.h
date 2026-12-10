@@ -177,6 +177,7 @@ const float BODY_SHADE = 0.75;     // Of the game's color for the water, what de
 const float WAVE_SHADE = 3.0;      // How much slopes turned toward the light brighten the water, and away darken it
 const float CREST_GLOW = 0.6;      // How much lighter the water turns toward the crests
 const float CREST_LIGHT = 0.6;     // How much sun light passes through the crests toward a view facing it
+const float FLOOR_SHOWN = 0.25;    // Of the ground beneath, how much must show through for caustics to show fully
 
 // Height above the water's rest at xz, in world units, of the first count waves. Each pushes the shorter ones along its
 // slope. Waves too short to see at footprint, the world units across a pixel, fade out, and with them every shorter
@@ -225,6 +226,7 @@ struct Beneath {
     vec3 color;
     float through; // How far through the water the view reaches it
     vec3 ground;   // Where the bent view reaches it, unless it reaches the sky
+    ivec2 pixel;   // Where it shows on screen
     bool sky;
 };
 
@@ -244,7 +246,43 @@ Beneath SeenBeneath(vec3 n, float hitDist, float groundDist) {
     b.through = max(straight, 0.0);
     b.sky = groundDist >= NO_SURFACE;
     b.ground = uEye + ray.dir * min(ray.dist, 1e5);
+    b.pixel = q;
     return b;
+}
+
+vec3 GroundAt(ivec2 q) {
+    q = ClampPixel(q);
+    ViewRay ray = RayThrough(vec2(q) + 0.5, texelFetch(uOpaqueDepth, q, 0).r);
+    return uEye + ray.dir * min(ray.dist, 1e5);
+}
+
+// Of two steps from p to the ground beside it, the shorter, which stays on p's surface at an edge
+vec3 GroundStep(vec3 p, ivec2 q, ivec2 side) {
+    vec3 ahead = GroundAt(q + side) - p;
+    vec3 behind = p - GroundAt(q - side);
+    return dot(ahead, ahead) < dot(behind, behind) ? ahead : behind;
+}
+
+// The ground's normal at a pixel, from the depth around it, facing the eye
+vec3 GroundNormal(vec3 p, ivec2 q) {
+    vec3 n = cross(GroundStep(p, q, ivec2(0, 1)), GroundStep(p, q, ivec2(1, 0)));
+    n = length(n) > 1e-6 ? normalize(n) : vec3(0.0, 1.0, 0.0);
+    return dot(n, uEye - p) < 0.0 ? -n : n;
+}
+
+// Caustics on the ground beneath, as strong wherever enough of it shows through the water's color, so the water's
+// depth doesn't dim them; they fade as the water hides the ground
+float CausticsSeen(Beneath b, float cover, float noise) {
+    if (b.sky || !CausticsOn() || uHasSun < 0.5) {
+        return 0.0;
+    }
+    int i = WaterAbove(b.ground);
+    if (i < 0) {
+        return 0.0;
+    }
+    vec3 n = GroundNormal(b.ground, b.pixel);
+    float sun = uShadowsValid > 0.5 ? SampleShadow(uShadowMap, b.ground, n, noise) : 1.0;
+    return CausticShine(i, b.ground, n) * sun * smoothstep(0.0, FLOOR_SHOWN, 1.0 - cover);
 }
 
 // The water's color in proportion, clear in its strongest channel, which light through it takes on
@@ -363,6 +401,7 @@ void main() {
     vec3 seen = beneath.color * pow(WaterFilter(), vec3(beneath.through / (uClarity * ABSORB_LENGTH)));
     float cover = beneath.sky ? 1.0 : 1.0 - pow(1.0 - min(vTint.a, 0.95), beneath.through / uClarity);
     vec3 color = mix(seen, WaterBody(n, height, dir, sunVis), cover);
+    color *= max(1.0 + CausticsSeen(beneath, cover, noise), 0.0);
     if (uGameTexture > 0.0) {
         vec4 game = GameTexture(PlaneUvHere(), hitPos.xz);
         color = mix(color, game.rgb, game.a * uGameTexture);

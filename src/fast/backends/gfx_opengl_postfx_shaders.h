@@ -1326,11 +1326,8 @@ uniform int uNumWater;
 uniform vec4 uWaterRect[16];
 uniform float uWaterY[16];
 uniform float uWaveTime;     // Seconds the waves have moved, at Wave Speed
-uniform float uCausticBand;      // How bright caustics shine in their band
-uniform float uCausticBandDepth; // World units of depth at the band's middle
-uniform float uCausticBandWidth; // World units above and below its middle at which the band is halfway faded
 uniform vec2 uWaterWaves[16]; // How high each one's waves stand, in world units, and its longest wave's wavenumber
-uniform float uCaustics;      // How bright caustics shine outside their band, at any depth
+uniform float uCaustics;      // How strongly caustics show on the ground beneath the water, 0 for none
 uniform float uClarity;       // World units of water a view sees through before the water's own color mostly hides it
 
 const float CAUSTIC_STRENGTH = 1.6;
@@ -1364,43 +1361,45 @@ float Caustics(vec2 xz, float k) {
 }
 
 bool CausticsOn() {
-    return max(uCaustics, uCausticBand) > 0.0;
+    return uCaustics > 0.0 && uLightDir.y > 0.0;
 }
 
-// How much of the band's brightness ground at a depth takes: all at its middle, half at its width above or below
-float CausticBandShare(float depth) {
-    float x = (depth - uCausticBandDepth) / uCausticBandWidth;
-    return exp2(-x * x);
-}
-
-// How brightly caustics shine on ground at a depth: their band's brightness around its depth, their base brightness
-// elsewhere, fading out only right at the waterline
-float CausticBrightness(float depth) {
-    return smoothstep(0.0, CAUSTIC_SHORE, depth) * mix(uCaustics, uCausticBand, CausticBandShare(depth));
-}
-
-// How much caustics change the sun light on a surface under water: brighter along their lines, a little dimmer between
-// them. 0 above water.
-float CausticLight(vec3 pos, vec3 n) {
-    if (!CausticsOn() || uLightDir.y <= 0.0) {
-        return 0.0;
-    }
+// The water box pos lies beneath, if any; -1 if none
+int WaterAbove(vec3 pos) {
     for (int i = 0; i < 16; i++) {
         if (i >= uNumWater) {
             break;
         }
         vec4 r = uWaterRect[i];
-        float depth = uWaterY[i] - pos.y;
-        if (depth <= 0.0 || pos.x < r.x || pos.x > r.z || pos.z < r.y || pos.z > r.w) {
-            continue;
+        if (pos.y < uWaterY[i] && pos.x >= r.x && pos.x <= r.z && pos.z >= r.y && pos.z <= r.w) {
+            return i;
         }
-        float shine = CausticBrightness(depth) * clamp(uWaterWaves[i].x / CAUSTIC_WAVES, 0.25, 1.0) * smoothstep(0.0, 0.3, dot(n, uLightDir));
-        if (shine < 0.01) {
-            return 0.0;
-        }
-        return (Caustics(pos.xz, uWaterWaves[i].y) - 0.3) * CAUSTIC_STRENGTH * shine;
     }
-    return 0.0;
+    return -1;
+}
+
+// How much caustics change the sun light on ground facing n beneath water box i: brighter along their lines, a little
+// dimmer between them. They fade out only right at the waterline.
+float CausticShine(int i, vec3 pos, vec3 n) {
+    float shine = uCaustics * smoothstep(0.0, CAUSTIC_SHORE, uWaterY[i] - pos.y) *
+                  clamp(uWaterWaves[i].x / CAUSTIC_WAVES, 0.25, 1.0) * smoothstep(0.0, 0.3, dot(n, uLightDir));
+    if (shine < 0.01) {
+        return 0.0;
+    }
+    return (Caustics(pos.xz, uWaterWaves[i].y) - 0.3) * CAUSTIC_STRENGTH * shine;
+}
+
+// Caustics on a surface under water seen from under it. From above, the water's surface shows them, as strong however
+// much of the ground its color covers.
+float CausticLight(vec3 pos, vec3 n) {
+    if (!CausticsOn()) {
+        return 0.0;
+    }
+    int i = WaterAbove(pos);
+    if (i < 0 || uEye.y >= uWaterY[i]) {
+        return 0.0;
+    }
+    return CausticShine(i, pos, n);
 }
 
 // How far along a view ray the nearest water surface lies, if nearer than limit, and which one; limit and -1 if none.
