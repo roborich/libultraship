@@ -1283,6 +1283,10 @@ void main() {
         float sunShade = uHasSun > 0.5 ? NormalMapShade(s.mapped, s.n, uLightDir) : 1.0;
         lit *= mix(ambientShade, sunShade, sunShare);
     }
+    // Under water, the waves focus the sun light into caustics
+    if (uCaustics > 0.0 && uHasSun > 0.5) {
+        lit *= max(1.0 + CausticLight(pos.xyz, s.n) * l.visibility, 0.0);
+    }
     lit = mix(vec3(1.0), lit, fogKeep);
     LocalLight local = GatherLocalLight(s, l);
     local.diffuse *= fogKeep;
@@ -1321,6 +1325,65 @@ static const char* kPreludeWater = R"(
 uniform int uNumWater;
 uniform vec4 uWaterRect[16];
 uniform float uWaterY[16];
+uniform vec2 uWaterWaves[16]; // How high each one's waves stand, in world units, and its longest wave's wavenumber
+uniform float uCaustics;      // How bright caustics shine on the ground beneath the water, 0 for none
+uniform float uClarity;       // World units of water a view sees through before the water's own color mostly hides it
+
+const float CAUSTIC_STRENGTH = 1.6;
+const float CAUSTIC_SHARPNESS = 9.0;
+const float CAUSTIC_DEPTH = 3.0;   // Of the clarity, how deep caustics fade out by
+const float CAUSTIC_SHALLOW = 6.0; // World units of water caustics need to gather
+const float CAUSTIC_WAVES = 6.0;   // World units of wave height at which caustics shine fully; lower waves focus less
+
+// The distance to the nearest of a layer of drifting points, and to the next nearest
+vec2 Cells(vec2 p, float speed) {
+    vec2 cell = floor(p);
+    vec2 f = fract(p);
+    vec2 d = vec2(8.0);
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            vec2 o = vec2(x, y);
+            vec2 h = vec2(Hash12(cell + o), Hash12(cell + o + 17.31));
+            float dist = length(o + 0.5 + 0.4 * sin(uTime * speed + 2.0 * PI * h) - f);
+            d = dist < d.x ? vec2(dist, d.x) : vec2(d.x, min(d.y, dist));
+        }
+    }
+    return d;
+}
+
+// Light waves with the longest wavenumber k focus onto the ground beneath them: a bright web along the edges between
+// cells, in two layers
+float Caustics(vec2 xz, float k) {
+    vec2 p = xz * k * 1.2;
+    vec2 a = Cells(p, 1.1);
+    vec2 b = Cells(p * 1.6 + vec2(3.1, 7.7), -0.8);
+    return exp(-(a.y - a.x) * CAUSTIC_SHARPNESS) + 0.6 * exp(-(b.y - b.x) * CAUSTIC_SHARPNESS);
+}
+
+// How much caustics change the sun light on a surface under water: brighter along their lines, a little dimmer between
+// them. 0 above water.
+float CausticLight(vec3 pos, vec3 n) {
+    if (uCaustics <= 0.0 || uLightDir.y <= 0.0) {
+        return 0.0;
+    }
+    for (int i = 0; i < 16; i++) {
+        if (i >= uNumWater) {
+            break;
+        }
+        vec4 r = uWaterRect[i];
+        float depth = uWaterY[i] - pos.y;
+        if (depth <= 0.0 || pos.x < r.x || pos.x > r.z || pos.z < r.y || pos.z > r.w) {
+            continue;
+        }
+        float reach = smoothstep(0.0, CAUSTIC_SHALLOW, depth) * exp(-depth / (uClarity * CAUSTIC_DEPTH)) *
+                      clamp(uWaterWaves[i].x / CAUSTIC_WAVES, 0.25, 1.0) * smoothstep(0.0, 0.3, dot(n, uLightDir));
+        if (reach < 0.01) {
+            return 0.0;
+        }
+        return (Caustics(pos.xz, uWaterWaves[i].y) - 0.3) * CAUSTIC_STRENGTH * uCaustics * reach;
+    }
+    return 0.0;
+}
 
 // How far along a view ray the nearest water surface lies, if nearer than limit, and which one; limit and -1 if none.
 // Water isn't seen from beneath.
@@ -1394,7 +1457,7 @@ uniform sampler2D uFrontDepth; // The scene's depth with mostly opaque transluce
 uniform sampler2DShadow uShadowMap;
 uniform float uWaterOn;
 uniform float uWaterReflectivity;
-uniform float uWaterWaves;
+uniform float uWaterSlope;
 uniform sampler2D uFogTex;
 uniform sampler2D uKept;  // r = share of the light the opaque stage added on top of the surface: highlights and glow
 uniform float uKeptValid;
@@ -1435,7 +1498,7 @@ vec3 WaveNormal(vec2 xz) {
     dz += cos(p.y * 2.9 + p.x * 1.9 + t * 1.5) * 0.25;
     dx += cos(p.x * 7.7 + p.y * 5.3 - t * 2.3) * 0.12;
     dz += cos(p.y * 8.3 - p.x * 4.1 - t * 2.1) * 0.12;
-    return normalize(vec3(dx * uWaterWaves, 1.0, dz * uWaterWaves));
+    return normalize(vec3(dx * uWaterSlope, 1.0, dz * uWaterSlope));
 }
 
 // Rings spreading from raindrops: each grid cell holds one drop at a time, at its own phase, more often in heavier rain

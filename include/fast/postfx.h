@@ -136,6 +136,9 @@ typedef struct PostFxSettings {
     float bounceStrength;
     float waterReflectivity;
     float waterWaves;
+    float waveHeight;    // World units from a wave's trough to its crest on open water
+    float waterClarity;  // World units of water a view sees through before the water's own color hides it
+    float waterCaustics; // How bright caustics shine on the ground beneath the water, 0 for none
     float hazeStrength;
     float dofStrength;
     float dofFocusRange; // World units around the focus distance kept sharp

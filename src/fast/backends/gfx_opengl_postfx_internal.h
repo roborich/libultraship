@@ -122,6 +122,13 @@ enum PostFxTextureUnit {
     kUnitWorldImage = kUnitGBufferSurfaceNormal,
 };
 
+// A water box's waves: how high they stand, in world units, and the longest one's wavenumber, radians per world unit
+struct PostFxWaves {
+    float amp;
+    float k;
+};
+PostFxWaves PostFxWavesFor(float waveHeight, float waveScale);
+
 // Sets how far the bound texture's filtering stretches along a squeezed axis, up to what the driver supports
 void PostFxSetAnisotropy(float wanted);
 

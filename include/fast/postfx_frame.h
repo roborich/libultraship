@@ -327,6 +327,25 @@ inline void PostFxWind(float x, float z, float time, float out[3]) {
     }
 }
 
+// Whether post-fx draws the water surfaces in place of the game, finding them among the room's triangles
+inline bool PostFxWantsWater(const PostFxParams& p) {
+    return p.settings.water && p.numWaterPlanes > 0 && p.groundMtx != nullptr;
+}
+
+// Whether sunlit ground under that water shows the light its waves focus
+inline bool PostFxWantsCaustics(const PostFxParams& p) {
+    return PostFxWantsWater(p) && p.settings.waterCaustics > 0.0f && p.hasSun;
+}
+
+// How big a water box's waves are, from 1 on open water down to a floor on small pools, which have shorter and lower
+// waves, so calmer
+inline float PostFxWaveScale(const PostFxWaterPlane& p) {
+    constexpr float kFullWaveWidth = 1500.0f; // Open water this wide, in world units, takes the full wave height
+    constexpr float kMinWaveScale = 0.3f;
+    float width = std::sqrt(std::max(p.maxX - p.minX, 0.0f) * std::max(p.maxZ - p.minZ, 0.0f));
+    return std::clamp(width / kFullWaveWidth, kMinWaveScale, 1.0f);
+}
+
 // Whether grass, moss or vines may grow, which all need the scene's floors
 inline bool PostFxWantsPlants(const PostFxParams& p) {
     return (PostFxWantsGroundPlants(p.settings) || PostFxWantsWallPlants(p.settings)) && p.groundMtx != nullptr &&

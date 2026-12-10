@@ -548,7 +548,7 @@ static PostFxOpaquePlan PlanOpaqueStage(const PostFxFrame& frame, bool mapsValid
     plan.cloudShadows = clouds && params.hasSun && s.cloudShadowStrength > 0.0f;
     plan.lighting = plan.sunShadows || plan.cloudShadows || PostFxWantsAo(s) || PostFxWantsBounce(s) ||
                     plan.pointLights || plan.windowLight || plan.lightningMap || params.dimming > 0.0f || mapsValid ||
-                    debugOpaque;
+                    PostFxWantsCaustics(params) || debugOpaque;
     plan.sky = clouds || PostFxWantsStars(params);
     plan.captureColor = plan.lighting;
     plan.captureDepth = plan.lighting || plan.sky || (s.water && params.numWaterPlanes > 0) || plan.rainMap ||
@@ -683,9 +683,9 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mLightingProgram{ "lighting", PostFxShaders::kFullscreenVs, PostFxShaders::kLightingFs,
                         kCore | kShadows | kLights | kGBuffer | kClouds | kWindows },
       mOpaqueCompositeProgram{ "opaque_composite", PostFxShaders::kFullscreenVs, PostFxShaders::kOpaqueCompositeFs,
-                               kCore | kLights | kGBuffer | kWindows },
+                               kCore | kLights | kGBuffer | kWindows | kWater },
       mLightSourcesProgram{ "light_sources", PostFxShaders::kFullscreenVs, PostFxShaders::kOpaqueCompositeFs,
-                            kCore | kLights | kGBuffer | kWindows, kLightSourcesDefines },
+                            kCore | kLights | kGBuffer | kWindows | kWater, kLightSourcesDefines },
       mFogProgram{ "fog", PostFxShaders::kFullscreenVs, PostFxShaders::kFogFs,
                    kCore | kShadows | kLights | kClouds | kBeams | kWindows | kWater | kAir | kTerrain | kFloors |
                        kCover,
@@ -1833,6 +1833,7 @@ void PostFxOGL::SetWaterUniforms(Program& p, const PostFxParams& params) {
     int numWater = std::clamp(params.numWaterPlanes, 0, POSTFX_MAX_WATER_PLANES);
     float rects[POSTFX_MAX_WATER_PLANES * 4];
     float heights[POSTFX_MAX_WATER_PLANES];
+    float waves[POSTFX_MAX_WATER_PLANES * 2];
     for (int i = 0; i < numWater; i++) {
         const PostFxWaterPlane& w = params.waterPlanes[i];
         rects[i * 4 + 0] = w.minX;
@@ -1840,12 +1841,18 @@ void PostFxOGL::SetWaterUniforms(Program& p, const PostFxParams& params) {
         rects[i * 4 + 2] = w.maxX;
         rects[i * 4 + 3] = w.maxZ;
         heights[i] = w.y;
+        PostFxWaves shape = PostFxWavesFor(params.settings.waveHeight, PostFxWaveScale(w));
+        waves[i * 2 + 0] = shape.amp;
+        waves[i * 2 + 1] = shape.k;
     }
     glUniform1i(p.Loc("uNumWater"), numWater);
     if (numWater > 0) {
         glUniform4fv(p.Loc("uWaterRect"), numWater, rects);
         glUniform1fv(p.Loc("uWaterY"), numWater, heights);
+        glUniform2fv(p.Loc("uWaterWaves"), numWater, waves);
     }
+    glUniform1f(p.Loc("uCaustics"), PostFxWantsCaustics(params) ? params.settings.waterCaustics : 0.0f);
+    glUniform1f(p.Loc("uClarity"), std::max(params.settings.waterClarity, 1.0f));
 }
 
 void PostFxOGL::BindTexture(int unit, GLuint texture) {
@@ -1961,6 +1968,7 @@ void PostFxOGL::RunOpaqueComposite(GLuint fbo, int width, int height, const Post
     glUniform1f(p.Loc("uBounceStrength"), s.bounceLight ? s.bounceStrength : 0.0f);
     glUniform1f(p.Loc("uFloatTarget"), floatTarget ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uDimming"), std::clamp(params.dimming, 0.0f, 1.0f));
+    SetWaterUniforms(p, params);
     if (s.debugView == POSTFX_DEBUG_LIGHT_SOURCES) {
         glUniform3fv(p.Loc("uDebugLightColors"), POSTFX_MAX_POINT_LIGHTS, &kPostFxDebugLightColors[0][0]);
         glUniform1f(p.Loc("uPointShadowNear"), PointShadowNear(s));
@@ -2141,7 +2149,7 @@ GLuint PostFxOGL::RunWorldPass(const PostFxFrame& frame, const PostFxWorldPlan& 
     glUniform1f(p.Loc("uMaterialsOn"), plan.materials ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uWaterOn"), plan.water ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uWaterReflectivity"), s.waterReflectivity);
-    glUniform1f(p.Loc("uWaterWaves"), s.waterWaves);
+    glUniform1f(p.Loc("uWaterSlope"), s.waterWaves);
     glUniform1f(p.Loc("uWetOn"), plan.wet ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uWetness"), s.wetSurfaces ? params.wetness : 0.0f);
     glUniform1f(p.Loc("uRain"), params.rain);
