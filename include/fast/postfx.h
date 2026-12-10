@@ -139,14 +139,14 @@ typedef struct PostFxSettings {
     float aoRadius; // World units
     float bounceStrength;
     float waterReflectivity;
-    float waveHeight;       // World units from a wave's trough to its crest on open water
-    float waveSpeed;        // How fast the waves and caustics move, 1 for their natural pace, 0 for still
-    float waterClarity;     // World units of water a view sees through before the water's own color hides it
-    float waterCaustics;    // How bright caustics shine at their focus depth
-    float causticFocus;     // World units of water depth at which caustics shine brightest
-    float causticBand;      // World units below their focus over which they settle halfway to their deep brightness
-    float causticDeep;      // How bright caustics shine on ground deep beneath the water
-    float waterGameTexture; // How much of the game's own water texture shows over the surface, 0 for none
+    float waveHeight;            // World units from a wave's trough to its crest on open water
+    float waveSpeed;             // How fast the waves and caustics move, 1 for their natural pace, 0 for still
+    float waterClarity;          // World units of water a view sees through before the water's own color hides it
+    float waterCaustics;         // How bright caustics shine on ground under water outside their band, 0 for none
+    float causticBandBrightness; // How bright they shine in the band at causticBandDepth
+    float causticBandDepth;      // World units of water depth at the band's middle
+    float causticBandWidth;      // World units above and below its middle at which the band is halfway faded
+    float waterGameTexture;      // How much of the game's own water texture shows over the surface, 0 for none
     float hazeStrength;
     float dofStrength;
     float dofFocusRange; // World units around the focus distance kept sharp

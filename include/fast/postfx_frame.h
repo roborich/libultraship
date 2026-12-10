@@ -377,7 +377,8 @@ inline bool PostFxWantsWater(const PostFxParams& p) {
 
 // Whether sunlit ground under that water shows the light its waves focus
 inline bool PostFxWantsCaustics(const PostFxParams& p) {
-    return PostFxWantsWater(p) && std::max(p.settings.waterCaustics, p.settings.causticDeep) > 0.0f && p.hasSun;
+    return PostFxWantsWater(p) && std::max(p.settings.waterCaustics, p.settings.causticBandBrightness) > 0.0f &&
+           p.hasSun;
 }
 
 // How big a water box's waves are, from 1 on open water down to a floor on small pools, which have shorter and lower

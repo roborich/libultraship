@@ -1326,15 +1326,16 @@ uniform int uNumWater;
 uniform vec4 uWaterRect[16];
 uniform float uWaterY[16];
 uniform float uWaveTime;     // Seconds the waves have moved, at Wave Speed
-uniform float uCausticFocus; // World units of depth at which caustics shine brightest
-uniform float uCausticBand;  // World units below their focus over which they settle halfway to their deep brightness
-uniform float uCausticDeep;  // How bright caustics shine on ground deep beneath the water
+uniform float uCausticBand;      // How bright caustics shine in their band
+uniform float uCausticBandDepth; // World units of depth at the band's middle
+uniform float uCausticBandWidth; // World units above and below its middle at which the band is halfway faded
 uniform vec2 uWaterWaves[16]; // How high each one's waves stand, in world units, and its longest wave's wavenumber
-uniform float uCaustics;      // How bright caustics shine at their focus depth
+uniform float uCaustics;      // How bright caustics shine outside their band, at any depth
 uniform float uClarity;       // World units of water a view sees through before the water's own color mostly hides it
 
 const float CAUSTIC_STRENGTH = 1.6;
 const float CAUSTIC_SHARPNESS = 9.0;
+const float CAUSTIC_SHORE = 4.0;   // World units of depth over which caustics fade out right at the waterline
 const float CAUSTIC_WAVES = 6.0;   // World units of wave height at which caustics shine fully; lower waves focus less
 
 // The distance to the nearest of a layer of drifting points, and to the next nearest
@@ -1363,14 +1364,19 @@ float Caustics(vec2 xz, float k) {
 }
 
 bool CausticsOn() {
-    return max(uCaustics, uCausticDeep) > 0.0;
+    return max(uCaustics, uCausticBand) > 0.0;
 }
 
-// How brightly caustics shine on ground at a depth: growing from the shore to their brightest at their focus, then
-// settling to their deep brightness below it
+// How much of the band's brightness ground at a depth takes: all at its middle, half at its width above or below
+float CausticBandShare(float depth) {
+    float x = (depth - uCausticBandDepth) / uCausticBandWidth;
+    return exp2(-x * x);
+}
+
+// How brightly caustics shine on ground at a depth: their band's brightness around its depth, their base brightness
+// elsewhere, fading out only right at the waterline
 float CausticBrightness(float depth) {
-    float band = exp2(-max(depth - uCausticFocus, 0.0) / uCausticBand);
-    return smoothstep(0.0, uCausticFocus, depth) * mix(uCausticDeep, uCaustics, band);
+    return smoothstep(0.0, CAUSTIC_SHORE, depth) * mix(uCaustics, uCausticBand, CausticBandShare(depth));
 }
 
 // How much caustics change the sun light on a surface under water: brighter along their lines, a little dimmer between

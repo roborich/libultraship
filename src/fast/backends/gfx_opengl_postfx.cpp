@@ -1859,9 +1859,9 @@ void PostFxOGL::SetWaterUniforms(Program& p, const PostFxParams& params) {
     }
     bool caustics = PostFxWantsCaustics(params);
     glUniform1f(p.Loc("uCaustics"), caustics ? std::max(params.settings.waterCaustics, 0.0f) : 0.0f);
-    glUniform1f(p.Loc("uCausticDeep"), caustics ? std::max(params.settings.causticDeep, 0.0f) : 0.0f);
-    glUniform1f(p.Loc("uCausticFocus"), std::max(params.settings.causticFocus, 1.0f));
-    glUniform1f(p.Loc("uCausticBand"), std::max(params.settings.causticBand, 1.0f));
+    glUniform1f(p.Loc("uCausticBand"), caustics ? std::max(params.settings.causticBandBrightness, 0.0f) : 0.0f);
+    glUniform1f(p.Loc("uCausticBandDepth"), std::max(params.settings.causticBandDepth, 0.0f));
+    glUniform1f(p.Loc("uCausticBandWidth"), std::max(params.settings.causticBandWidth, 1.0f));
     glUniform1f(p.Loc("uWaveTime"), mWaveClock);
     glUniform1f(p.Loc("uClarity"), std::max(params.settings.waterClarity, 1.0f));
 }
