@@ -1328,11 +1328,11 @@ uniform float uWaterY[16];
 uniform float uWaveTime;     // Seconds the waves have moved, at Wave Speed
 uniform vec2 uWaterWaves[16]; // How high each one's waves stand, in world units, and its longest wave's wavenumber
 uniform float uCaustics;      // How strongly caustics show on the ground beneath the water, 0 for none
+uniform float uCausticShore;  // World units of depth over which caustics grow from none at the waterline
 uniform float uClarity;       // World units of water a view sees through before the water's own color mostly hides it
 
 const float CAUSTIC_STRENGTH = 1.6;
 const float CAUSTIC_SHARPNESS = 9.0;
-const float CAUSTIC_SHORE = 4.0;   // World units of depth over which caustics fade out right at the waterline
 const float CAUSTIC_WAVES = 6.0;   // World units of wave height at which caustics shine fully; lower waves focus less
 
 // The distance to the nearest of a layer of drifting points, and to the next nearest
@@ -1378,15 +1378,21 @@ int WaterAbove(vec3 pos) {
     return -1;
 }
 
-// How much caustics change the sun light on ground facing n beneath water box i: brighter along their lines, a little
-// dimmer between them. They fade out only right at the waterline.
-float CausticShine(int i, vec3 pos, vec3 n) {
-    float shine = uCaustics * smoothstep(0.0, CAUSTIC_SHORE, uWaterY[i] - pos.y) *
-                  clamp(uWaterWaves[i].x / CAUSTIC_WAVES, 0.25, 1.0) * smoothstep(0.0, 0.3, dot(n, uLightDir));
-    if (shine < 0.01) {
-        return 0.0;
-    }
-    return (Caustics(pos.xz, uWaterWaves[i].y) - 0.3) * CAUSTIC_STRENGTH * shine;
+// How strongly caustics show on ground at pos beneath water box i, before its facing and shadow: growing from none at
+// the waterline over Shore Fade, weaker under lower waves
+float CausticReach(int i, vec3 pos) {
+    return uCaustics * smoothstep(0.0, max(uCausticShore, 1.0), uWaterY[i] - pos.y) *
+           clamp(uWaterWaves[i].x / CAUSTIC_WAVES, 0.25, 1.0);
+}
+
+// How much ground facing n takes of the light the waves focus
+float CausticFacing(vec3 n) {
+    return smoothstep(0.0, 0.3, dot(n, uLightDir));
+}
+
+// The caustics' pattern beneath water box i, at full strength: brighter along their lines, a little dimmer between them
+float CausticPattern(int i, vec3 pos) {
+    return (Caustics(pos.xz, uWaterWaves[i].y) - 0.3) * CAUSTIC_STRENGTH;
 }
 
 // Caustics on a surface under water seen from under it. From above, the water's surface shows them, as strong however
@@ -1399,7 +1405,8 @@ float CausticLight(vec3 pos, vec3 n) {
     if (i < 0 || uEye.y >= uWaterY[i]) {
         return 0.0;
     }
-    return CausticShine(i, pos, n);
+    float shine = CausticReach(i, pos) * CausticFacing(n);
+    return shine < 0.01 ? 0.0 : CausticPattern(i, pos) * shine;
 }
 
 // How far along a view ray the nearest water surface lies, if nearer than limit, and which one; limit and -1 if none.

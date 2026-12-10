@@ -280,9 +280,20 @@ float CausticsSeen(Beneath b, float cover, float noise) {
     if (i < 0) {
         return 0.0;
     }
+    // The cheap parts first: most of the rest is skipped where they leave caustics too faint to see
+    float shine = CausticReach(i, b.ground) * smoothstep(0.0, FLOOR_SHOWN, 1.0 - cover);
+    if (shine < 0.01) {
+        return 0.0;
+    }
     vec3 n = GroundNormal(b.ground, b.pixel);
-    float sun = uShadowsValid > 0.5 ? SampleShadow(uShadowMap, b.ground, n, noise) : 1.0;
-    return CausticShine(i, b.ground, n) * sun * smoothstep(0.0, FLOOR_SHOWN, 1.0 - cover);
+    shine *= CausticFacing(n);
+    if (shine < 0.01) {
+        return 0.0;
+    }
+    if (uShadowsValid > 0.5) {
+        shine *= SampleShadow(uShadowMap, b.ground, n, noise);
+    }
+    return shine < 0.01 ? 0.0 : CausticPattern(i, b.ground) * shine;
 }
 
 // The water's color in proportion, clear in its strongest channel, which light through it takes on

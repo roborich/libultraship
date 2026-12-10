@@ -143,6 +143,7 @@ typedef struct PostFxSettings {
     float waveSpeed;        // How fast the waves and caustics move, 1 for their natural pace, 0 for still
     float waterClarity;     // World units of water a view sees through before the water's own color hides it
     float waterCaustics;    // How strongly caustics show on the ground beneath the water, 0 for none
+    float causticShore;     // World units of depth over which caustics grow from none at the waterline
     float waterGameTexture; // How much of the game's own water texture shows over the surface, 0 for none
     float hazeStrength;
     float dofStrength;
