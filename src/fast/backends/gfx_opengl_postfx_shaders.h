@@ -1326,14 +1326,14 @@ uniform int uNumWater;
 uniform vec4 uWaterRect[16];
 uniform float uWaterY[16];
 uniform float uWaveTime;     // Seconds the waves have moved, at Wave Speed
+uniform float uCausticFocus; // World units of depth at which caustics shine brightest
+uniform float uCausticReach; // World units below their focus over which caustics fade by half
 uniform vec2 uWaterWaves[16]; // How high each one's waves stand, in world units, and its longest wave's wavenumber
 uniform float uCaustics;      // How bright caustics shine on the ground beneath the water, 0 for none
 uniform float uClarity;       // World units of water a view sees through before the water's own color mostly hides it
 
 const float CAUSTIC_STRENGTH = 1.6;
 const float CAUSTIC_SHARPNESS = 9.0;
-const float CAUSTIC_DEPTH = 3.0;   // Of the clarity, how deep caustics fade out by
-const float CAUSTIC_SHALLOW = 6.0; // World units of water caustics need to gather
 const float CAUSTIC_WAVES = 6.0;   // World units of wave height at which caustics shine fully; lower waves focus less
 
 // The distance to the nearest of a layer of drifting points, and to the next nearest
@@ -1361,6 +1361,11 @@ float Caustics(vec2 xz, float k) {
     return exp(-(a.y - a.x) * CAUSTIC_SHARPNESS) + 0.6 * exp(-(b.y - b.x) * CAUSTIC_SHARPNESS);
 }
 
+// How brightly caustics shine on ground at a depth: growing from the shore to their focus, then halving every reach
+float CausticDepthFade(float depth) {
+    return smoothstep(0.0, uCausticFocus, depth) * exp2(-max(depth - uCausticFocus, 0.0) / uCausticReach);
+}
+
 // How much caustics change the sun light on a surface under water: brighter along their lines, a little dimmer between
 // them. 0 above water.
 float CausticLight(vec3 pos, vec3 n) {
@@ -1376,8 +1381,7 @@ float CausticLight(vec3 pos, vec3 n) {
         if (depth <= 0.0 || pos.x < r.x || pos.x > r.z || pos.z < r.y || pos.z > r.w) {
             continue;
         }
-        float reach = smoothstep(0.0, CAUSTIC_SHALLOW, depth) * exp(-depth / (uClarity * CAUSTIC_DEPTH)) *
-                      clamp(uWaterWaves[i].x / CAUSTIC_WAVES, 0.25, 1.0) * smoothstep(0.0, 0.3, dot(n, uLightDir));
+        float reach = CausticDepthFade(depth) * clamp(uWaterWaves[i].x / CAUSTIC_WAVES, 0.25, 1.0) * smoothstep(0.0, 0.3, dot(n, uLightDir));
         if (reach < 0.01) {
             return 0.0;
         }
