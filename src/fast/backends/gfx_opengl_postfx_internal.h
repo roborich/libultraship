@@ -120,6 +120,9 @@ enum PostFxTextureUnit {
     kUnitHistorySurface = kUnitKept,
     kUnitOpaqueImage = kUnitGBufferMaterial,
     kUnitWorldImage = kUnitGBufferSurfaceNormal,
+    // The water surface's own textures: the game's water textures, on units its program reads nothing else from
+    kUnitWaterTex0 = kUnitGBufferNormal,
+    kUnitWaterTex1 = kUnitGBufferMaterial,
 };
 
 // A water box's waves: how high they stand, in world units, and the longest one's wavenumber, radians per world unit

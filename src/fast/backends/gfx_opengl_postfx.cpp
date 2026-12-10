@@ -12,6 +12,7 @@
 #include "gfx_opengl_postfx_fog_shaders.h"
 #include "gfx_opengl_postfx_windows_shaders.h"
 #include "gfx_opengl_postfx_aa_shaders.h"
+#include "gfx_opengl_postfx_water_shaders.h"
 #include "gfx_opengl_postfx_internal.h"
 
 #include <algorithm>
@@ -187,6 +188,8 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uHistoryDepth", kUnitHistoryDepth },
     { "uHistorySurface", kUnitHistorySurface },
     { "uOpaqueImage", kUnitOpaqueImage },
+    { "uWaterTex0", kUnitWaterTex0 },
+    { "uWaterTex1", kUnitWaterTex1 },
     { "uWorldImage", kUnitWorldImage },
     { "uTerrainMap", kUnitTerrain },
     { "uTerrainLayers", kUnitTerrainLayers },
@@ -532,7 +535,7 @@ static PostFxOpaquePlan PlanOpaqueStage(const PostFxFrame& frame, bool mapsValid
     bool debugOpaque = (s.debugView >= POSTFX_DEBUG_SHADOW && s.debugView <= POSTFX_DEBUG_WORLD_POS) ||
                        s.debugView == POSTFX_DEBUG_POINT_LIGHTS || s.debugView == POSTFX_DEBUG_MATERIALS ||
                        s.debugView == POSTFX_DEBUG_LIGHT_SOURCES;
-    bool debugSurfaces = s.debugView == POSTFX_DEBUG_WATER || s.debugView == POSTFX_DEBUG_WETNESS;
+    bool debugWetness = s.debugView == POSTFX_DEBUG_WETNESS;
 
     PostFxOpaquePlan plan{};
     plan.sunShadowMap = PostFxWantsSunShadowMap(params);
@@ -551,15 +554,13 @@ static PostFxOpaquePlan PlanOpaqueStage(const PostFxFrame& frame, bool mapsValid
                     PostFxWantsCaustics(params) || debugOpaque;
     plan.sky = clouds || PostFxWantsStars(params);
     plan.captureColor = plan.lighting;
-    plan.captureDepth = plan.lighting || plan.sky || (s.water && params.numWaterPlanes > 0) || plan.rainMap ||
-                        WantsShoreWetness(params) || debugSurfaces;
+    plan.captureDepth = plan.lighting || plan.sky || plan.rainMap || WantsShoreWetness(params) || debugWetness;
     plan.keepImage = s.taa;
     return plan;
 }
 
 // What the world stage does this frame
 struct PostFxWorldPlan {
-    bool water;
     bool wet;
     bool materials; // Reflections from material maps
     bool haze;
@@ -595,7 +596,6 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
     float halo = s.lightHalos && localLights ? s.haloStrength : 0.0f;
 
     PostFxWorldPlan plan{};
-    plan.water = (s.water && params.numWaterPlanes > 0) || s.debugView == POSTFX_DEBUG_WATER;
     plan.wet = PostFxWantsRainMap(params) || WantsShoreWetness(params) || s.debugView == POSTFX_DEBUG_WETNESS;
     plan.materials = mapsValid && frame.specularMaps && s.specularStrength > 0.0f;
     plan.haze = s.haze && shadowsValid && params.hasSun && s.hazeStrength > 0.0f;
@@ -609,7 +609,7 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
     plan.fogPass = plan.mist > 0.0f || plan.cover > 0.0f || plan.haze || plan.beams || plan.windowShafts ||
                    s.debugView == POSTFX_DEBUG_FOG;
     plan.mistMap = plan.fogPass && (plan.mist > 0.0f || plan.haze);
-    plan.worldPass = plan.water || plan.wet || plan.materials || plan.fogPass || plan.halo > 0.0f;
+    plan.worldPass = plan.wet || plan.materials || plan.fogPass || plan.halo > 0.0f;
     plan.depthOfField = s.depthOfField;
     plan.bloom = s.bloom && s.bloomStrength > 0.0f;
     plan.taa = PostFxWantsJitter(params);
@@ -697,7 +697,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mStirPressureProgram{ "stir_pressure", PostFxShaders::kFullscreenVs, PostFxShaders::kStirPressureFs, 0 },
       mStirProjectProgram{ "stir_project", PostFxShaders::kFullscreenVs, PostFxShaders::kStirProjectFs, 0 },
       mWorldProgram{ "world", PostFxShaders::kFullscreenVs, PostFxShaders::kWorldFs,
-                     kCore | kShadows | kLights | kGBuffer | kWater },
+                     kCore | kShadows | kLights | kGBuffer | kWater | kTrace },
       mDofProgram{ "dof", PostFxShaders::kFullscreenVs, PostFxShaders::kDofFs, kCore },
       mBloomPrefilterProgram{ "bloom_prefilter", PostFxShaders::kFullscreenVs, PostFxShaders::kBloomPrefilterFs, 0 },
       mBloomDownProgram{ "bloom_down", PostFxShaders::kFullscreenVs, PostFxShaders::kBloomDownFs, 0 },
@@ -725,6 +725,8 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mTaaProgram{ "taa", PostFxShaders::kFullscreenVs, PostFxShaders::kTaaFs, kCore | kWater | kTemporal },
       mFxaaProgram{ "fxaa", PostFxShaders::kFullscreenVs, PostFxShaders::kFxaaFs, kCore },
       mSharpenProgram{ "sharpen", PostFxShaders::kFullscreenVs, PostFxShaders::kSharpenFs, kCore },
+      mWaterProgram{ "water", PostFxShaders::kWaterVs, PostFxShaders::kWaterFs, kCore | kShadows | kWater | kTrace,
+                     PostFxShaders::kWaterCombiner },
       mPrograms{ &mShadowProgram,
                  &mShadowCutoutProgram,
                  &mShadowKeepProgram,
@@ -765,7 +767,8 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                  &mSmoothFogProgram,
                  &mTaaProgram,
                  &mFxaaProgram,
-                 &mSharpenProgram },
+                 &mSharpenProgram,
+                 &mWaterProgram },
       mStartTime(std::chrono::steady_clock::now()), mDevTools(std::make_unique<PostFxDevTools>()) {
     static_assert(kUnitCount <= 27, "SavedState::boundTextures holds 27 units");
 }
@@ -1023,7 +1026,8 @@ void PostFxOGL::CompileProgram(Program& p) {
                                                          { kTerrain, PostFxShaders::kTerrainRead },
                                                          { kFloors, PostFxShaders::kPreludeFloors },
                                                          { kCover, PostFxShaders::kPreludeCover },
-                                                         { kTemporal, PostFxShaders::kPreludeTemporal } };
+                                                         { kTemporal, PostFxShaders::kPreludeTemporal },
+                                                         { kTrace, PostFxShaders::kPreludeTrace } };
     if (p.preludes & kWindows) {
         fs += WindowShaderDefines();
     }
@@ -1050,6 +1054,7 @@ void PostFxOGL::CompileProgram(Program& p) {
     glBindAttribLocation(program, 2, "aClamp");
     glBindAttribLocation(program, 2, "aUv1");
     glBindAttribLocation(program, 3, "aShade");
+    glBindAttribLocation(program, 4, "aLod");
     glLinkProgram(program);
     glDeleteShader(vsId);
     glDeleteShader(fsId);
@@ -1288,11 +1293,12 @@ void PostFxOGL::ReleaseIdleTargets() {
             DestroyTarget(t);
         }
     };
-    for (Target* t :
-         { &mOpaqueScene,     &mWorldScene,      &mLighting,   &mLit,         &mFog,       &mMistMap,      &mAirMap,
-           &mPingA,           &mPingB,           &mGroundMap,  &mFloorMap,    &mCornerMap, &mMossClumpMap, &mLeafClaims,
-           &mLeafKeep,        &mOpaqueCopy,      &mGraded,     &mAntiAliased, &mStir[0],   &mStir[1],      &mStirWork,
-           &mStirPressure[0], &mStirPressure[1], &mFrontDepth, &mSplitOff }) {
+    for (Target* t : { &mOpaqueScene, &mWorldScene,      &mLighting,        &mLit,        &mFog,
+                       &mMistMap,     &mAirMap,          &mPingA,           &mPingB,      &mGroundMap,
+                       &mFloorMap,    &mCornerMap,       &mMossClumpMap,    &mLeafClaims, &mLeafKeep,
+                       &mOpaqueCopy,  &mGraded,          &mAntiAliased,     &mStir[0],    &mStir[1],
+                       &mStirWork,    &mStirPressure[0], &mStirPressure[1], &mFrontDepth, &mSplitOff,
+                       &mWaterBehind }) {
         release(*t);
     }
     for (Target& t : mBloomChain) {
@@ -2147,9 +2153,6 @@ GLuint PostFxOGL::RunWorldPass(const PostFxFrame& frame, const PostFxWorldPlan& 
     glUniform1f(p.Loc("uInlineHalo"), inlineHalo ? plan.halo : 0.0f);
     glUniform1f(p.Loc("uFogOn"), plan.fogPass ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uMaterialsOn"), plan.materials ? 1.0f : 0.0f);
-    glUniform1f(p.Loc("uWaterOn"), plan.water ? 1.0f : 0.0f);
-    glUniform1f(p.Loc("uWaterReflectivity"), s.waterReflectivity);
-    glUniform1f(p.Loc("uWaterSlope"), s.waterWaves);
     glUniform1f(p.Loc("uWetOn"), plan.wet ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uWetness"), s.wetSurfaces ? params.wetness : 0.0f);
     glUniform1f(p.Loc("uRain"), params.rain);

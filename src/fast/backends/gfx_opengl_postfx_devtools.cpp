@@ -98,6 +98,8 @@ PostFxDevTools::TimerId PostFxDevTools::PassTimer(Pass pass) {
             return kGroundMapTimer;
         case kAirPass:
             return kAirTimer;
+        case kWaterPass:
+            return kWaterTimer;
     }
     return kAirTimer;
 }
@@ -110,6 +112,8 @@ const char* PostFxDevTools::PassName(Pass pass) {
             return "ground map";
         case kAirPass:
             return "air";
+        case kWaterPass:
+            return "water";
     }
     return "unknown";
 }
@@ -172,36 +176,52 @@ void PostFxDevTools::LogFrame(const PostFxFrame& frame) {
 
 // Timer queries and BGRA readback are desktop GL only
 #ifndef USE_OPENGLES
-// A stage is only timed once the last timing of it has come back, so reading results never stalls the frame
-void PostFxDevTools::BeginTiming(StageTimer& t) {
-    if (t.query == 0) {
-        glGenQueries(1, &t.query);
-    }
-    if (t.pending) {
+// Results are read only once they've come back, so reading them never stalls the frame
+void PostFxDevTools::CollectTimings(StageTimer& t) {
+    while (!t.pending.empty()) {
+        auto [query, frame] = t.pending.front();
         GLuint available = 0;
-        glGetQueryObjectuiv(t.query, GL_QUERY_RESULT_AVAILABLE, &available);
+        glGetQueryObjectuiv(query, GL_QUERY_RESULT_AVAILABLE, &available);
         if (!available) {
             return;
         }
         GLuint64 ns = 0;
-        glGetQueryObjectui64v(t.query, GL_QUERY_RESULT, &ns);
+        glGetQueryObjectui64v(query, GL_QUERY_RESULT, &ns);
         t.totalMs += ns / 1.0e6;
-        t.samples++;
-        t.pending = false;
+        if (frame != t.lastFrame) {
+            t.samples++;
+            t.lastFrame = frame;
+        }
+        t.idle.push_back(query);
+        t.pending.pop_front();
     }
-    glBeginQuery(GL_TIME_ELAPSED, t.query);
-    t.running = true;
+}
+
+void PostFxDevTools::BeginTiming(StageTimer& t) {
+    CollectTimings(t);
+    if (t.pending.size() >= kMaxPendingQueries) {
+        return;
+    }
+    if (t.idle.empty()) {
+        GLuint query = 0;
+        glGenQueries(1, &query);
+        t.idle.push_back(query);
+    }
+    t.running = t.idle.back();
+    t.idle.pop_back();
+    glBeginQuery(GL_TIME_ELAPSED, t.running);
 }
 
 void PostFxDevTools::EndTiming(StageTimer& t) {
-    if (t.running) {
+    if (t.running != 0) {
         glEndQuery(GL_TIME_ELAPSED);
-        t.running = false;
-        t.pending = true;
+        t.pending.emplace_back(t.running, mFrameIndex);
+        t.running = 0;
     }
 }
 
 void PostFxDevTools::LogTimings() {
+    mFrameIndex++;
     mFramesSinceReport++;
     if (mTimers[kOpaqueTimer].samples < (int)kReportPeriod) {
         return;
@@ -209,9 +229,10 @@ void PostFxDevTools::LogTimings() {
     auto now = std::chrono::steady_clock::now();
     double seconds = std::chrono::duration<double>(now - mLastReport).count();
     SPDLOG_INFO("PostFx: opaque stage {:.2f} ms, world stage {:.2f} ms, grass {:.2f} ms, ground map {:.2f} ms, "
-                "air {:.2f} ms (GPU avg over {} frames), {:.0f} fps",
+                "air {:.2f} ms, water {:.2f} ms (GPU avg per frame over {} frames), {:.0f} fps",
                 AverageMs(kOpaqueTimer), AverageMs(kWorldTimer), AverageMs(kGrassTimer), AverageMs(kGroundMapTimer),
-                AverageMs(kAirTimer), mTimers[kOpaqueTimer].samples, mFramesSinceReport / std::max(seconds, 1e-6));
+                AverageMs(kAirTimer), AverageMs(kWaterTimer), mTimers[kOpaqueTimer].samples,
+                mFramesSinceReport / std::max(seconds, 1e-6));
     mLastReport = now;
     mFramesSinceReport = 0;
     for (StageTimer& timer : mTimers) {
@@ -241,6 +262,9 @@ void PostFxDevTools::DumpCapture(PostFxOGL& fx, const FramebufferOGL& target, co
     file.write((const char*)pixels.data(), pixels.size());
 }
 #else
+void PostFxDevTools::CollectTimings(StageTimer& t) {
+}
+
 void PostFxDevTools::BeginTiming(StageTimer& t) {
 }
 

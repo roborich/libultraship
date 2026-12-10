@@ -157,6 +157,7 @@ void PostFxCapture::GroundList::Clear() {
 void PostFxCapture::ResetFrame() {
     mCapturingCasters = false;
     mCapturingGround = false;
+    mFindingWater = false;
     mOpaqueWorld = false;
     mNormalMaps = false;
     mSpecularMaps = false;
@@ -181,6 +182,7 @@ void PostFxCapture::BeginWorld(const PostFxParams& params, PostFxCaps caps, cons
     mGround.Clear();
     mWalls.Clear();
     mCapturingGround = caps.effects && caps.gbuffer && PostFxWantsPlants(params);
+    mFindingWater = caps.effects && PostFxWantsWater(params);
     mGroundMtx = params.groundMtx;
     // The map the ground is drawn into reaches a little past the plants; 0 where none grow there
     mGroundReach = PostFxGroundMapHalfSize(params.settings);
@@ -215,6 +217,7 @@ void PostFxCapture::EndOpaque() {
 
 void PostFxCapture::EndWorld() {
     mCapturingGround = false;
+    mFindingWater = false;
 }
 
 // Measured across the ground, from the eye straight above or below it. None is in reach where nothing grows.

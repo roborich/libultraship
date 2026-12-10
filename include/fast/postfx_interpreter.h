@@ -10,6 +10,7 @@
 #include "fast/postfx_flowers.h"
 #include "fast/postfx_motion.h"
 #include "fast/postfx_sway.h"
+#include "fast/postfx_water.h"
 
 namespace Fast {
 
@@ -26,6 +27,9 @@ struct PostFxTriangle {
     bool captureGround = false; // A surface plants may grow from, captured with its textures and color
     bool wall = false;          // ...that doesn't face up, so only growth maps' moss grows on it
     bool worldSurface = false;  // Not a rectangle or drawn offscreen, so it lies somewhere in the world
+    bool water = false;         // A water surface the game draws, which post-fx draws in its place
+    float waveScale = 1.0f;     // ...its water box's (PostFxWaveScale)
+    float lodFrac = 0.0f;       // ...and what the combiner's LOD fraction reads for it
 };
 
 // The LabPBR maps one texture of a triangle draws
@@ -107,7 +111,8 @@ class InterpreterPostFx {
     }
     // Shadow casters, the ground, the G-buffer's surfaces and swaying plants need world positions and normals
     bool WantsWorldPositions() const {
-        return mCapture.CapturingCasters() || mCapture.CapturingGround() || mGBufferFb >= 0 || mSway.On();
+        return mCapture.CapturingCasters() || mCapture.CapturingGround() || mGBufferFb >= 0 || mSway.On() ||
+               mWater.On();
     }
     // Whether a draw with this fog position blends toward the fog color with distance. With the game's fog off, only
     // the scene's own fog is dropped: actors' fog effects, like the flash of a hit enemy, set positions of their own.
@@ -153,8 +158,10 @@ class InterpreterPostFx {
                                  bool offscreenTarget) {
         PostFxTriangle tri;
         if (!offscreenTarget &&
-            (mCapture.CapturingCasters() || mCapture.InOpaqueWorld() || mCapture.CapturingGround())) {
+            (mCapture.CapturingCasters() || mCapture.InOpaqueWorld() || mCapture.CapturingGround() || mWater.On())) {
             tri = ClassifyTriangle(v1, v2, v3);
+        } else {
+            BreakWaterRun();
         }
         tri.worldSurface = !offscreenTarget;
         return tri;
@@ -164,6 +171,8 @@ class InterpreterPostFx {
     }
     // A ground triangle drawn with the current combiner, which reads the textures marked used
     void AddGround(const PostFxTriangle& tri, const bool usedTextures[2], PostFxGroundVertex verts[3]);
+    // A water triangle drawn with the current combiner, which reads the textures marked used
+    void AddWater(const PostFxTriangle& tri, const bool usedTextures[2], const PostFxGroundVertex verts[3]);
     // depthTested: compared with the depth buffer by its vertices' depth rather than the RDP's primitive depth
     MaterialDraw SelectMaterialDraw(const ColorCombiner* comb, const PostFxTriangle& tri, bool drawn, bool depthTested);
     void BindMaterialMaps(const MaterialDraw& material, int tex, uint8_t cms, uint8_t cmt);
@@ -181,6 +190,10 @@ class InterpreterPostFx {
   private:
     PostFxTriangle ClassifyTriangle(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3);
     bool IsPlantSurface(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3, bool& wall) const;
+    bool IsWaterSurface(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3, float& waveScale);
+    void TrackWaterRun(bool water);
+    void BreakWaterRun();
+    void DrawWaterRun();
     bool LoadedTexturesGrowOnWalls() const;
     void ClipOffset(const float offset[3], float out[4]) const;
     bool SwaysCardTriangle(LoadedVertex* const v[3]) const;
@@ -215,6 +228,9 @@ class InterpreterPostFx {
     PostFxBackend* mBackend = nullptr;
     PostFxCaps mCaps;
     PostFxCapture mCapture;
+    PostFxWaterCapture mWater;
+    bool mWaterRun = false; // The triangles drawn since the last other one are water, held back from drawing
+    const PostFxParams* mWorldParams = nullptr; // The open world's, which water runs draw with
     PostFxPlantSway mSway;
     PostFxMotion mMotion;
     PostFxFlowerImages mFlowers;

@@ -56,6 +56,8 @@ class PostFxOGL final : public PostFxBackend {
     }
     void PreparePostFxGrass(const PostFxFrame& frame) override;
     void DrawPostFxGrass(int fbId, const PostFxFrame& frame) override;
+    void DrawPostFxWater(int fbId, const PostFxFrame& frame, const PostFxWaterRun& run) override;
+    bool CanDrawPostFxWater() override;
     bool BeginPostFxGBuffer(int fbId, float parallaxDepth, bool materialMaps, bool motion) override;
     void EndPostFxGBuffer(int fbId) override;
     void SetPostFxGBufferWrite(bool enable) override;
@@ -99,6 +101,7 @@ class PostFxOGL final : public PostFxBackend {
         kAir = 1 << 10,
         kFloors = 1 << 11, // Needs kCore, kWater and kTerrain
         kTerrain = 1 << 12,
+        kTrace = 1 << 13, // Needs kCore
     };
 
     struct Program {
@@ -312,6 +315,12 @@ class PostFxOGL final : public PostFxBackend {
     void SolveStirPressure(const float prevRect[4]);
     void ProjectStir();
     void SetStirUniforms(Program& p);
+    // Water surfaces, in gfx_opengl_postfx_water.cpp
+    bool EnsureWaterBuffers();
+    bool CopyWaterBehind(const FramebufferOGL& target);
+    void UploadWaterRun(const PostFxWaterRun& run);
+    void SetWaterSurfaceUniforms(Program& p, const PostFxFrame& frame);
+    void DrawWaterBatch(Program& p, const PostFxSettings& s, const PostFxWaterBatch& batch);
     // Grass and moss grown from the ground map, in gfx_opengl_postfx_grass.cpp
     bool EnsureGroundTargets();
     bool DrawGrassCorners(const PostFxFrame& frame);
@@ -467,7 +476,8 @@ class PostFxOGL final : public PostFxBackend {
     Program mTaaProgram;
     Program mFxaaProgram;
     Program mSharpenProgram;
-    std::array<Program*, 41> mPrograms;
+    Program mWaterProgram;
+    std::array<Program*, 42> mPrograms;
 
     GLuint mVao = 0;
     Texture mNoise;
@@ -529,6 +539,12 @@ class PostFxOGL final : public PostFxBackend {
     // mOpaqueCopy, 0 if not kept this frame
     GLuint mOpaqueImage = 0;
     Target mOpaqueCopy;
+    // The water surface: the world it's drawn over, copied as the game was about to draw its own water
+    Target mWaterBehind;
+    GLuint mWaterVao = 0;
+    GLuint mWaterVbo = 0;
+    // Smooth and repeating: the game's textures are set to its own filtering, done in its shader
+    GLuint mWaterSampler = 0;
     Target mGraded;      // The final pass's image, before FXAA and sharpening
     Target mAntiAliased; // After FXAA, before sharpening
     static constexpr int kBloomLevels = 5;

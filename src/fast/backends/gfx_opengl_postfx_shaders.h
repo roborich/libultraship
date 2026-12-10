@@ -1448,57 +1448,56 @@ float WaterHeightAt(vec3 pos) {
 }
 )";
 
-// World stage, pass 1: material and wet reflections, water, and the half resolution fog laid over them
-static const char* kWorldFs = R"(
+// Screen-space reflections through the opaque scene, and the rings rain spreads over standing water. Needs kCore.
+static const char* kPreludeTrace = R"(
 uniform sampler2D uSceneColor;
-uniform sampler2D uSceneDepth;
 uniform sampler2D uOpaqueDepth;
-uniform sampler2D uFrontDepth; // The scene's depth with mostly opaque translucent surfaces in it, which the fog measured to
-uniform sampler2DShadow uShadowMap;
-uniform float uWaterOn;
-uniform float uWaterReflectivity;
-uniform float uWaterSlope;
-uniform sampler2D uFogTex;
-uniform sampler2D uKept;  // r = share of the light the opaque stage added on top of the surface: highlights and glow
-uniform float uKeptValid;
-uniform float uFogOn;
-uniform float uInlineHalo; // Halos drawn here when there is no fog pass to carry them
-uniform float uMaterialsOn;
-uniform float uWetOn;
-uniform float uWetness;
 uniform float uRain;
-uniform float uPuddleAmount;
 
-out vec4 fragColor;
+const float MAX_REFLECTION_LOD = 6.0; // Blurriest level of the scene copy that glossy reflections read
+const float RIPPLE_SLOPE = 0.35;      // How steeply raindrops' rings tilt standing water
+const float NO_FLOOR = -1e9;
+const float TRACE_FIRST_STEP = 8.0;
+const float TRACE_STEP_GROWTH = 1.12;
 
-const int SURFACE_TRACE_STEPS = 28;
-const int WATER_TRACE_STEPS = 40;
-const float MIN_TRACED_REFLECTION = 0.08; // Fainter reflections only show the sky
-const float WATER_EDGE = 0.06;            // Of a relief's height, how far water takes to cover the ground
-const float PUDDLE_SHORE = 0.05;          // Of standing water, how far before a puddle it rises through a relief
-const float MAX_REFLECTION_LOD = 6.0;     // Blurriest level of the scene copy that glossy reflections read
-const float RIPPLE_SLOPE = 0.35;          // How steeply raindrops' rings tilt standing water
-const float SHORE_DAMP = 16.0;            // How far above the water its banks stay damp
-const float SHORE_FLOOD = 5.0;            // In rain, how far above it the water stands in pools along the edge
-const float SHORE_NOISE = 3.0;            // How far the shore's edge wanders up and down
-
-float OpaqueViewDepthAt(vec2 pix) {
+// How far from the eye the opaque scene at the framebuffer pixel pix lies
+float TraceDepthAt(vec2 pix) {
     ivec2 q = clamp(ivec2(pix), ivec2(0), ivec2(uTexSize) - 1);
     float d = texelFetch(uOpaqueDepth, q, 0).r;
     return IsSky(d) ? NO_SURFACE : LinearDepth(vec2(q) + 0.5, d);
 }
 
-vec3 WaveNormal(vec2 xz) {
-    float t = uTime;
-    vec2 p = xz * 0.02;
-    float dx = 0.0, dz = 0.0;
-    dx += cos(p.x * 1.3 + p.y * 0.4 + t * 1.1) * 0.5;
-    dz += cos(p.y * 1.1 - p.x * 0.5 + t * 0.9) * 0.5;
-    dx += cos(p.x * 3.1 - p.y * 2.3 + t * 1.7) * 0.25;
-    dz += cos(p.y * 2.9 + p.x * 1.9 + t * 1.5) * 0.25;
-    dx += cos(p.x * 7.7 + p.y * 5.3 - t * 2.3) * 0.12;
-    dz += cos(p.y * 8.3 - p.x * 4.1 - t * 2.1) * 0.12;
-    return normalize(vec3(dx * uWaterSlope, 1.0, dz * uWaterSlope));
+// Whether a traced point projected to sp is still on screen
+bool TraceOnScreen(vec4 sp) {
+    return sp.w > 0.0 && sp.x >= 0.0 && sp.y >= 0.0 && sp.x < uTexSize.x && sp.y < uTexSize.y;
+}
+
+// Whether a ray's step of stepLen ending at sp went behind the scene, but not so far behind that it passed under
+// something else
+bool TraceBehind(vec4 sp, float stepLen) {
+    float diff = sp.w - TraceDepthAt(sp.xy);
+    return diff > 0.0 && diff < stepLen * 2.0 + 20.0;
+}
+
+// Binary refine between the last miss and the hit behind the scene
+vec3 TraceRefine(vec3 miss, vec3 hit) {
+    for (int j = 0; j < 5; j++) {
+        vec3 m = (miss + hit) * 0.5;
+        vec4 mp = Project(m);
+        if (mp.w > TraceDepthAt(mp.xy)) {
+            hit = m;
+        } else {
+            miss = m;
+        }
+    }
+    return hit;
+}
+
+// How much of a traced hit at framebuffer pixel pix to keep, fading toward the screen's edges
+float TraceEdgeFade(vec2 pix) {
+    vec2 uv = pix / uTexSize;
+    vec2 edge = smoothstep(vec2(0.0), vec2(0.1), uv) * smoothstep(vec2(0.0), vec2(0.1), 1.0 - uv);
+    return edge.x * edge.y;
 }
 
 // Rings spreading from raindrops: each grid cell holds one drop at a time, at its own phase, more often in heavier rain
@@ -1528,50 +1527,26 @@ vec2 RippleSlope(vec2 xz) {
     return slope;
 }
 
-// The water's surface: its swell, with rain rippling it as it does puddles
-vec3 WaterNormal(vec2 xz) {
-    vec3 n = WaveNormal(xz);
-    if (uRain > 0.0) {
-        vec2 slope = RippleSlope(xz) * RIPPLE_SLOPE;
-        n = normalize(n + vec3(-slope.x, 0.0, -slope.y));
-    }
-    return n;
-}
-
 // Screen-space reflection ray march. A spread above 0 is a glossy reflection, which blurs what it sees more the farther
-// it travels, by reading smaller mip levels of the scene.
-vec3 TraceReflection(vec3 origin, vec3 dir, int steps, float spread, out float hit) {
-    const float FIRST_STEP = 8.0;
-    const float STEP_GROWTH = 1.12;
+// it travels, by reading smaller mip levels of the scene. The scene below floorY can't be reflected: it lies under water
+// the ray leaves from.
+vec3 TraceReflection(vec3 origin, vec3 dir, int steps, float spread, float floorY, out float hit) {
     hit = 0.0;
-    float stepLen = FIRST_STEP;
+    float stepLen = TRACE_FIRST_STEP;
     vec3 prev = origin;
     vec3 pos = origin;
     for (int i = 0; i < steps; i++) {
         pos += dir * stepLen;
-        stepLen *= STEP_GROWTH;
+        stepLen *= TRACE_STEP_GROWTH;
         vec4 sp = Project(pos);
-        if (sp.w <= 0.0 || sp.x < 0.0 || sp.y < 0.0 || sp.x >= uTexSize.x || sp.y >= uTexSize.y) {
+        if (!TraceOnScreen(sp)) {
             break;
         }
-        float diff = sp.w - OpaqueViewDepthAt(sp.xy);
-        // Behind the scene, but not so far behind that the ray has passed under something else
-        if (diff > 0.0 && diff < stepLen * 2.0 + 20.0) {
-            // Binary refine between the last miss and this hit
-            vec3 a = prev, b = pos;
-            for (int j = 0; j < 5; j++) {
-                vec3 m = (a + b) * 0.5;
-                vec4 mp = Project(m);
-                if (mp.w > OpaqueViewDepthAt(mp.xy)) {
-                    b = m;
-                } else {
-                    a = m;
-                }
-            }
+        if (pos.y > floorY && TraceBehind(sp, stepLen)) {
+            vec3 b = TraceRefine(prev, pos);
             vec4 hp = Project(b);
             vec2 uv = hp.xy / uTexSize;
-            vec2 edge = smoothstep(vec2(0.0), vec2(0.1), uv) * smoothstep(vec2(0.0), vec2(0.1), 1.0 - uv);
-            hit = edge.x * edge.y;
+            hit = TraceEdgeFade(hp.xy);
             if (spread > 0.0) {
                 float coneRadius = length(b - origin) * spread;
                 vec3 toHit = normalize(b - uEye);
@@ -1585,38 +1560,31 @@ vec3 TraceReflection(vec3 origin, vec3 dir, int steps, float spread, out float h
     }
     return vec3(0.0);
 }
+)";
 
-vec3 ApplyWater(vec3 color, ViewRay ray, float noise) {
-    int found;
-    float best = WaterDistance(ray.dir, ray.dist + 4.0, found);
-    if (found < 0) {
-        return uDebugView == DEBUG_WATER ? vec3(0.0) : color;
-    }
+// World stage, pass 1: material and wet reflections, and the half resolution fog laid over them
+static const char* kWorldFs = R"(
+uniform sampler2D uSceneDepth;
+uniform sampler2D uFrontDepth; // The scene's depth with mostly opaque translucent surfaces in it, which the fog measured to
+uniform sampler2D uFogTex;
+uniform sampler2D uKept;  // r = share of the light the opaque stage added on top of the surface: highlights and glow
+uniform float uKeptValid;
+uniform float uFogOn;
+uniform float uInlineHalo; // Halos drawn here when there is no fog pass to carry them
+uniform float uMaterialsOn;
+uniform float uWetOn;
+uniform float uWetness;
+uniform float uPuddleAmount;
 
-    vec3 hitPos = uEye + ray.dir * best;
-    vec3 n = WaterNormal(hitPos.xz);
-    vec3 r = reflect(ray.dir, n);
-    r.y = abs(r.y);
+out vec4 fragColor;
 
-    float hit;
-    vec3 refl = TraceReflection(hitPos + r * 2.0, r, WATER_TRACE_STEPS, 0.0, hit);
-    refl = mix(SkyColor(r), refl, hit);
-
-    float fresnel = 0.02 + 0.98 * FresnelWeight(dot(-ray.dir, n));
-    float amount = clamp(uWaterReflectivity * mix(0.2, 1.0, fresnel), 0.0, 1.0);
-
-    vec3 result = mix(color, refl, amount);
-
-    if (uHasSun > 0.5 && uShadowsValid > 0.5) {
-        vec3 h = normalize(uLightDir - ray.dir);
-        float spec = pow(max(dot(n, h), 0.0), 1500.0) * 3.0 * fresnel + pow(max(dot(n, h), 0.0), 80.0) * 0.08;
-        float vis = SampleShadow(uShadowMap, hitPos, vec3(0.0, 1.0, 0.0), noise);
-        result += uLightColor * spec * vis * step(0.0, uLightDir.y);
-    }
-
-    result = mix(color, result, 1.0 - FogFactor(hitPos));
-    return uDebugView == DEBUG_WATER ? vec3(amount, hit, 0.0) : result;
-}
+const int SURFACE_TRACE_STEPS = 28;
+const float MIN_TRACED_REFLECTION = 0.08; // Fainter reflections only show the sky
+const float WATER_EDGE = 0.06;            // Of a relief's height, how far water takes to cover the ground
+const float PUDDLE_SHORE = 0.05;          // Of standing water, how far before a puddle it rises through a relief
+const float SHORE_DAMP = 16.0;            // How far above the water its banks stay damp
+const float SHORE_FLOOD = 5.0;            // In rain, how far above it the water stands in pools along the edge
+const float SHORE_NOISE = 3.0;            // How far the shore's edge wanders up and down
 
 // How much water stands on the ground here, fixed in the world: broad pools with finer patches through them
 float StandingWater(vec2 xz) {
@@ -1824,9 +1792,10 @@ vec3 ApplyReflections(vec3 color, ivec2 p, Surface s, Wetness w, vec3 viewDir) {
     float hit = 0.0;
     vec3 traced = vec3(0.0);
     if (water.trace) {
-        traced = TraceReflection(s.pos + water.n * 2.0, water.dir, SURFACE_TRACE_STEPS, 0.0, hit);
+        traced = TraceReflection(s.pos + water.n * 2.0, water.dir, SURFACE_TRACE_STEPS, 0.0, NO_FLOOR, hit);
     } else if (material.trace) {
-        traced = TraceReflection(s.pos + material.n * 2.0, material.dir, SURFACE_TRACE_STEPS, material.spread, hit);
+        traced = TraceReflection(s.pos + material.n * 2.0, material.dir, SURFACE_TRACE_STEPS, material.spread, NO_FLOOR,
+                                 hit);
         hit *= smoothstep(-0.7, -0.3, dot(material.dir, viewDir));
     }
 
@@ -1905,9 +1874,6 @@ void main() {
 
     if (uMaterialsOn > 0.5 || uWetOn > 0.5) {
         color = ApplySurface(color, p, ray.dir, noise);
-    }
-    if (uWaterOn > 0.5) {
-        color = ApplyWater(color, ray, noise);
     }
     if (uFogOn > 0.5) {
         vec4 fog = FogAt(p);

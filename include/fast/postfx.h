@@ -96,7 +96,7 @@ typedef struct PostFxSettings {
     uint8_t shadows;
     uint8_t ssao;
     uint8_t bounceLight;
-    uint8_t water;
+    uint8_t water; // The game's water surfaces drawn by post-fx instead, with waves, depth and reflections
     uint8_t haze;
     uint8_t depthOfField;
     uint8_t bloom;
@@ -135,10 +135,10 @@ typedef struct PostFxSettings {
     float aoRadius; // World units
     float bounceStrength;
     float waterReflectivity;
-    float waterWaves;
-    float waveHeight;    // World units from a wave's trough to its crest on open water
-    float waterClarity;  // World units of water a view sees through before the water's own color hides it
-    float waterCaustics; // How bright caustics shine on the ground beneath the water, 0 for none
+    float waveHeight;       // World units from a wave's trough to its crest on open water
+    float waterClarity;     // World units of water a view sees through before the water's own color hides it
+    float waterCaustics;    // How bright caustics shine on the ground beneath the water, 0 for none
+    float waterGameTexture; // How much of the game's own water texture shows over the surface, 0 for none
     float hazeStrength;
     float dofStrength;
     float dofFocusRange; // World units around the focus distance kept sharp

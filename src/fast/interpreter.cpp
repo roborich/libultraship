@@ -1881,8 +1881,9 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
     }
 
     // Hidden cutout and ground triangles still need their textures and coordinates for the post-fx shadow map and
-    // grass, so they go through the usual setup while capturing and are dropped from the vertex buffer afterwards
-    bool captureOnly = offscreen && (postFx.captureCutout || postFx.captureGround);
+    // grass, so they go through the usual setup while capturing and are dropped from the vertex buffer afterwards.
+    // Water post-fx draws in the game's place is captured the same way, seen or not.
+    bool captureOnly = (offscreen && (postFx.captureCutout || postFx.captureGround)) || postFx.water;
     if (offscreen && !captureOnly) {
         return;
     }
@@ -2158,6 +2159,8 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
     size_t triVboStart = mBufVboLen;
     const PostFxJitter jitter = mPostFx->TriangleJitter(is_rect);
     PostFxCutoutVertex cutoutTri[3];
+    // The ground's and the water's corners, captured alike
+    const bool captureSurface = postFx.captureGround || postFx.water;
     PostFxGroundVertex groundTri[3] = {};
 
     for (int i = 0; i < 3; i++) {
@@ -2225,7 +2228,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
                 mBufVbo[mBufVboLen++] = clampV;
             }
 
-            if (postFx.captureGround) {
+            if (captureSurface) {
                 groundTri[i].uv[t][0] = u / tex_width[t];
                 groundTri[i].uv[t][1] = v / tex_height[t];
             }
@@ -2238,11 +2241,12 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
             }
         }
 
-        if (postFx.captureGround) {
+        if (captureSurface) {
             std::copy(v_arr[i]->world, v_arr[i]->world + 3, groundTri[i].world);
             groundTri[i].shade[0] = v_arr[i]->color.r / 255.0f;
             groundTri[i].shade[1] = v_arr[i]->color.g / 255.0f;
             groundTri[i].shade[2] = v_arr[i]->color.b / 255.0f;
+            groundTri[i].shade[3] = v_arr[i]->color.a / 255.0f;
         }
 
         if (use_fog) {
@@ -2394,6 +2398,9 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
     }
     if (postFx.captureGround) {
         mPostFx->AddGround(postFx, usedTextures, groundTri);
+    }
+    if (postFx.water) {
+        mPostFx->AddWater(postFx, usedTextures, groundTri);
     }
     if (captureOnly) {
         mBufVboLen = triVboStart;

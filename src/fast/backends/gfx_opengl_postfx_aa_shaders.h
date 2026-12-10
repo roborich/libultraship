@@ -379,7 +379,8 @@ vec3 HistorySurface(vec2 fragCoord, float nearest, inout bool sky, out bool wate
     vec3 world = UnjitteredWorld(fragCoord, nearest);
     vec3 dir = normalize(world - uEye);
     int plane;
-    float waterDistance = WaterDistance(dir, sky ? 1e30 : distance(world, uEye), plane);
+    // The water's surface is in the depth itself, a hair nearer than the plane where it rounds
+    float waterDistance = WaterDistance(dir, sky ? 1e30 : distance(world, uEye) + 1.0, plane);
     water = plane >= 0;
     if (water) {
         sky = false;

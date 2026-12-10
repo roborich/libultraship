@@ -40,9 +40,9 @@ class PostFxCapture {
         return mCapturingCasters && bytes >= mBillboardMtx && bytes < mBillboardMtx + mBillboardMtxBytes;
     }
 
-    // Whether a matrix is the one the game draws its rooms with
+    // Whether a matrix is the one the game draws its rooms with, while the ground or the water surfaces are captured
     bool IsGroundMatrix(const void* addr) const {
-        return mCapturingGround && addr == mGroundMtx;
+        return (mCapturingGround || mFindingWater) && addr == mGroundMtx;
     }
     bool CapturingGround() const {
         return mCapturingGround;
@@ -117,6 +117,7 @@ class PostFxCapture {
 
     bool mCapturingCasters = false;
     bool mCapturingGround = false;
+    bool mFindingWater = false;
     bool mOpaqueWorld = false;
     bool mSurfaceNormals = false;
     bool mNormalMaps = false;

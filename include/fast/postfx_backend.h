@@ -17,6 +17,10 @@ class PostFxBackend {
     virtual void PreparePostFxGrass(const PostFxFrame& frame) = 0;
     // Grows grass from the mapped ground into the game framebuffer, while the opaque world's G-buffer is attached
     virtual void DrawPostFxGrass(int fbId, const PostFxFrame& frame) = 0;
+    // Draws a water surface where the game was about to draw the run's water triangles, depth tested and writing depth
+    virtual void DrawPostFxWater(int fbId, const PostFxFrame& frame, const PostFxWaterRun& run) = 0;
+    // Whether DrawPostFxWater can draw, so the game's water may be left to it
+    virtual bool CanDrawPostFxWater() = 0;
     // Extra render targets the opaque world draws lit models' normals and texture packs' material maps into, read by
     // the post-fx stages. The material map targets are only drawn when materialMaps is set, and the one actors' motion
     // is drawn into only when motion is. parallaxDepth is how deep normal map heights cut into surfaces, in texture

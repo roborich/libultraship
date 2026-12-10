@@ -3,7 +3,10 @@
 
 #include <chrono>
 #include <cstdint>
+#include <deque>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "fast/backends/gfx_opengl_postfx.h"
 
@@ -22,32 +25,37 @@ class PostFxDevTools {
     void ReloadChangedShaders(PostFxOGL& fx);
     void BeginStage(int stage);
     void EndStage(PostFxOGL& fx, const FramebufferOGL& target, const PostFxFrame& frame);
-    // Passes run apart from the stages: grass before the opaque one, its ground map and the air after the world one
-    enum Pass { kGrassPass, kGroundMapPass, kAirPass };
+    // Passes run apart from the stages: grass before the opaque one, its ground map and the air after the world one,
+    // and water surfaces where the game draws its own
+    enum Pass { kGrassPass, kGroundMapPass, kAirPass, kWaterPass };
     void BeginPass(Pass pass);
     void EndPass(Pass pass);
     // The Shaders Off | On view, once its frame is drawn: captured beside the world image it was captured with
     void EndSplit(PostFxOGL& fx, const FramebufferOGL& target);
 
   private:
-    enum TimerId { kOpaqueTimer, kWorldTimer, kGrassTimer, kGroundMapTimer, kAirTimer, kTimerCount };
+    enum TimerId { kOpaqueTimer, kWorldTimer, kGrassTimer, kGroundMapTimer, kAirTimer, kWaterTimer, kTimerCount };
     static TimerId PassTimer(Pass pass);
     static const char* PassName(Pass pass);
+    // Sums each frame's timings of a stage or pass, which may run several times a frame
     struct StageTimer {
-        GLuint query = 0;
-        bool running = false;
-        bool pending = false;
+        GLuint running = 0;
+        std::vector<GLuint> idle;
+        std::deque<std::pair<GLuint, uint32_t>> pending; // Queries not yet read back, with the frames they timed
+        uint32_t lastFrame = UINT32_MAX;                 // The last frame read back
         double totalMs = 0.0;
-        int samples = 0;
+        int samples = 0; // Frames timed
     };
 
     static constexpr uint32_t kReloadCheckPeriod = 60; // Stages
     static constexpr uint32_t kReportPeriod = 120;     // Frames
     static constexpr int kMaxPendingErrors = 64;
     static constexpr int kMaxErrorsReported = 10;
+    static constexpr size_t kMaxPendingQueries = 64;
 
     StageTimer& Timer(int stage);
     void LogFrame(const PostFxFrame& frame);
+    void CollectTimings(StageTimer& t);
     void BeginTiming(StageTimer& t);
     void EndTiming(StageTimer& t);
     double AverageMs(TimerId id) const;
@@ -62,6 +70,7 @@ class PostFxDevTools {
     StageTimer mTimers[kTimerCount];
     std::chrono::steady_clock::time_point mLastReport = std::chrono::steady_clock::now();
     int mFramesSinceReport = 0;
+    uint32_t mFrameIndex = 0; // Counts the frames LogTimings saw
 };
 
 } // namespace Fast

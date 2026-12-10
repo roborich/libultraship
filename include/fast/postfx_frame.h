@@ -116,10 +116,53 @@ struct PostFxGroundBatch {
 // x, y, z, texture 0's u and v, texture 1's u and v, then the game's lit vertex color
 constexpr size_t kPostFxGroundVertexFloats = 10;
 
+// A triangle's corner as the interpreter captures it, for the ground and for water. The ground keeps all but the
+// shade's alpha.
 struct PostFxGroundVertex {
     float world[3];
     float uv[2][2];
-    float shade[3];
+    float shade[4];
+};
+
+// How a run of the game's water triangles colors itself: its textures through the game's own color combiner, which
+// the water shader runs as the game would
+struct PostFxWaterMaterial {
+    uint32_t textures[2]; // 0 for a texture the combiner doesn't read
+    uint64_t combineMode; // The RDP's, as the interpreter keeps it
+    bool twoCycle;
+    float prim[4];
+    float env[4];
+    float primLodFrac;
+    float waveScale; // Of the water box's waves, smaller on small pools
+
+    bool operator==(const PostFxWaterMaterial& o) const {
+        return textures[0] == o.textures[0] && textures[1] == o.textures[1] && combineMode == o.combineMode &&
+               twoCycle == o.twoCycle && std::equal(prim, prim + 4, o.prim) && std::equal(env, env + 4, o.env) &&
+               primLodFrac == o.primLodFrac && waveScale == o.waveScale;
+    }
+};
+
+struct PostFxWaterBatch {
+    PostFxWaterMaterial material;
+    size_t firstVert;
+    size_t vertCount;
+};
+
+// Uploaded as is, so tightly packed floats
+struct PostFxWaterVertex {
+    float world[3];
+    float uv[2][2];
+    float shade[4]; // The shade color the combiner reads, with its alpha
+    float lodFrac;  // What the combiner's LOD fraction reads, which the interpreter gives each triangle
+};
+static_assert(sizeof(PostFxWaterVertex) == 12 * sizeof(float), "PostFxWaterVertex is uploaded as packed floats");
+
+// A run of the game's water triangles, which post-fx draws its own water surface in place of
+struct PostFxWaterRun {
+    const PostFxWaterVertex* verts;
+    size_t vertCount;
+    const PostFxWaterBatch* batches;
+    size_t batchCount;
 };
 
 // Everything a post-fx stage needs from the interpreter, in the GL clip conventions the geometry was drawn with.

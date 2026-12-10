@@ -147,6 +147,10 @@ void InterpreterPostFx::ResetFrame() {
     mCapture.ResetFrame();
     mSway.EndWorld();
     mMotion.EndWorld();
+    mWater.EndWorld();
+    mWater.ClearRun();
+    mWaterRun = false;
+    mWorldParams = nullptr;
     mJitterOn = false;
     mOffOnly = false;
     mGameFog = true;
@@ -198,6 +202,7 @@ void InterpreterPostFx::Run(int stage, const void* data) {
         return;
     }
     mGfx.Flush();
+    BreakWaterRun();
     switch (stage) {
         case POSTFX_STAGE_WORLD_BEGIN:
             BeginWorld(params);
@@ -247,6 +252,8 @@ void InterpreterPostFx::EndWorld(const PostFxParams* params) {
     EndTranslucentDepth();
     mCapture.EndWorld();
     mSway.EndWorld();
+    mWater.EndWorld();
+    mWorldParams = nullptr;
     mJitterOn = false;
     mGameFog = true;
     PostFxFrame frame{};
@@ -325,6 +332,8 @@ void InterpreterPostFx::BeginWorld(const PostFxParams* params) {
     }
     mCapture.BeginWorld(*params, mCaps, eye);
     mSway.BeginWorld(*params, mBackend->PostFxTime());
+    mWater.BeginWorld(*params, eye, mCaps.effects && mBackend->CanDrawPostFxWater());
+    mWorldParams = params;
     mGameFog = params->settings.gameFog != 0;
     mSceneFogMul = mGfx.mRsp->fog_mul;
     mSceneFogOffset = mGfx.mRsp->fog_offset;
@@ -437,10 +446,22 @@ bool InterpreterPostFx::BuildFrame(int stage, const PostFxParams* params, PostFx
     return true;
 }
 
+// The LOD fraction the combiner reads, as GfxSpTri1 gives a triangle it (G_CCMUX_LOD_FRACTION): by its first
+// corner's w with texture LOD on, else full
+static float WaterLodFraction(uint32_t otherModeL, float w) {
+    if (!(otherModeL & G_TL_LOD)) {
+        return 1.0f;
+    }
+    return std::clamp((w - 3000.0f) / 3000.0f, 0.0f, 1.0f);
+}
+
 PostFxTriangle InterpreterPostFx::ClassifyTriangle(const LoadedVertex* v1, const LoadedVertex* v2,
                                                    const LoadedVertex* v3) {
     CasterKind caster = ClassifyCaster(mGfx.mRsp->geometry_mode, mGfx.mRdp->other_mode_l);
     PostFxTriangle tri;
+    tri.water = IsWaterSurface(v1, v2, v3, tri.waveScale);
+    tri.lodFrac = tri.water ? WaterLodFraction(mGfx.mRdp->other_mode_l, v1->w) : 0.0f;
+    TrackWaterRun(tri.water);
     tri.opaqueSurface = caster != CasterKind::None;
     if (mCapture.CapturingCasters()) {
         if (caster == CasterKind::Solid) {
@@ -448,8 +469,86 @@ PostFxTriangle InterpreterPostFx::ClassifyTriangle(const LoadedVertex* v1, const
         }
         tri.captureCutout = caster == CasterKind::Cutout;
     }
-    tri.captureGround = mCapture.CapturingGround() && IsPlantSurface(v1, v2, v3, tri.wall);
+    tri.captureGround = !tri.water && mCapture.CapturingGround() && IsPlantSurface(v1, v2, v3, tri.wall);
     return tri;
+}
+
+// The game's water: translucent room triangles lying flat on a water box's surface. Room triangles that aren't
+// translucent, or drawn with the opaque world, are the ground.
+bool InterpreterPostFx::IsWaterSurface(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3,
+                                       float& waveScale) {
+    if (!mWater.On() || mCapture.InOpaqueWorld()) {
+        return false;
+    }
+    uint32_t mode = mGfx.mRdp->other_mode_l;
+    bool translucent = (mGfx.mRsp->geometry_mode & G_ZBUFFER) && (mode & Z_CMP) && !(mode & Z_UPD);
+    bool room = v1->ground && v2->ground && v3->ground;
+    if (!translucent || !room) {
+        return false;
+    }
+    const void* texture = mGfx.mRdp->loaded_texture[0].addr;
+    return mWater.Matches(v1->world, v2->world, v3->world, texture, waveScale);
+}
+
+// A run of water triangles is held back until something else draws, then drawn as one surface in their place. What
+// the game drew before it is drawn first.
+void InterpreterPostFx::TrackWaterRun(bool water) {
+    if (water && !mWaterRun) {
+        mGfx.Flush();
+        mWaterRun = true;
+    } else if (!water) {
+        BreakWaterRun();
+    }
+}
+
+void InterpreterPostFx::BreakWaterRun() {
+    if (!mWaterRun) {
+        return;
+    }
+    mWaterRun = false;
+    DrawWaterRun();
+}
+
+void InterpreterPostFx::DrawWaterRun() {
+    if (!mWater.Pending()) {
+        return;
+    }
+    mGfx.Flush();
+    PostFxFrame frame{};
+    if (mWorldParams != nullptr && BuildFrame(POSTFX_STAGE_WORLD_END, mWorldParams, frame)) {
+        mBackend->DrawPostFxWater(GameFb(), frame, mWater.Run());
+    }
+    mWater.ClearRun();
+}
+
+void InterpreterPostFx::AddWater(const PostFxTriangle& tri, const bool usedTextures[2],
+                                 const PostFxGroundVertex verts[3]) {
+    const RenderingState& state = mGfx.mRenderingState;
+    const RDP& rdp = *mGfx.mRdp;
+    PostFxWaterMaterial m{};
+    for (int i = 0; i < 2; i++) {
+        m.textures[i] = usedTextures[i] && state.mTextures[i] != nullptr ? state.mTextures[i]->second.texture_id : 0;
+    }
+    m.combineMode = rdp.combine_mode;
+    m.twoCycle = (rdp.other_mode_h & (3U << G_MDSFT_CYCLETYPE)) == G_CYC_2CYCLE;
+    const RGBA* colors[2] = { &rdp.prim_color, &rdp.env_color };
+    float* out[2] = { m.prim, m.env };
+    for (int i = 0; i < 2; i++) {
+        out[i][0] = colors[i]->r / 255.0f;
+        out[i][1] = colors[i]->g / 255.0f;
+        out[i][2] = colors[i]->b / 255.0f;
+        out[i][3] = colors[i]->a / 255.0f;
+    }
+    m.primLodFrac = rdp.prim_lod_fraction / 255.0f;
+    m.waveScale = tri.waveScale;
+    PostFxWaterVertex water[3];
+    for (int i = 0; i < 3; i++) {
+        std::copy(verts[i].world, verts[i].world + 3, water[i].world);
+        std::copy(&verts[i].uv[0][0], &verts[i].uv[0][0] + 4, &water[i].uv[0][0]);
+        std::copy(verts[i].shade, verts[i].shade + 4, water[i].shade);
+        water[i].lodFrac = tri.lodFrac;
+    }
+    mWater.Add(m, water);
 }
 
 // Surfaces of the scene's rooms near enough to the camera for plants to reach: upward-facing ground, and walls whose
