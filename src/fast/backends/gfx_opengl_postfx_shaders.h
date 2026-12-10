@@ -1325,6 +1325,7 @@ static const char* kPreludeWater = R"(
 uniform int uNumWater;
 uniform vec4 uWaterRect[16];
 uniform float uWaterY[16];
+uniform float uWaveTime;     // Seconds the waves have moved, at Wave Speed
 uniform vec2 uWaterWaves[16]; // How high each one's waves stand, in world units, and its longest wave's wavenumber
 uniform float uCaustics;      // How bright caustics shine on the ground beneath the water, 0 for none
 uniform float uClarity;       // World units of water a view sees through before the water's own color mostly hides it
@@ -1344,7 +1345,7 @@ vec2 Cells(vec2 p, float speed) {
         for (int x = -1; x <= 1; x++) {
             vec2 o = vec2(x, y);
             vec2 h = vec2(Hash12(cell + o), Hash12(cell + o + 17.31));
-            float dist = length(o + 0.5 + 0.4 * sin(uTime * speed + 2.0 * PI * h) - f);
+            float dist = length(o + 0.5 + 0.4 * sin(uWaveTime * speed + 2.0 * PI * h) - f);
             d = dist < d.x ? vec2(dist, d.x) : vec2(d.x, min(d.y, dist));
         }
     }

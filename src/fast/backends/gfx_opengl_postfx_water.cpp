@@ -242,6 +242,15 @@ constexpr float kLongestWave = 250.0f;
 constexpr float kWaveCrest = 0.46f;
 constexpr float kWaveSpan = 0.62f;
 constexpr float kTwoPi = 6.2831853f;
+// Longest step the waves take at once, so a hitch or a pause doesn't jump them
+constexpr float kMaxWaveStep = 0.1f;
+
+// The waves run on a clock of their own, which Wave Speed winds, so changing it changes their pace without a jump
+void PostFxOGL::AdvanceWaves(const PostFxFrame& frame) {
+    float step = mWavesMovedAt < 0.0f ? 0.0f : std::clamp(mTime - mWavesMovedAt, 0.0f, kMaxWaveStep);
+    mWavesMovedAt = mTime;
+    mWaveClock += step * std::max(frame.params->settings.waveSpeed, 0.0f);
+}
 
 PostFxWaves PostFxWavesFor(float waveHeight, float waveScale) {
     return { std::max(waveHeight, 0.0f) * waveScale * waveScale / kWaveSpan, kTwoPi / (kLongestWave * waveScale) };

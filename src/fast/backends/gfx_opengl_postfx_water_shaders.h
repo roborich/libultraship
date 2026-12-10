@@ -192,7 +192,7 @@ float WaveHeight(vec2 xz, int count, float footprint) {
         if (shown <= 0.0) {
             break;
         }
-        float x = dot(o.xy, q) * o.z + uTime * o.w + float(i) * 1.7;
+        float x = dot(o.xy, q) * o.z + uWaveTime * o.w + float(i) * 1.7;
         float e = exp(sin(x) - 1.0);
         q -= o.xy * (e * cos(x) * w * WAVE_DRAG);
         h += (e - WAVE_MEAN) * w * shown;

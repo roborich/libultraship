@@ -1858,6 +1858,7 @@ void PostFxOGL::SetWaterUniforms(Program& p, const PostFxParams& params) {
         glUniform2fv(p.Loc("uWaterWaves"), numWater, waves);
     }
     glUniform1f(p.Loc("uCaustics"), PostFxWantsCaustics(params) ? params.settings.waterCaustics : 0.0f);
+    glUniform1f(p.Loc("uWaveTime"), mWaveClock);
     glUniform1f(p.Loc("uClarity"), std::max(params.settings.waterClarity, 1.0f));
 }
 
@@ -2348,6 +2349,7 @@ void PostFxOGL::Apply(const FramebufferOGL& target, const PostFxFrame& frame) {
         mOpaqueImage = 0;
         mFloatLight = false;
         AdvanceClouds(frame);
+        AdvanceWaves(frame);
         SelectWindows(frame);
         PostFxOpaquePlan plan = PlanOpaqueStage(frame, mMapsValid, mWindows.count > 0);
         if (plan.Any()) {

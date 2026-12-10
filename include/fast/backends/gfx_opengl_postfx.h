@@ -209,6 +209,7 @@ class PostFxOGL final : public PostFxBackend {
     void CreateCloudTexture();
     static const char* SkyShaderDefines();
     void AdvanceClouds(const PostFxFrame& frame);
+    void AdvanceWaves(const PostFxFrame& frame);
     void AdvanceCloudLayer(const PostFxFrame& frame, float step);
     void AdvanceCloudRings(const PostFxFrame& frame, float step);
     void SetCloudUniforms(Program& p, const PostFxFrame& frame);
@@ -486,6 +487,9 @@ class PostFxOGL final : public PostFxBackend {
     float mCloudOffset[2] = {};
     float mCloudDetailOffset[2] = {};
     float mCloudMovedAt = -1.0f;
+    // How far the waves have moved, in seconds at their natural pace, and when they were last moved
+    float mWaveClock = 0.0f;
+    float mWavesMovedAt = -1.0f;
     // How far off each of the Sky Dome's rings pretends to be, far to near, in world units: a ring's elevation and how
     // fast the wind turns it around the sky both follow from it
     static constexpr float kCloudRingDistance[] = { 12900.0f, 3820.0f, 1850.0f };
