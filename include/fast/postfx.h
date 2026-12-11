@@ -141,6 +141,7 @@ typedef struct PostFxSettings {
     float waterReflectivity;
     float waveHeight;           // World units from a wave's trough to its crest on open water
     float waveSpeed;            // How fast the waves and caustics move, 1 for their natural pace, 0 for still
+    float waveDetail;           // How short the smallest waves get up close, 0 for smooth swells only
     float waterClarity;         // World units of water a view sees through before the water's own color hides it
     float waterCaustics;        // How strongly caustics show on the ground beneath the water, 0 for none
     float causticShore;         // World units of depth over which caustics grow from none at the waterline

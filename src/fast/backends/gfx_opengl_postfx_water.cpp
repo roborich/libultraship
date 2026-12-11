@@ -178,6 +178,13 @@ std::array<float, kWaveOctaves * 4> WaveOctaves() {
     return octaves;
 }
 
+// World units of the shortest wave shown in full, from Wave Detail: at 0 only the long swells, at 1 every wave a pixel
+// can show
+constexpr float kSmoothestWave = 40.0f;
+float ShortestWave(float detail) {
+    return kSmoothestWave * (1.0f - std::clamp(detail, 0.0f, 1.0f));
+}
+
 // The octaves for waves whose longest has wavenumber k: each runs sqrt(k) times as fast
 std::array<float, kWaveOctaves * 4> WaveOctavesFor(float k) {
     static const std::array<float, kWaveOctaves* 4> kOctaves = WaveOctaves();
@@ -340,6 +347,7 @@ void PostFxOGL::DrawWaterBatch(Program& p, const PostFxSettings& s, const PostFx
     glUniform4fv(p.Loc("uWaveOctaves"), kWaveOctaves, octaves.data());
     glUniform1f(p.Loc("uWaveAmp"), waves.amp);
     glUniform1f(p.Loc("uWaveK"), waves.k);
+    glUniform1f(p.Loc("uShortestWave"), ShortestWave(s.waveDetail) * m.waveScale);
     glUniform1f(p.Loc("uCrest"), waves.amp * kWaveCrest);
     BindTexture(kUnitWaterTex0, m.textures[0]);
     BindTexture(kUnitWaterTex1, m.textures[1] != 0 ? m.textures[1] : m.textures[0]);

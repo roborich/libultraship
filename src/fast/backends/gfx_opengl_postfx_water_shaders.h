@@ -161,10 +161,11 @@ in vec4 vShade;
 flat in float vLod;
 
 uniform sampler2DShadow uShadowMap;
-uniform float uWaveAmp;     // World units the waves' normalized sum is scaled to
-uniform float uWaveK;       // Radians per world unit of the longest wave
-uniform float uCrest;       // World units the highest crest would rise above the water's rest
-uniform float uGameTexture; // How much of the game's own water texture shows over the surface
+uniform float uWaveAmp;      // World units the waves' normalized sum is scaled to
+uniform float uWaveK;        // Radians per world unit of the longest wave
+uniform float uShortestWave; // World units of the shortest wave shown in full, from Wave Detail
+uniform float uCrest;        // World units the highest crest would rise above the water's rest
+uniform float uGameTexture;  // How much of the game's own water texture shows over the surface
 uniform float uReflectivity;
 uniform float uFogOn;
 uniform sampler2D uKept; // g: the caustics the lit opaque world left to the surface
@@ -198,11 +199,12 @@ const float FLOOR_SHOWN = 0.25;    // Of the ground beneath, how much must show 
 
 // Height above the water's rest at xz, in world units, and its slope along x and z. Each wave pushes the shorter ones
 // along its slope, so how far each has been pushed is followed per unit of x and z (dq) for the slope to be exact.
-// Waves too short to see at footprint, the world units across a pixel, fade out, and with them every shorter one.
+// Waves too short to see at footprint, the world units across a pixel, or shorter than Wave Detail keeps, fade out, and
+// with them every shorter one.
 float WaveHeight(vec2 xz, float footprint, out vec2 slope) {
     vec2 q = xz * uWaveK;
     mat2 dq = mat2(uWaveK); // Column j: how q moves with xz[j]
-    float pixel = footprint * uWaveK * WAVE_PIXELS;
+    float pixel = max(footprint * WAVE_PIXELS, uShortestWave * 0.5) * uWaveK;
     float h = 0.0;
     vec2 dh = vec2(0.0);
     float w = 1.0;
