@@ -150,6 +150,8 @@ typedef struct PostFxSettings {
     float underwaterVisibility; // How far the view reaches through it, relative to the game's own fog under water
     float underwaterShafts;     // How brightly sun light through the waves shows in it, 0 for none
     float underwaterSpecks;     // How many specks drift in it, catching the light, 0 for none
+    float underwaterWindow;     // How wide the circle overhead the world above shows through: 0 as wide as in nature,
+                                // 1 the whole surface but where it is seen edge-on
     float hazeStrength;
     float dofStrength;
     float dofFocusRange; // World units around the focus distance kept sharp

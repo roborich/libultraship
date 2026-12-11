@@ -235,6 +235,15 @@ void RestoreColorMasks(const ColorMasks& m) {
 
 } // namespace
 
+// Seen from below, the circle the world above shows through ends where the view leaves the water at a right angle to
+// the surface: at the Underwater Window setting's angle from straight up, from nature's own up to nearly edge-on.
+// Bending the view less widens it.
+constexpr float kNaturalWindow = 0.8481f; // Radians: asin(1 / 1.33)
+constexpr float kWidestWindow = 1.5533f;  // 89 degrees
+static float WindowIor(float window) {
+    return 1.0f / std::sin(kNaturalWindow + (kWidestWindow - kNaturalWindow) * std::clamp(window, 0.0f, 1.0f));
+}
+
 // World units of the longest wave on open water. Smaller water has shorter waves, and lower still, so calmer.
 constexpr float kLongestWave = 250.0f;
 // Of the waves' normalized sum (see kWaterFs), measured over many of them: how far it rises above the water's rest at
@@ -314,6 +323,7 @@ void PostFxOGL::SetWaterSurfaceUniforms(Program& p, const PostFxFrame& frame) {
     glUniform1f(p.Loc("uGameTexture"), s.waterGameTexture);
     glUniform1f(p.Loc("uReflectivity"), s.waterReflectivity);
     glUniform1f(p.Loc("uFogOn"), frame.fogMul != 0.0f ? 1.0f : 0.0f);
+    glUniform1f(p.Loc("uWindowIor"), WindowIor(s.underwaterWindow));
 }
 
 void PostFxOGL::DrawWaterBatch(Program& p, const PostFxSettings& s, const PostFxWaterBatch& batch) {

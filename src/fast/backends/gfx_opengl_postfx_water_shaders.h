@@ -373,8 +373,10 @@ vec4 GameTexture(PlaneUv m, vec2 xz) {
 }
 
 #ifdef FROM_BELOW
-const float WATER_IOR = 1.33;
+uniform float uWindowIor; // How much the surface bends the view leaving the water, which sets how wide the circle is
 const float SUN_THROUGH = 4.0; // How bright the sun shows through the surface from below
+const float NATURAL_IOR = 1.33;
+const float WINDOW_WAVER = 0.25; // How far a wave's tilt turns the view leaving the water, about as in nature
 const float BELOW_SHADE = 6.0; // How much the mirrored water lightens on slopes turned toward the sun, and darkens away
 
 // The water's own glow, mirrored by the surface: lighter and darker in ripples, as the waves turn toward the sun or away
@@ -387,23 +389,34 @@ vec3 MirroredGlow(vec3 dir, vec3 n) {
 }
 
 // The world above, seen through the surface along exitDir as the view leaves the water, with the sun where it lies along
-// it. The world above was drawn before the water, so it is found on screen where the bent view would see it.
+// it. The world above was drawn before the water, so it is found on screen where the bent view would see it; where
+// that lies off screen, or on what stands in front of the surface, the view is taken as straight.
 vec3 SeenAbove(vec3 hitPos, vec3 exitDir, float hitDist, float groundDist, float sunVis) {
-    vec3 sun = uHasSun > 0.5 ? uLightColor * pow(max(dot(exitDir, uLightDir), 0.0), 800.0) * SUN_THROUGH * sunVis
-                             : vec3(0.0);
-    if (groundDist >= NO_SURFACE) {
-        return SkySeen(exitDir) + sun;
-    }
-    vec4 sp = Project(hitPos + exitDir * (groundDist - hitDist));
+    float reach = groundDist >= NO_SURFACE ? SKY_DISTANCE : groundDist - hitDist;
+    vec4 sp = Project(hitPos + exitDir * reach);
     vec2 uv = (sp.xy - uViewport.xy) / uViewport.zw;
     vec2 pix = gl_FragCoord.xy;
-    // Where it lands off screen, or on what stands in front of the surface, the view is taken as straight
     if (sp.w > 0.0 && all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0))) &&
         GroundDistance(sp.xy) > hitDist) {
         pix = sp.xy;
     }
     ivec2 q = ClampPixel(ivec2(pix));
-    return IsSky(texelFetch(uOpaqueDepth, q, 0).r) ? SkySeen(exitDir) + sun : texelFetch(uSceneColor, q, 0).rgb;
+    vec3 seen = texelFetch(uSceneColor, q, 0).rgb;
+    if (uHasSun > 0.5 && IsSky(texelFetch(uOpaqueDepth, q, 0).r)) {
+        seen += uLightColor * pow(max(dot(exitDir, uLightDir), 0.0), 800.0) * SUN_THROUGH * sunVis;
+    }
+    return seen;
+}
+
+// The way the view leaves the water, bent by the surface as widely as the window asks, and by the waves as much as in
+// nature whatever the window's width, so the world above wavers even where the surface hardly bends it
+vec3 ExitDirection(vec3 dir, vec3 n) {
+    vec3 exitDir = refract(dir, -n, uWindowIor);
+    if (dot(exitDir, exitDir) < 1e-6) {
+        return exitDir;
+    }
+    float waver = WINDOW_WAVER * clamp((NATURAL_IOR - uWindowIor) / (NATURAL_IOR - 1.0), 0.0, 1.0);
+    return normalize(exitDir + vec3(n.x, 0.0, n.z) * waver);
 }
 
 // The surface seen from the water beneath it. In the circle overhead where the view still leaves the water, the world
@@ -417,7 +430,7 @@ void main() {
     float height;
     vec3 n = WaveNormal(vWorld.xz, 1.0, footprint, height);
     vec3 color = MirroredGlow(dir, n);
-    vec3 exitDir = refract(dir, -n, WATER_IOR);
+    vec3 exitDir = ExitDirection(dir, n);
     if (dot(exitDir, exitDir) > 1e-6) {
         float mirror = 0.02 + 0.98 * FresnelWeight(dot(exitDir, n));
         float sunVis = uHasSun > 0.5 && uShadowsValid > 0.5
