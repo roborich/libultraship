@@ -131,6 +131,8 @@ struct PostFxWaves {
     float k;
 };
 PostFxWaves PostFxWavesFor(float waveHeight, float waveScale);
+// How many waves the water's surface sums, from the longest down (WAVE_OCTAVES in kWaterFs)
+constexpr int kPostFxWaveOctaves = 28;
 
 // Sets how far the bound texture's filtering stretches along a squeezed axis, up to what the driver supports
 void PostFxSetAnisotropy(float wanted);

@@ -125,6 +125,13 @@ constexpr const char* kKeepPlaneDefines = "#define KEEP_PLANE 1\n#define KEEP_MA
 // The opaque composite marks the local lights instead of shading the scene with them
 constexpr const char* kLightSourcesDefines = "#define LIGHT_SOURCES_VIEW 1\n";
 
+// The water's surface: how many waves it sums, and the game's color combiner, which both of its stages run
+const char* WaterShaderDefines() {
+    static const std::string defines =
+        "#define WAVE_OCTAVES " + std::to_string(kPostFxWaveOctaves) + "\n" + PostFxShaders::kWaterCombiner;
+    return defines.c_str();
+}
+
 struct SamplerUnit {
     const char* name;
     int unit;
@@ -726,7 +733,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mFxaaProgram{ "fxaa", PostFxShaders::kFullscreenVs, PostFxShaders::kFxaaFs, kCore },
       mSharpenProgram{ "sharpen", PostFxShaders::kFullscreenVs, PostFxShaders::kSharpenFs, kCore },
       mWaterProgram{ "water", PostFxShaders::kWaterVs, PostFxShaders::kWaterFs, kCore | kShadows | kWater | kTrace,
-                     PostFxShaders::kWaterCombiner },
+                     WaterShaderDefines() },
       mPrograms{ &mShadowProgram,
                  &mShadowCutoutProgram,
                  &mShadowKeepProgram,

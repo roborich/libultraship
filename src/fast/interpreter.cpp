@@ -4275,6 +4275,7 @@ bool gfx_set_fb_handler_custom(F3DGfx** cmd0) {
     F3DGfx* cmd = *cmd0;
     Interpreter* gfx = mInstance.lock().get();
     gfx->Flush();
+    gfx->mPostFx->DrawHeldWater();
 
     if (cmd->words.w1) {
         gfx->SetFrameBuffer((int32_t)cmd->words.w1, 1.0f);
@@ -4309,6 +4310,7 @@ bool gfx_copy_fb_handler_custom(F3DGfx** cmd0) {
     bool* hasCopiedPtr = (bool*)cmd->words.w1;
 
     gfx->Flush();
+    gfx->mPostFx->DrawHeldWater();
     gfx->CopyFrameBuffer(C0(11, 11), C0(0, 11), (bool)C0(22, 1), hasCopiedPtr);
     return false;
 }

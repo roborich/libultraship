@@ -157,7 +157,7 @@ WaterCombiner DecodeWaterCombiner(uint64_t mode, bool twoCycle) {
 // The waves' directions, how many times the longest one's wavenumber each has, and how fast each runs for a wavenumber
 // of 1, in radians a second (kWaterFs's uWaveOctaves). The longest runs with the wind, the shorter ones every which
 // way, each kOctaveLength as long as the one before.
-constexpr int kWaveOctaves = 28;       // kWaterFs's WAVE_OCTAVES
+constexpr int kWaveOctaves = kPostFxWaveOctaves;
 constexpr float kWindAngle = 0.6f;     // Radians
 constexpr float kWaveGravity = 400.0f; // World units per second squared, which sets how fast waves of each length run
 constexpr float kOctaveLength = 0.847f;
@@ -382,6 +382,9 @@ void PostFxOGL::DrawPostFxWater(int fbId, const PostFxFrame& frame, const PostFx
     }
     mDevTools->EndPass(PostFxDevTools::kWaterPass);
     RestoreState(saved);
+    // Turning blending off turned it off for the translucent world's view depth too, which the game's cached blend
+    // state won't turn back on
+    KeepTranslucentDepthBlend();
 }
 
 } // namespace Fast

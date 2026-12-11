@@ -153,8 +153,7 @@ uniform float uFogOn;
 uniform sampler2D uKept; // g: the caustics the lit opaque world left to the surface
 
 // The waves: sharp-crested (the exponent of a sine), each shorter and lower than the one before. They tilt and shade
-// the surface without moving it.
-const int WAVE_OCTAVES = 28; // kWaveOctaves in the backend
+// the surface without moving it. WAVE_OCTAVES (kPostFxWaveOctaves) is defined by the backend.
 // Each wave's direction, how many times the longest one's wavenumber it has, and how fast it runs in radians a second
 uniform vec4 uWaveOctaves[WAVE_OCTAVES];
 
@@ -226,7 +225,6 @@ float GroundDistance(vec2 pix) {
 struct Beneath {
     vec3 color;
     float through; // How far through the water the view reaches it
-    vec3 ground;   // Where the bent view reaches it, unless it reaches the sky
     ivec2 pixel;   // Where it shows on screen
     bool sky;
 };
@@ -241,12 +239,10 @@ Beneath SeenBeneath(vec3 n, float hitDist, float groundDist) {
         bent = gl_FragCoord.xy;
     }
     ivec2 q = ClampPixel(ivec2(bent));
-    ViewRay ray = RayThrough(vec2(q) + 0.5, texelFetch(uOpaqueDepth, q, 0).r);
     Beneath b;
     b.color = texelFetch(uSceneColor, q, 0).rgb;
     b.through = max(straight, 0.0);
     b.sky = groundDist >= NO_SURFACE;
-    b.ground = uEye + ray.dir * min(ray.dist, 1e5);
     b.pixel = q;
     return b;
 }

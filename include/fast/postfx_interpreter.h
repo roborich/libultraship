@@ -166,6 +166,10 @@ class InterpreterPostFx {
         tri.worldSurface = !offscreenTarget;
         return tri;
     }
+    // Draws the water held back from the game framebuffer before the game draws elsewhere or copies it
+    void DrawHeldWater() {
+        BreakWaterRun();
+    }
     void AddCutout(uint32_t textureId, bool billboard, const PostFxCutoutVertex tri[3]) {
         mCapture.AddCutout(textureId, billboard, tri);
     }
