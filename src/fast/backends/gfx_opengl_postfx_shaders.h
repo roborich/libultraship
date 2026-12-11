@@ -926,7 +926,8 @@ uniform float uFloatTarget; // The target holds light brighter than white
 uniform float uDimming;     // Indoors, how far everything is put in shadow from the scene's main light
 
 layout(location = 0) out vec4 fragColor;
-layout(location = 1) out vec4 outKept; // r = share of the light that reflections leave on top: highlights and glow
+// r = share of the light that reflections leave on top: highlights and glow; g = caustics left to the water's surface
+layout(location = 1) out vec4 outKept;
 
 const float LIGHT_KNEE = 0.7;  // Where added light starts easing into white
 const float METAL_DIFFUSE = 0.75;// Share of its diffuse light a polished metal keeps
@@ -1254,7 +1255,7 @@ void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
     vec3 color = texelFetch(uSceneColor, p, 0).rgb;
     float depth = texelFetch(uSceneDepth, p, 0).r;
-    outKept = vec4(0.0);
+    outKept = vec4(0.0, CausticToKept(0.0), 0.0, 0.0);
     if ((IsSky(depth) && uDebugView == DEBUG_NONE) || OutsideViewport(gl_FragCoord.xy)) {
         fragColor = vec4(color, 1.0);
         return;
@@ -1284,8 +1285,15 @@ void main() {
         lit *= mix(ambientShade, sunShade, sunShare);
     }
     // Under water, the waves focus the sun light into caustics
+    float handedCaustic = 0.0;
     if (CausticsOn() && uHasSun > 0.5) {
-        lit *= max(1.0 + CausticLight(pos.xyz, s.n) * l.visibility, 0.0);
+        bool handed;
+        float caustic = CausticLight(pos.xyz, s.n, handed) * l.visibility;
+        if (handed) {
+            handedCaustic = caustic * fogKeep;
+        } else {
+            lit *= max(1.0 + caustic, 0.0);
+        }
     }
     lit = mix(vec3(1.0), lit, fogKeep);
     LocalLight local = GatherLocalLight(s, l);
@@ -1310,7 +1318,7 @@ void main() {
     indirect *= fogKeep * (1.0 - glow);
     result += indirect;
     float kept = Luma(color * glow + specular) / max(Luma(base + added + indirect), 1e-4);
-    outKept = vec4(clamp(kept, 0.0, 1.0));
+    outKept = vec4(clamp(kept, 0.0, 1.0), CausticToKept(handedCaustic), 0.0, 0.0);
 #ifdef LIGHT_SOURCES_VIEW
     fragColor = vec4(LightSourcesView(result, depth, pos), 1.0);
 #else
@@ -1329,6 +1337,9 @@ uniform float uWaveTime;     // Seconds the waves have moved, at Wave Speed
 uniform vec2 uWaterWaves[16]; // How high each one's waves stand, in world units, and its longest wave's wavenumber
 uniform float uCaustics;      // How strongly caustics show on the ground beneath the water, 0 for none
 uniform float uCausticShore;  // World units of depth over which caustics grow from none at the waterline
+// 1 when the lit opaque world leaves the caustics seen through the water from above to the water's surface, in its
+// kept target
+uniform float uCausticsHanded;
 uniform float uClarity;       // World units of water a view sees through before the water's own color mostly hides it
 
 const float CAUSTIC_STRENGTH = 1.6;
@@ -1395,18 +1406,29 @@ float CausticPattern(int i, vec3 pos) {
     return (Caustics(pos.xz, uWaterWaves[i].y) - 0.3) * CAUSTIC_STRENGTH;
 }
 
-// Caustics on a surface under water seen from under it. From above, the water's surface shows them, as strong however
-// much of the ground its color covers.
-float CausticLight(vec3 pos, vec3 n) {
+// Caustics on a surface under water, and whether the water's surface shows them instead: seen through it from above,
+// they show as strong however much of the ground its color covers
+float CausticLight(vec3 pos, vec3 n, out bool handed) {
+    handed = false;
     if (!CausticsOn()) {
         return 0.0;
     }
     int i = WaterAbove(pos);
-    if (i < 0 || uEye.y >= uWaterY[i]) {
+    if (i < 0) {
         return 0.0;
     }
+    handed = uCausticsHanded > 0.5 && uEye.y >= uWaterY[i];
     float shine = CausticReach(i, pos) * CausticFacing(n);
     return shine < 0.01 ? 0.0 : CausticPattern(i, pos) * shine;
+}
+
+// Caustics as the kept target holds them, a change to the light of -1 to 3
+float CausticToKept(float c) {
+    return clamp((c + 1.0) * 0.25, 0.0, 1.0);
+}
+
+float CausticFromKept(float kept) {
+    return kept * 4.0 - 1.0;
 }
 
 // How far along a view ray the nearest water surface lies, if nearer than limit, and which one; limit and -1 if none.

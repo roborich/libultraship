@@ -1858,6 +1858,7 @@ void PostFxOGL::SetWaterUniforms(Program& p, const PostFxParams& params) {
         glUniform2fv(p.Loc("uWaterWaves"), numWater, waves);
     }
     glUniform1f(p.Loc("uCaustics"), PostFxWantsCaustics(params) ? params.settings.waterCaustics : 0.0f);
+    glUniform1f(p.Loc("uCausticsHanded"), mCausticsHanded ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uCausticShore"), params.settings.causticShore);
     glUniform1f(p.Loc("uWaveTime"), mWaveClock);
     glUniform1f(p.Loc("uClarity"), std::max(params.settings.waterClarity, 1.0f));
@@ -2083,8 +2084,9 @@ void PostFxOGL::LightOpaqueWorld(const FramebufferOGL& target, const PostFxFrame
 // framebuffer has no channel for, so it draws into mLit and is copied back
 void PostFxOGL::DrawLitWorld(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxOpaquePlan& plan,
                              const Target& terms) {
-    EnsureTarget(mLit, mWidth, mHeight, { target.color_format, GL_R8 }, false);
-    if (mLit.complete && Ready(mCopyProgram)) {
+    EnsureTarget(mLit, mWidth, mHeight, { target.color_format, GL_RG8 }, false);
+    mCausticsHanded = mLit.complete && Ready(mCopyProgram);
+    if (mCausticsHanded) {
         RunOpaqueComposite(mLit.fbo, mWidth, mHeight, frame, plan, terms, HoldsFloat(target));
         RunCopy(target, mLit.Color().id);
         mKeptValid = true;
@@ -2346,7 +2348,7 @@ void PostFxOGL::Apply(const FramebufferOGL& target, const PostFxFrame& frame) {
         mMapsValid = mGBufferValid && mGBufferMaps && frame.materialMaps;
         mSurfaceNormalsValid = mGBufferValid && frame.surfaceNormals;
         mMotionValid = mGBufferValid && mGBufferMotion;
-        mKeptValid = false;
+        mKeptValid = mCausticsHanded = false;
         mOpaqueImage = 0;
         mFloatLight = false;
         AdvanceClouds(frame);
@@ -2370,7 +2372,7 @@ void PostFxOGL::Apply(const FramebufferOGL& target, const PostFxFrame& frame) {
         // Only what reads the air steps it: plants and the ground cover
         StepAir(frame, PlantsMayGrow(frame) || plan.cover > 0.0f);
         mGBufferValid = mMapsValid = mSurfaceNormalsValid = mMotionValid = false;
-        mKeptValid = false;
+        mKeptValid = mCausticsHanded = false;
         mFloatLight = false;
     }
 }

@@ -308,6 +308,7 @@ void PostFxOGL::SetWaterSurfaceUniforms(Program& p, const PostFxFrame& frame) {
     SetShadowUniforms(p, frame);
     BindTexture(kUnitScene, mWaterBehind.Color().id);
     BindTexture(kUnitOpaqueDepth, mWaterBehind.depth.id);
+    BindTexture(kUnitKept, mCausticsHanded ? mLit.colors[1].id : 0);
     glUniform1f(p.Loc("uRain"), params.rain);
     SetWaterUniforms(p, params);
     glUniform1f(p.Loc("uGameTexture"), s.waterGameTexture);

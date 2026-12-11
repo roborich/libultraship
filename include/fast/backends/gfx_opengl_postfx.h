@@ -509,8 +509,10 @@ class PostFxOGL final : public PostFxBackend {
     Target mWorldScene;  // color + depth copy at the world stage
     // Half resolution MRT: lightning, sun and depth, bounce and AO, point light shadows, and window light while any
     Target mLighting;
-    Target mLit;                // The lit opaque world, and the share of its light that reflections leave on top
-    bool mKeptValid = false;    // mLit's share is from this frame
+    Target mLit;             // The lit opaque world, and the share of its light that reflections leave on top
+    bool mKeptValid = false; // mLit's share is from this frame
+    // The opaque composite drew this frame into mLit, which holds the caustics seen through the water from above
+    bool mCausticsHanded = false;
     bool mFloatLight = false;   // The game framebuffer holds this frame's lit world, unclipped
     Target mFog;                // Half resolution: rgb = light scattered by the air, a = transmittance
     Target mMistMap;            // The mist around the camera from above (kMistMapFs), drawn before the fog

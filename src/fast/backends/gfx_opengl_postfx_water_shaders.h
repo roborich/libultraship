@@ -150,6 +150,7 @@ uniform float uCrest;       // World units the highest crest would rise above th
 uniform float uGameTexture; // How much of the game's own water texture shows over the surface
 uniform float uReflectivity;
 uniform float uFogOn;
+uniform sampler2D uKept; // g: the caustics the lit opaque world left to the surface
 
 // The waves: sharp-crested (the exponent of a sine), each shorter and lower than the one before. They tilt and shade
 // the surface without moving it.
@@ -250,50 +251,13 @@ Beneath SeenBeneath(vec3 n, float hitDist, float groundDist) {
     return b;
 }
 
-vec3 GroundAt(ivec2 q) {
-    q = ClampPixel(q);
-    ViewRay ray = RayThrough(vec2(q) + 0.5, texelFetch(uOpaqueDepth, q, 0).r);
-    return uEye + ray.dir * min(ray.dist, 1e5);
-}
-
-// Of two steps from p to the ground beside it, the shorter, which stays on p's surface at an edge
-vec3 GroundStep(vec3 p, ivec2 q, ivec2 side) {
-    vec3 ahead = GroundAt(q + side) - p;
-    vec3 behind = p - GroundAt(q - side);
-    return dot(ahead, ahead) < dot(behind, behind) ? ahead : behind;
-}
-
-// The ground's normal at a pixel, from the depth around it, facing the eye
-vec3 GroundNormal(vec3 p, ivec2 q) {
-    vec3 n = cross(GroundStep(p, q, ivec2(0, 1)), GroundStep(p, q, ivec2(1, 0)));
-    n = length(n) > 1e-6 ? normalize(n) : vec3(0.0, 1.0, 0.0);
-    return dot(n, uEye - p) < 0.0 ? -n : n;
-}
-
-// Caustics on the ground beneath, as strong wherever enough of it shows through the water's color, so the water's
-// depth doesn't dim them; they fade as the water hides the ground
-float CausticsSeen(Beneath b, float cover, float noise) {
-    if (b.sky || !CausticsOn() || uHasSun < 0.5) {
+// Caustics on the ground beneath, which the lit opaque world left to the surface: as strong wherever enough of the
+// ground shows through the water's color, so the water's depth doesn't dim them, fading as the water hides it
+float CausticsSeen(Beneath b, float cover) {
+    if (b.sky || uCausticsHanded < 0.5) {
         return 0.0;
     }
-    int i = WaterAbove(b.ground);
-    if (i < 0) {
-        return 0.0;
-    }
-    // The cheap parts first: most of the rest is skipped where they leave caustics too faint to see
-    float shine = CausticReach(i, b.ground) * smoothstep(0.0, FLOOR_SHOWN, 1.0 - cover);
-    if (shine < 0.01) {
-        return 0.0;
-    }
-    vec3 n = GroundNormal(b.ground, b.pixel);
-    shine *= CausticFacing(n);
-    if (shine < 0.01) {
-        return 0.0;
-    }
-    if (uShadowsValid > 0.5) {
-        shine *= SampleShadow(uShadowMap, b.ground, n, noise);
-    }
-    return shine < 0.01 ? 0.0 : CausticPattern(i, b.ground) * shine;
+    return CausticFromKept(texelFetch(uKept, b.pixel, 0).g) * smoothstep(0.0, FLOOR_SHOWN, 1.0 - cover);
 }
 
 // The water's color in proportion, clear in its strongest channel, which light through it takes on
@@ -412,7 +376,7 @@ void main() {
     vec3 seen = beneath.color * pow(WaterFilter(), vec3(beneath.through / (uClarity * ABSORB_LENGTH)));
     float cover = beneath.sky ? 1.0 : 1.0 - pow(1.0 - min(vTint.a, 0.95), beneath.through / uClarity);
     vec3 color = mix(seen, WaterBody(n, height, dir, sunVis), cover);
-    color *= max(1.0 + CausticsSeen(beneath, cover, noise), 0.0);
+    color *= max(1.0 + CausticsSeen(beneath, cover), 0.0);
     if (uGameTexture > 0.0) {
         vec4 game = GameTexture(PlaneUvHere(), hitPos.xz);
         color = mix(color, game.rgb, game.a * uGameTexture);
