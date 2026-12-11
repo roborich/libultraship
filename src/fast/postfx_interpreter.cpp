@@ -239,6 +239,9 @@ void InterpreterPostFx::EndOpaqueWorld(const PostFxParams* params) {
         mBackend->ApplyPostFx(GameFb(), frame);
         BeginTranslucentDepth(frame);
     }
+    // Under water the lit opaque world was seen through the water just now; what the translucent world draws over it
+    // takes the game's fog in its place, each draw by its own distance
+    mGameFog = params->settings.gameFog != 0;
 }
 
 // Translucent surfaces that hide most of what is behind them may not write depth, so while the translucent world
@@ -330,6 +333,11 @@ void InterpreterPostFx::DrawGrass(const PostFxParams* params) {
     mGroundMapped = false;
 }
 
+// The game's own fog, which the water's own color stands in for over the opaque world under water
+static bool GameFogShows(const PostFxParams& params) {
+    return params.settings.gameFog && !PostFxWantsUnderwater(params);
+}
+
 void InterpreterPostFx::BeginWorld(const PostFxParams* params) {
     EndGBuffer();
     EndTranslucentDepth();
@@ -343,7 +351,7 @@ void InterpreterPostFx::BeginWorld(const PostFxParams* params) {
     mSway.BeginWorld(*params, mBackend->PostFxTime());
     mWater.BeginWorld(*params, eye, mCaps.effects && mBackend->CanDrawPostFxWater());
     mWorldParams = params;
-    mGameFog = params->settings.gameFog != 0;
+    mGameFog = GameFogShows(*params);
     mSceneFogMul = mGfx.mRsp->fog_mul;
     mSceneFogOffset = mGfx.mRsp->fog_offset;
     mWorldCount++;
@@ -443,8 +451,9 @@ bool InterpreterPostFx::BuildFrame(int stage, const PostFxParams* params, PostFx
     }
 
     // Without the game's fog nothing the post-fx draw or relight is fogged either
-    frame.fogMul = params->settings.gameFog ? mGfx.mRsp->fog_mul : 0.0f;
-    frame.fogOffset = params->settings.gameFog ? mGfx.mRsp->fog_offset : 0.0f;
+    bool gameFog = GameFogShows(*params);
+    frame.fogMul = gameFog ? mGfx.mRsp->fog_mul : 0.0f;
+    frame.fogOffset = gameFog ? mGfx.mRsp->fog_offset : 0.0f;
     frame.fogColor[0] = rdp->fog_color.r / 255.0f;
     frame.fogColor[1] = rdp->fog_color.g / 255.0f;
     frame.fogColor[2] = rdp->fog_color.b / 255.0f;

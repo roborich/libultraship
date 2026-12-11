@@ -226,6 +226,7 @@ uniform float uHalo;           // Glow around local lights
 uniform float uMistHalo;       // ...and how much more of it the mist around them adds
 uniform float uHaze;           // How hazy the air is, which the sun lights into shafts: 0 for haze off
 uniform float uPointStrength;  // The local lights' strength setting
+uniform float uShafts;         // Under water, how brightly the sun shows in shafts through the waves, 0 for none
 
 out vec4 fragColor;
 
@@ -654,6 +655,56 @@ vec4 MarchAir(vec3 dir, vec2 air, float noise, float atlasTexel) {
     return MarchStretch(acc, dir, farHaze, FAR_HAZE_STEPS, true, noise, ambient, sunLight, atlasTexel);
 }
 
+// Sun light under water: it comes down steeper than above, bent by the surface, and the waves gather it into shafts that
+// sway as they move. Each point in the water gets the light that entered the surface above it toward the sun, dimmed by
+// the water on its way down and on its way to the eye.
+const int SHAFT_STEPS = 16;
+const float SHAFT_REACH = 1200.0;   // How far along a ray the shafts are marched
+const float SHAFT_SCATTER = 3.0;    // Of how quickly the water hides things, how much of the sun's light it scatters
+const float SHAFT_ONWARD = 0.25;    // Water scatters light mostly onward
+const float SHAFT_WIDTH = 0.6;      // Of the longest wave, how wide the shafts run
+const float SHAFT_GAPS = 0.45;      // Of the waves' gathering, how much leaves dark water between the shafts
+
+// The way sun light runs under water, up toward where it came in
+vec3 SunUnderWater() {
+    return -refract(-uLightDir, vec3(0.0, 1.0, 0.0), 1.0 / 1.33);
+}
+
+// How much of the sun's light the waves gather where it came through the surface at xz: broad, slowly swaying shafts
+float ShaftPattern(vec2 xz, float k) {
+    vec2 p = xz * k * SHAFT_WIDTH;
+    float drift = uWaveTime * 0.15;
+    float n = ValueNoise(p + vec2(drift, -0.6 * drift)) * 0.65 + ValueNoise(p * 2.3 + vec2(-drift, 0.8 * drift)) * 0.35;
+    float shaft = smoothstep(SHAFT_GAPS, 0.85, n);
+    return shaft * shaft * 3.0;
+}
+
+vec4 WaterShafts(vec3 dir, float dist, int plane, float noise, float atlasTexel) {
+    vec3 l = SunUnderWater();
+    if (uHasSun < 0.5 || uLightDir.y <= 0.0 || l.y <= 0.0) {
+        return vec4(0.0, 0.0, 0.0, 1.0);
+    }
+    vec3 sigma = WaterExtinction();
+    float clearest = min(sigma.r, min(sigma.g, sigma.b));
+    float end = min(dist, SHAFT_REACH);
+    float k = uWaterWaves[plane].y;
+    vec3 light = uLightColor * ShaftPhase(dir, l, SHAFT_ONWARD) * clearest * SHAFT_SCATTER * uShafts;
+    vec3 total = vec3(0.0);
+    float prev = 0.0;
+    for (int i = 0; i < SHAFT_STEPS; i++) {
+        // Crowded toward the eye, where the shafts are sharpest
+        float next = end * pow(float(i + 1) / float(SHAFT_STEPS), 2.0);
+        float t = mix(prev, next, noise);
+        vec3 p = uEye + dir * t;
+        float depth = max(uWaterY[plane] - p.y, 0.0);
+        vec2 entry = p.xz + l.xz * (depth / l.y);
+        float shaft = ShaftPattern(entry, k) * SunShadowTap(p, 0.0, atlasTexel);
+        total += exp(-sigma * (depth / l.y + t)) * shaft * (next - prev);
+        prev = next;
+    }
+    return vec4(light * total, 1.0);
+}
+
 // a in front of b along the ray
 vec4 InFront(vec4 a, vec4 b) {
     return vec4(b.rgb * a.a + a.rgb, a.a * b.a);
@@ -670,6 +721,14 @@ void main() {
     float noise = FrameNoise(gl_FragCoord.xy);
     float atlasTexel = 1.0 / float(textureSize(uShadowMap, 0).x);
     // The depth buffer holds the ground beneath the water, but light only scatters in the air above it
+    // Under water only the sun's shafts light it: what lies past its surface shows through the surface drawn over it
+    int eyeWater = uUnderwater > 0.5 ? EyeWater() : -1;
+    if (eyeWater >= 0) {
+        if (uShafts > 0.0) {
+            fragColor = WaterShafts(ray.dir, min(ray.dist, WaterExit(ray.dir, ray.dist)), eyeWater, noise, atlasTexel);
+        }
+        return;
+    }
     int plane;
     ray.dist = WaterDistance(ray.dir, ray.dist, plane);
     vec2 air = vec2(WaterExit(ray.dir, ray.dist), ray.dist);

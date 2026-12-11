@@ -1251,13 +1251,27 @@ vec3 LightSourcesView(vec3 lit, float depth, vec4 pos) {
 }
 #endif
 
+// The opaque world as seen from under water, where it lies in the water the eye is in. What lies past the water's
+// surface shows through the surface drawn over it later, which carries the water in front of it.
+vec3 InWaterSeen(vec3 color, float depth) {
+    if (uUnderwater < 0.5) {
+        return color;
+    }
+    ViewRay ray = RayThrough(gl_FragCoord.xy, depth);
+    return WaterExit(ray.dir, ray.dist) < ray.dist ? color : ThroughWater(color, ray.dir, ray.dist);
+}
+
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
     vec3 color = texelFetch(uSceneColor, p, 0).rgb;
     float depth = texelFetch(uSceneDepth, p, 0).r;
     outKept = vec4(0.0, CausticToKept(0.0), 0.0, 0.0);
-    if ((IsSky(depth) && uDebugView == DEBUG_NONE) || OutsideViewport(gl_FragCoord.xy)) {
+    if (OutsideViewport(gl_FragCoord.xy)) {
         fragColor = vec4(color, 1.0);
+        return;
+    }
+    if (IsSky(depth) && uDebugView == DEBUG_NONE) {
+        fragColor = vec4(InWaterSeen(color, depth), 1.0);
         return;
     }
 
@@ -1319,6 +1333,9 @@ void main() {
     result += indirect;
     float kept = Luma(color * glow + specular) / max(Luma(base + added + indirect), 1e-4);
     outKept = vec4(clamp(kept, 0.0, 1.0), CausticToKept(handedCaustic), 0.0, 0.0);
+    if (uDebugView == DEBUG_NONE) {
+        result = InWaterSeen(result, depth);
+    }
 #ifdef LIGHT_SOURCES_VIEW
     fragColor = vec4(LightSourcesView(result, depth, pos), 1.0);
 #else
@@ -1469,6 +1486,53 @@ float WaterExit(vec3 dir, float limit) {
         }
     }
     return 0.0;
+}
+
+// While the view under water is drawn (uUnderwater), the water the eye is in fades what lies in it toward its own color,
+// the game's fog color under water: each color the more quickly the less of it the water's has
+uniform float uUnderwater;
+uniform vec3 uWaterColor;
+uniform float uWaterHalfway; // World units of water that hide half of what lies past them, in its clearest color
+
+const float WATER_DEPTH_DIM = 0.3; // Of how quickly the water hides its clearest color, how quickly its light dims with depth
+
+// The water box the eye is under, -1 if none
+int EyeWater() {
+    for (int i = 0; i < 16; i++) {
+        if (i >= uNumWater) {
+            break;
+        }
+        vec4 r = uWaterRect[i];
+        if (uEye.y < uWaterY[i] && uEye.x >= r.x && uEye.x <= r.z && uEye.z >= r.y && uEye.z <= r.w) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// How quickly the water hides each color, per world unit
+vec3 WaterExtinction() {
+    vec3 shade = clamp(uWaterColor / max(Peak(uWaterColor), 1e-3), 0.25, 1.0);
+    return vec3(0.6931 / max(uWaterHalfway, 1.0)) / shade;
+}
+
+// The light the water scatters toward the eye along dist of a ray that starts depth below its surface. Its light dims
+// with depth, so it glows brighter looking up toward the surface and darker looking down.
+vec3 WaterGlow(vec3 dir, float dist, float depth) {
+    vec3 sigma = WaterExtinction();
+    float dim = min(sigma.r, min(sigma.g, sigma.b)) * WATER_DEPTH_DIM;
+    vec3 rate = sigma - dim * dir.y;
+    return uWaterColor * exp(-dim * max(depth, 0.0)) * sigma / rate * (1.0 - exp(-rate * dist));
+}
+
+// What lies dist along a view ray, seen through the water the eye is in, as far as the ray stays in it
+vec3 ThroughWater(vec3 color, vec3 dir, float dist) {
+    int i = uUnderwater > 0.5 ? EyeWater() : -1;
+    if (i < 0) {
+        return color;
+    }
+    float d = min(dist, WaterExit(dir, dist));
+    return color * exp(-WaterExtinction() * d) + WaterGlow(dir, d, uWaterY[i] - uEye.y);
 }
 
 const float NO_WATER = 1e6;

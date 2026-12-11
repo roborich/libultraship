@@ -21,7 +21,8 @@ void PostFxWaterCapture::BeginWorld(const PostFxParams& params, const float eye[
     }
     mNumPlanes = std::clamp(params.numWaterPlanes, 0, POSTFX_MAX_WATER_PLANES);
     std::copy(params.waterPlanes, params.waterPlanes + mNumPlanes, mPlanes);
-    mEyeY = eye[1];
+    std::copy(eye, eye + 3, mEye);
+    mFromBelow = PostFxWantsUnderwater(params);
     ClearRun();
 }
 
@@ -68,7 +69,8 @@ bool PostFxWaterCapture::Matches(const float v1[3], const float v2[3], const flo
     } else if (mTextures.count(texture) == 0) {
         return false;
     }
-    if (mEyeY < mPlanes[plane].y) {
+    // Water above the eye is only drawn from the water beneath it
+    if (mEye[1] < mPlanes[plane].y && !(mFromBelow && PostFxUnderPlane(mPlanes[plane], mEye))) {
         return false;
     }
     waveScale = PostFxWaveScale(mPlanes[plane]);

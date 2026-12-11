@@ -336,15 +336,31 @@ void PostFxOGL::DrawWaterBatch(Program& p, const PostFxSettings& s, const PostFx
     glDrawArrays(GL_TRIANGLES, (GLint)batch.firstVert, (GLsizei)batch.vertCount);
 }
 
-// Compiles the program and makes the buffers the first time, putting back the game's GL state they bind over
+// Compiles the programs and makes the buffers the first time, putting back the game's GL state they bind over
 bool PostFxOGL::CanDrawPostFxWater() {
-    if (!mWaterProgram.compiled || mWaterVao == 0) {
+    if (!mWaterProgram.compiled || !mWaterBelowProgram.compiled || mWaterVao == 0) {
         SavedState saved = SaveState();
         Ready(mWaterProgram);
+        Ready(mWaterBelowProgram);
         EnsureWaterBuffers();
         RestoreState(saved);
     }
     return mWaterProgram.id != 0 && mWaterVao != 0;
+}
+
+// Whether any of a run's water lies above the eye, which then sees it from the water beneath: the capture only keeps
+// such water while the view under water is drawn
+static bool AnyAboveEye(const PostFxFrame& frame, const PostFxWaterRun& run) {
+    return std::any_of(run.verts, run.verts + run.vertCount,
+                       [&](const PostFxWaterVertex& v) { return v.world[1] > frame.eye[1]; });
+}
+
+// The run's triangles on one side of the eye, which the program's vertex shader picks
+void PostFxOGL::DrawWaterSide(Program& p, const PostFxFrame& frame, const PostFxWaterRun& run) {
+    SetWaterSurfaceUniforms(p, frame);
+    for (size_t i = 0; i < run.batchCount; i++) {
+        DrawWaterBatch(p, frame.params->settings, run.batches[i]);
+    }
 }
 
 // Drawn depth tested into the game framebuffer, where the game would have drawn its water, writing its depth so what
@@ -369,12 +385,12 @@ void PostFxOGL::DrawPostFxWater(int fbId, const PostFxFrame& frame, const PostFx
         ColorMasks masks = SaveColorMasks();
         glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         glColorMaski(kTranslucentDepthBuffer, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-        SetWaterSurfaceUniforms(p, frame);
         glBindVertexArray(mWaterVao);
         glBindSampler(kUnitWaterTex0, mWaterSampler);
         glBindSampler(kUnitWaterTex1, mWaterSampler);
-        for (size_t i = 0; i < run.batchCount; i++) {
-            DrawWaterBatch(p, frame.params->settings, run.batches[i]);
+        DrawWaterSide(p, frame, run);
+        if (AnyAboveEye(frame, run) && Ready(mWaterBelowProgram)) {
+            DrawWaterSide(mWaterBelowProgram, frame, run);
         }
         glBindSampler(kUnitWaterTex0, 0);
         glBindSampler(kUnitWaterTex1, 0);
@@ -385,6 +401,56 @@ void PostFxOGL::DrawPostFxWater(int fbId, const PostFxFrame& frame, const PostFx
     // Turning blending off turned it off for the translucent world's view depth too, which the game's cached blend
     // state won't turn back on
     KeepTranslucentDepthBlend();
+}
+
+namespace {
+
+// The height of the water's surface over the eye, if it is under water (as kPreludeWater's EyeWater finds it)
+bool EyeWaterY(const PostFxFrame& frame, float& y) {
+    const PostFxParams& params = *frame.params;
+    for (int i = 0; i < std::clamp(params.numWaterPlanes, 0, POSTFX_MAX_WATER_PLANES); i++) {
+        if (PostFxUnderPlane(params.waterPlanes[i], frame.eye)) {
+            y = params.waterPlanes[i].y;
+            return true;
+        }
+    }
+    return false;
+}
+
+// The light the water holds around the specks, which they catch: its own glow, and the sun from above
+void SpeckLight(const PostFxParams& params, float out[3]) {
+    constexpr float kBrightness = 0.7f;
+    constexpr float kSunShare = 0.5f;
+    float sun = params.hasSun ? std::max(params.lightDir[1], 0.0f) * kSunShare : 0.0f;
+    for (int i = 0; i < 3; i++) {
+        out[i] = (params.underwater.color[i] + params.lightColor[i] * sun) * kBrightness;
+    }
+}
+
+} // namespace
+
+// Specks drifting in the water around the eye, added to dest: kSpeckGrid^3 soft dots, of which the vertex shader keeps
+// those in the water near the eye
+void PostFxOGL::DrawSpecks(const PostFxFrame& frame, float amount, const Target& dest) {
+    float surfaceY;
+    if (!EyeWaterY(frame, surfaceY)) {
+        return;
+    }
+    Program& p = mSpecksProgram;
+    BindTexture(kUnitFrontDepth, FrontDepth());
+    SetViewUniforms(p, frame);
+    SetWaterUniforms(p, *frame.params);
+    float light[3];
+    SpeckLight(*frame.params, light);
+    glUniform1f(p.Loc("uSpecks"), amount);
+    glUniform1f(p.Loc("uSurfaceY"), surfaceY);
+    glUniform2f(p.Loc("uViewportSize"), (float)frame.viewport[2], (float)frame.viewport[3]);
+    glUniform3fv(p.Loc("uSpeckLight"), 1, light);
+    BindFullscreen(dest.fbo, mWidth, mHeight);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE);
+    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, kSpeckGrid * kSpeckGrid * kSpeckGrid);
+    glDisable(GL_BLEND);
 }
 
 } // namespace Fast

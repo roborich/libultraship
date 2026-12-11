@@ -139,12 +139,17 @@ typedef struct PostFxSettings {
     float aoRadius; // World units
     float bounceStrength;
     float waterReflectivity;
-    float waveHeight;       // World units from a wave's trough to its crest on open water
-    float waveSpeed;        // How fast the waves and caustics move, 1 for their natural pace, 0 for still
-    float waterClarity;     // World units of water a view sees through before the water's own color hides it
-    float waterCaustics;    // How strongly caustics show on the ground beneath the water, 0 for none
-    float causticShore;     // World units of depth over which caustics grow from none at the waterline
-    float waterGameTexture; // How much of the game's own water texture shows over the surface, 0 for none
+    float waveHeight;           // World units from a wave's trough to its crest on open water
+    float waveSpeed;            // How fast the waves and caustics move, 1 for their natural pace, 0 for still
+    float waterClarity;         // World units of water a view sees through before the water's own color hides it
+    float waterCaustics;        // How strongly caustics show on the ground beneath the water, 0 for none
+    float causticShore;         // World units of depth over which caustics grow from none at the waterline
+    float waterGameTexture;     // How much of the game's own water texture shows over the surface, 0 for none
+    uint8_t underwater;         // Seen from under the water, it fills the view with its color and its surface lets the
+                                // world above show through a circle overhead
+    float underwaterVisibility; // How far the view reaches through it, relative to the game's own fog under water
+    float underwaterShafts;     // How brightly sun light through the waves shows in it, 0 for none
+    float underwaterSpecks;     // How many specks drift in it, catching the light, 0 for none
     float hazeStrength;
     float dofStrength;
     float dofFocusRange; // World units around the focus distance kept sharp
@@ -288,6 +293,13 @@ typedef struct PostFxStir {
     float bladeTo[2][3];
 } PostFxStir;
 
+// The camera under water, by the game's own test, which then lights the scene with the water's light setting
+typedef struct PostFxUnderwater {
+    uint8_t on;
+    float color[3];   // That light setting's fog color, which the water fades what lies in it toward
+    float fogHalfway; // World units ahead at which that setting's fog covers half of what lies there
+} PostFxUnderwater;
+
 typedef struct PostFxParams {
     // Mtx* used for the main camera's projection and viewing matrices this frame. Resolved through the frame
     // interpolation replacements so the post passes match the geometry exactly.
@@ -326,6 +338,7 @@ typedef struct PostFxParams {
 
     int32_t numWaterPlanes;
     PostFxWaterPlane waterPlanes[POSTFX_MAX_WATER_PLANES];
+    PostFxUnderwater underwater;
 
     int32_t numPointLights;
     PostFxPointLight pointLights[POSTFX_MAX_POINT_LIGHTS];

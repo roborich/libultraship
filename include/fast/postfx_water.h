@@ -9,7 +9,8 @@ namespace Fast {
 
 // The game's water surfaces, which post-fx draws itself. The game draws each as a few large translucent room
 // triangles lying flat on a water box's surface. This finds them as they are drawn and gathers each run of them, which
-// the backend draws its own surface over in their place. Water seen from below is left to the game.
+// the backend draws its own surface over in their place. Water seen from below is left to the game, but for the water
+// the eye is in while the view under water is drawn.
 class PostFxWaterCapture {
   public:
     // drawable: whether the backend can draw the water in the game's place
@@ -34,7 +35,8 @@ class PostFxWaterCapture {
     int PlaneAtLevel(float y, float x, float z, bool& inside) const;
 
     bool mOn = false;
-    float mEyeY = 0.0f;
+    bool mFromBelow = false; // The view under water is drawn
+    float mEye[3] = {};
     int mNumPlanes = 0;
     PostFxWaterPlane mPlanes[POSTFX_MAX_WATER_PLANES] = {};
     // Textures of the triangles found on a box. Kept from world to world, since the triangles past a box may come

@@ -263,6 +263,7 @@ class PostFxOGL final : public PostFxBackend {
     void SetPlannedWindows(Program& p, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
     Program& OpaqueCompositeProgram(const PostFxSettings& s);
     void SetWaterUniforms(Program& p, const PostFxParams& params);
+    void SetUnderwaterUniforms(Program& p, const PostFxParams& params);
     void BindTexture(int unit, GLuint texture);
     void BindFullscreen(GLuint fbo, int width, int height);
     void DrawFullscreen(GLuint fbo, int width, int height);
@@ -322,6 +323,8 @@ class PostFxOGL final : public PostFxBackend {
     void UploadWaterRun(const PostFxWaterRun& run);
     void SetWaterSurfaceUniforms(Program& p, const PostFxFrame& frame);
     void DrawWaterBatch(Program& p, const PostFxSettings& s, const PostFxWaterBatch& batch);
+    void DrawWaterSide(Program& p, const PostFxFrame& frame, const PostFxWaterRun& run);
+    void DrawSpecks(const PostFxFrame& frame, float amount, const Target& dest);
     // Grass and moss grown from the ground map, in gfx_opengl_postfx_grass.cpp
     bool EnsureGroundTargets();
     bool DrawGrassCorners(const PostFxFrame& frame);
@@ -478,7 +481,9 @@ class PostFxOGL final : public PostFxBackend {
     Program mFxaaProgram;
     Program mSharpenProgram;
     Program mWaterProgram;
-    std::array<Program*, 42> mPrograms;
+    Program mWaterBelowProgram; // The water's surface seen from the water beneath it
+    Program mSpecksProgram;
+    std::array<Program*, 44> mPrograms;
 
     GLuint mVao = 0;
     Texture mNoise;

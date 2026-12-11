@@ -1,9 +1,10 @@
 #pragma once
 
-// GLSL for the water surfaces post-fx draws in place of the game's, seen from above. The surface lies where the game's
+// GLSL for the water surfaces post-fx draws in place of the game's. The surface lies where the game's
 // own does, and one set of waves, from swells down to ripples, tilts and shades it. The water takes its color from the
 // game's, absorbing the light through it with depth, and shows the ground beneath (lit by caustics in the opaque
-// stage), bent by the waves, and the scene and sky in reflection.
+// stage), bent by the waves, and the scene and sky in reflection. From the water beneath, the world above shows through
+// a circle overhead, and past it the surface mirrors the water.
 
 namespace Fast::PostFxShaders {
 
@@ -100,6 +101,7 @@ in vec2 aUv1;
 in vec4 aShade;
 in float aLod;
 uniform mat4 uViewProj;
+uniform vec3 uEye;
 out vec3 vWorld;
 out vec4 vTint;
 out vec2 vGameUv0;
@@ -123,8 +125,23 @@ vec4 WaterTint() {
 }
 
 void main() {
+    // Drawn twice, by a program for the surfaces seen from above and one for those seen from below, each passing over
+    // the other's triangles: a flat triangle lies on one side of the eye
+#ifdef FROM_BELOW
+    bool seen = aPos.y > uEye.y;
+#else
+    bool seen = aPos.y <= uEye.y;
+#endif
+    if (!seen) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        return;
+    }
     vWorld = aPos;
+#ifdef FROM_BELOW
+    vTint = vec4(0.0);
+#else
     vTint = WaterTint();
+#endif
     vGameUv0 = aUv;
     vGameUv1 = aUv1;
     vShade = aShade;
@@ -355,6 +372,64 @@ vec4 GameTexture(PlaneUv m, vec2 xz) {
     return Combine(t0, t1, vShade, vLod);
 }
 
+#ifdef FROM_BELOW
+const float WATER_IOR = 1.33;
+const float SUN_THROUGH = 4.0; // How bright the sun shows through the surface from below
+const float BELOW_SHADE = 6.0; // How much the mirrored water lightens on slopes turned toward the sun, and darkens away
+
+// The water's own glow, mirrored by the surface: lighter and darker in ripples, as the waves turn toward the sun or away
+vec3 MirroredGlow(vec3 dir, vec3 n) {
+    vec3 mirrored = reflect(dir, -n);
+    mirrored.y = -abs(mirrored.y);
+    vec2 side = uHasSun > 0.5 && length(uLightDir.xz) > 0.01 ? normalize(uLightDir.xz) : vec2(0.6, 0.8);
+    float shade = max(1.0 + dot(n.xz, side) * BELOW_SHADE, 0.3);
+    return WaterGlow(mirrored, NO_SURFACE, 0.0) * shade;
+}
+
+// The world above, seen through the surface along exitDir as the view leaves the water, with the sun where it lies along
+// it. The world above was drawn before the water, so it is found on screen where the bent view would see it.
+vec3 SeenAbove(vec3 hitPos, vec3 exitDir, float hitDist, float groundDist, float sunVis) {
+    vec3 sun = uHasSun > 0.5 ? uLightColor * pow(max(dot(exitDir, uLightDir), 0.0), 800.0) * SUN_THROUGH * sunVis
+                             : vec3(0.0);
+    if (groundDist >= NO_SURFACE) {
+        return SkySeen(exitDir) + sun;
+    }
+    vec4 sp = Project(hitPos + exitDir * (groundDist - hitDist));
+    vec2 uv = (sp.xy - uViewport.xy) / uViewport.zw;
+    vec2 pix = gl_FragCoord.xy;
+    // Where it lands off screen, or on what stands in front of the surface, the view is taken as straight
+    if (sp.w > 0.0 && all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0))) &&
+        GroundDistance(sp.xy) > hitDist) {
+        pix = sp.xy;
+    }
+    ivec2 q = ClampPixel(ivec2(pix));
+    return IsSky(texelFetch(uOpaqueDepth, q, 0).r) ? SkySeen(exitDir) + sun : texelFetch(uSceneColor, q, 0).rgb;
+}
+
+// The surface seen from the water beneath it. In the circle overhead where the view still leaves the water, the world
+// above shows through, bent by the waves; toward its edge, and past it, the surface mirrors the water, which glows with
+// its own light. The water between the eye and the surface lies over it all.
+void main() {
+    vec3 toSurface = vWorld - uEye;
+    float hitDist = length(toSurface);
+    vec3 dir = toSurface / hitDist;
+    float footprint = max(length(dFdx(vWorld.xz)), length(dFdy(vWorld.xz)));
+    float height;
+    vec3 n = WaveNormal(vWorld.xz, 1.0, footprint, height);
+    vec3 color = MirroredGlow(dir, n);
+    vec3 exitDir = refract(dir, -n, WATER_IOR);
+    if (dot(exitDir, exitDir) > 1e-6) {
+        float mirror = 0.02 + 0.98 * FresnelWeight(dot(exitDir, n));
+        float sunVis = uHasSun > 0.5 && uShadowsValid > 0.5
+                           ? SampleShadow(uShadowMap, vWorld, vec3(0.0, 1.0, 0.0), FrameNoise(gl_FragCoord.xy))
+                           : 1.0;
+        vec3 above = SeenAbove(vWorld, exitDir, hitDist, GroundDistance(gl_FragCoord.xy), sunVis);
+        color = mix(above, color, mirror);
+    }
+    color = ThroughWater(color, dir, hitDist);
+    fragColor = vec4(uDebugView == DEBUG_WATER ? vec3(0.0, 0.0, 1.0) : color, 1.0);
+}
+#else
 // The surface seen from above: the ground beneath through the water, the water's own color, the scene and sky in
 // reflection, and the sun's glint
 void main() {
@@ -396,6 +471,88 @@ void main() {
         color = mix(color, uFogColor, FogFactor(hitPos));
     }
     fragColor = vec4(uDebugView == DEBUG_WATER ? vec3(cover, amount, 0.0) : color, 1.0);
+}
+#endif
+)";
+
+// Specks drifting in the water the eye is in, catching its light: one in some of the cells of a grid around the eye
+// that the water carries along, each drawn as a soft dot facing the eye, no smaller than about a pixel. SPECK_GRID is
+// defined by the backend, which draws SPECK_GRID^3 instances.
+static const char* kSpecksVs = R"(
+uniform mat4 uViewProj;
+uniform vec3 uEye;
+uniform float uTime;
+uniform float uSpecks;     // Share of the cells that hold one
+uniform float uSurfaceY;   // The water's surface over the eye: none show above it
+uniform vec2 uViewportSize;
+out vec2 vCorner;
+out float vDist;
+out float vShine;
+
+const float SPECK_CELL = 24.0;                 // World units between neighbouring cells
+const float SPECK_RANGE = 240.0;               // How far from the eye they show
+const float SPECK_NEAR = 20.0;                 // ...and within how far they fade out, too close to see
+const float SPECK_RADIUS = 0.35;               // World units
+const float SPECK_MIN_PIXELS = 0.7;            // Smaller ones grow to this radius and dim to match
+const vec3 SPECK_DRIFT = vec3(2.0, 0.6, -1.4); // World units a second the water carries them
+
+vec3 Hash33(vec3 p) {
+    p = vec3(dot(p, vec3(127.1, 311.7, 74.7)), dot(p, vec3(269.5, 183.3, 246.1)), dot(p, vec3(113.5, 271.9, 124.6)));
+    return fract(sin(p) * 43758.5453);
+}
+
+void main() {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    int id = gl_InstanceID;
+    vec3 index = vec3(id % SPECK_GRID, (id / SPECK_GRID) % SPECK_GRID, id / (SPECK_GRID * SPECK_GRID));
+    vec3 origin = (uEye - SPECK_DRIFT * uTime) / SPECK_CELL; // The eye in the drifting grid, in cells
+    vec3 cell = floor(origin) + index - float(SPECK_GRID / 2);
+    vec3 h = Hash33(cell);
+    vec3 wobble = sin(uTime * (0.3 + h * 0.4) + h.zxy * 6.2832) * 0.08;
+    vec3 rel = (cell + 0.2 + 0.6 * h.yzx + wobble - origin) * SPECK_CELL;
+    vec3 world = uEye + rel;
+    float dist = length(rel);
+    if (h.x >= uSpecks || dist > SPECK_RANGE || dist < SPECK_NEAR * 0.25 || world.y > uSurfaceY) {
+        return;
+    }
+    vec3 dir = rel / dist;
+    vec3 right = normalize(cross(dir, abs(dir.y) > 0.99 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0)));
+    vec3 up = cross(right, dir);
+    // How many pixels its radius spans, from where its center and its edge land
+    vec4 c0 = uViewProj * vec4(world, 1.0);
+    vec4 c1 = uViewProj * vec4(world + up * SPECK_RADIUS, 1.0);
+    if (c0.w <= 0.0) {
+        return;
+    }
+    float pixels = length((c1.xy / c1.w - c0.xy / c0.w) * uViewportSize * 0.5);
+    float grow = max(1.0, SPECK_MIN_PIXELS / max(pixels, 1e-4));
+    // Corners at twice the radius, where the dot has faded out
+    vec2 corner = vec2((gl_VertexID & 1) != 0 ? 1.0 : -1.0, (gl_VertexID & 2) != 0 ? 1.0 : -1.0);
+    vCorner = corner;
+    vDist = dist;
+    float twinkle = 0.6 + 0.4 * sin(uTime * (1.5 + h.z * 2.0) + h.y * 6.2832);
+    vShine = twinkle * smoothstep(SPECK_NEAR * 0.25, SPECK_NEAR, dist) / (grow * grow);
+    vec3 pos = world + (right * corner.x + up * corner.y) * SPECK_RADIUS * grow * 2.0;
+    gl_Position = uViewProj * vec4(pos, 1.0);
+}
+)";
+
+static const char* kSpecksFs = R"(
+in vec2 vCorner;
+in float vDist;
+in float vShine;
+uniform sampler2D uFrontDepth;
+uniform vec3 uSpeckLight; // The light in the water around them
+
+out vec4 fragColor;
+
+void main() {
+    // Hidden by what stands nearer, and seen through the water in front of it
+    ivec2 p = ClampPixel(ivec2(gl_FragCoord.xy));
+    float sceneDist = RayThrough(gl_FragCoord.xy, texelFetch(uFrontDepth, p, 0).r).dist;
+    float shown = vDist < sceneDist ? 1.0 : 0.0;
+    float glow = exp(-4.0 * dot(vCorner, vCorner)) * vShine * shown;
+    fragColor = vec4(uSpeckLight * exp(-WaterExtinction() * vDist) * glow, 0.0);
 }
 )";
 

@@ -380,6 +380,17 @@ inline bool PostFxWantsCaustics(const PostFxParams& p) {
     return PostFxWantsWater(p) && p.settings.waterCaustics > 0.0f && p.hasSun;
 }
 
+// Whether the camera is under water and the view through it is drawn: the water's color and specks fill it, sun
+// shafts cross it, and its surface overhead is drawn from below
+inline bool PostFxWantsUnderwater(const PostFxParams& p) {
+    return p.settings.underwater && p.underwater.on && p.numWaterPlanes > 0;
+}
+
+// Whether a point lies in the water under a water box's surface
+inline bool PostFxUnderPlane(const PostFxWaterPlane& p, const float pos[3]) {
+    return pos[1] < p.y && pos[0] >= p.minX && pos[0] <= p.maxX && pos[2] >= p.minZ && pos[2] <= p.maxZ;
+}
+
 // How big a water box's waves are, from 1 on open water down to a floor on small pools, which have shorter and lower
 // waves, so calmer
 inline float PostFxWaveScale(const PostFxWaterPlane& p) {
