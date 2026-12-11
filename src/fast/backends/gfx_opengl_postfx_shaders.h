@@ -1439,13 +1439,16 @@ float CausticLight(vec3 pos, vec3 n, out bool handed) {
     return shine < 0.01 ? 0.0 : CausticPattern(i, pos) * shine;
 }
 
-// Caustics as the kept target holds them, a change to the light of -1 to 3
+// Caustics as the kept target's 8 bits hold them, a change to the light of -1 to about 3. No change at all is a level
+// they hold exactly.
+const float CAUSTIC_KEPT_SCALE = 64.0 / 255.0;
+
 float CausticToKept(float c) {
-    return clamp((c + 1.0) * 0.25, 0.0, 1.0);
+    return clamp((c + 1.0) * CAUSTIC_KEPT_SCALE, 0.0, 1.0);
 }
 
 float CausticFromKept(float kept) {
-    return kept * 4.0 - 1.0;
+    return kept / CAUSTIC_KEPT_SCALE - 1.0;
 }
 
 // How far along a view ray the nearest water surface lies, if nearer than limit, and which one; limit and -1 if none.
@@ -1498,16 +1501,7 @@ const float WATER_DEPTH_DIM = 0.3; // Of how quickly the water hides its cleares
 
 // The water box the eye is under, -1 if none
 int EyeWater() {
-    for (int i = 0; i < 16; i++) {
-        if (i >= uNumWater) {
-            break;
-        }
-        vec4 r = uWaterRect[i];
-        if (uEye.y < uWaterY[i] && uEye.x >= r.x && uEye.x <= r.z && uEye.z >= r.y && uEye.z <= r.w) {
-            return i;
-        }
-    }
-    return -1;
+    return WaterAbove(uEye);
 }
 
 // How quickly the water hides each color, per world unit

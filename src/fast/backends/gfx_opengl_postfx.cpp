@@ -612,7 +612,10 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
     bool localLights = s.pointLights && frame.numPointLights > 0;
     float mist = s.groundMist ? s.mistDensity : 0.0f;
     float coverAmount = s.groundCover ? std::clamp(s.coverAmount, 0.0f, 1.0f) : 0.0f;
-    float halo = s.lightHalos && localLights ? s.haloStrength : 0.0f;
+    // Under water only the sun's shafts light the water: the air's light, the halos around local lights included, is
+    // seen through its surface, drawn over it
+    bool underwater = PostFxWantsUnderwater(params);
+    float halo = s.lightHalos && localLights && !underwater ? s.haloStrength : 0.0f;
 
     PostFxWorldPlan plan{};
     plan.wet = PostFxWantsRainMap(params) || WantsShoreWetness(params) || s.debugView == POSTFX_DEBUG_WETNESS;
@@ -625,12 +628,12 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
     plan.mistHalo = s.lightHalos && localLights && plan.mist > 0.0f ? s.haloStrength * kMistHalo : 0.0f;
     plan.beams = s.beams && s.beamStrength > 0.0f && frame.numBeams > 0;
     plan.windowShafts = windowMapsValid && s.windowShaftStrength > 0.0f;
-    bool underwater = PostFxWantsUnderwater(params);
     plan.waterShafts = underwater && params.hasSun ? std::max(s.underwaterShafts, 0.0f) : 0.0f;
     plan.specks = underwater ? std::clamp(s.underwaterSpecks, 0.0f, 1.0f) : 0.0f;
-    plan.fogPass = plan.mist > 0.0f || plan.cover > 0.0f || plan.haze || plan.beams || plan.windowShafts ||
-                   plan.waterShafts > 0.0f || s.debugView == POSTFX_DEBUG_FOG;
-    plan.mistMap = plan.fogPass && (plan.mist > 0.0f || plan.haze);
+    bool airLight =
+        !underwater && (plan.mist > 0.0f || plan.cover > 0.0f || plan.haze || plan.beams || plan.windowShafts);
+    plan.fogPass = airLight || plan.waterShafts > 0.0f || s.debugView == POSTFX_DEBUG_FOG;
+    plan.mistMap = airLight && (plan.mist > 0.0f || plan.haze);
     plan.worldPass = plan.wet || plan.materials || plan.fogPass || plan.halo > 0.0f || plan.specks > 0.0f;
     plan.depthOfField = s.depthOfField;
     plan.bloom = s.bloom && s.bloomStrength > 0.0f;

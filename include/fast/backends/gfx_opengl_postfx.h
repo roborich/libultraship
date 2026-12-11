@@ -323,7 +323,7 @@ class PostFxOGL final : public PostFxBackend {
     void UploadWaterRun(const PostFxWaterRun& run);
     void SetWaterSurfaceUniforms(Program& p, const PostFxFrame& frame);
     void DrawWaterBatch(Program& p, const PostFxSettings& s, const PostFxWaterBatch& batch);
-    void DrawWaterSide(Program& p, const PostFxFrame& frame, const PostFxWaterRun& run);
+    void DrawWaterSide(Program& p, const PostFxFrame& frame, const PostFxWaterRun& run, bool aboveEye);
     void DrawSpecks(const PostFxFrame& frame, float amount, const Target& dest);
     // Grass and moss grown from the ground map, in gfx_opengl_postfx_grass.cpp
     bool EnsureGroundTargets();

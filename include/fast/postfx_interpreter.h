@@ -20,6 +20,14 @@ struct ColorCombiner;
 struct LoadedVertex;
 struct ShaderProgram;
 
+// The RSP's fog and the RDP's viewport as a draw left them, which a post-fx frame's fog and view follow
+struct PostFxDrawState {
+    float fogMul = 0.0f;
+    float fogOffset = 0.0f;
+    float fogColor[3] = {};
+    int viewport[4] = {};
+};
+
 // What post-fx does with a triangle
 struct PostFxTriangle {
     bool opaqueSurface = false; // Depth-writing and unblended: it fills the G-buffer and casts shadows
@@ -223,7 +231,9 @@ class InterpreterPostFx {
     void EndGBuffer();
     void BeginTranslucentDepth(const PostFxFrame& frame);
     void EndTranslucentDepth();
+    PostFxDrawState CurrentDrawState() const;
     bool BuildFrame(int stage, const PostFxParams* params, PostFxFrame& frame) const;
+    bool BuildFrame(int stage, const PostFxParams* params, const PostFxDrawState& state, PostFxFrame& frame) const;
     void BeginJitter(const PostFxParams* params);
     PostFxJitter ViewportJitter() const;
     void JitterClip(int width, int height, float out[2]) const;
@@ -234,8 +244,9 @@ class InterpreterPostFx {
     PostFxCaps mCaps;
     PostFxCapture mCapture;
     PostFxWaterCapture mWater;
-    bool mWaterRun = false;   // The triangles drawn since the last other one are water, held back from drawing
-    bool mActorWater = false; // Between an actor's water markers
+    bool mWaterRun = false;         // The triangles drawn since the last other one are water, held back from drawing
+    PostFxDrawState mWaterRunState; // ...and the fog and viewport the run was drawn with
+    bool mActorWater = false;       // Between an actor's water markers
     const PostFxParams* mWorldParams = nullptr; // The open world's, which water runs draw with
     PostFxPlantSway mSway;
     PostFxMotion mMotion;

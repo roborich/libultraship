@@ -18,8 +18,6 @@ namespace {
 
 // Where no mostly opaque surface was drawn; the half float's largest value, which the game shader writes too
 constexpr GLfloat kNoFrontSurface = 65504.0f;
-// The draw buffer, and fragment output, the game shader writes the view depth to
-constexpr int kTranslucentDepthBuffer = 6;
 
 } // namespace
 

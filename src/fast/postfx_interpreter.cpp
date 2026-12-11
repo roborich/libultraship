@@ -139,6 +139,8 @@ InterpreterPostFx::InterpreterPostFx(Interpreter& gfx) : mGfx(gfx) {
 }
 
 void InterpreterPostFx::ResetFrame() {
+    // Its triangles were left out of the game's draws, so water nothing came after is drawn before it's forgotten
+    DrawHeldWater();
     EndGBuffer();
     EndTranslucentDepth();
     if (++mFramesSinceWorld == kFramesWithoutWorldBeforeRelease) {
@@ -412,8 +414,30 @@ void InterpreterPostFx::EndGBuffer() {
     }
 }
 
+PostFxDrawState InterpreterPostFx::CurrentDrawState() const {
+    const RSP* rsp = mGfx.mRsp;
+    const RDP* rdp = mGfx.mRdp;
+    PostFxDrawState state;
+    state.fogMul = rsp->fog_mul;
+    state.fogOffset = rsp->fog_offset;
+    state.fogColor[0] = rdp->fog_color.r / 255.0f;
+    state.fogColor[1] = rdp->fog_color.g / 255.0f;
+    state.fogColor[2] = rdp->fog_color.b / 255.0f;
+    // The RDP viewport, since rectangles drawn just before a marker leave a full-screen GL viewport behind
+    state.viewport[0] = rdp->viewport.x;
+    state.viewport[1] = rdp->viewport.y;
+    state.viewport[2] = rdp->viewport.width;
+    state.viewport[3] = rdp->viewport.height;
+    return state;
+}
+
 // Gathers what a post-fx stage reads: the camera, the fog the world was drawn with and the captured casters
 bool InterpreterPostFx::BuildFrame(int stage, const PostFxParams* params, PostFxFrame& frame) const {
+    return BuildFrame(stage, params, CurrentDrawState(), frame);
+}
+
+bool InterpreterPostFx::BuildFrame(int stage, const PostFxParams* params, const PostFxDrawState& state,
+                                   PostFxFrame& frame) const {
     if (mGfx.mFbActive || params->projectionMtx == nullptr || params->viewingMtx == nullptr) {
         return false;
     }
@@ -437,12 +461,7 @@ bool InterpreterPostFx::BuildFrame(int stage, const PostFxParams* params, PostFx
             viewProj[i][2] = (viewProj[i][2] + viewProj[i][3]) * 0.5f;
         }
     }
-    // The RDP viewport, since rectangles drawn just before the marker leave a full-screen GL viewport behind
-    const RDP* rdp = mGfx.mRdp;
-    frame.viewport[0] = rdp->viewport.x;
-    frame.viewport[1] = rdp->viewport.y;
-    frame.viewport[2] = rdp->viewport.width;
-    frame.viewport[3] = rdp->viewport.height;
+    std::copy(state.viewport, state.viewport + 4, frame.viewport);
     // The world's jitter, which its geometry was drawn with, folded in the same way
     JitterClip(frame.viewport[2], frame.viewport[3], frame.jitter);
     PostFxShiftClip(viewProj, frame.jitter[0], frame.jitter[1]);
@@ -452,11 +471,9 @@ bool InterpreterPostFx::BuildFrame(int stage, const PostFxParams* params, PostFx
 
     // Without the game's fog nothing the post-fx draw or relight is fogged either
     bool gameFog = GameFogShows(*params);
-    frame.fogMul = gameFog ? mGfx.mRsp->fog_mul : 0.0f;
-    frame.fogOffset = gameFog ? mGfx.mRsp->fog_offset : 0.0f;
-    frame.fogColor[0] = rdp->fog_color.r / 255.0f;
-    frame.fogColor[1] = rdp->fog_color.g / 255.0f;
-    frame.fogColor[2] = rdp->fog_color.b / 255.0f;
+    frame.fogMul = gameFog ? state.fogMul : 0.0f;
+    frame.fogOffset = gameFog ? state.fogOffset : 0.0f;
+    std::copy(state.fogColor, state.fogColor + 3, frame.fogColor);
     mCapture.FillFrame(frame);
     frame.flowers = mFlowers.Atlas();
     PostFxInterpolatePointLights(frame, *params, mGfx.mInterpolationT);
@@ -519,6 +536,8 @@ void InterpreterPostFx::TrackWaterRun(bool water) {
     if (water && !mWaterRun) {
         mGfx.Flush();
         mWaterRun = true;
+        // Drawn once something else draws, which may have set fog or a viewport of its own by then
+        mWaterRunState = CurrentDrawState();
     } else if (!water) {
         BreakWaterRun();
     }
@@ -541,7 +560,7 @@ void InterpreterPostFx::DrawWaterRun() {
     }
     mGfx.Flush();
     PostFxFrame frame{};
-    if (mWorldParams != nullptr && BuildFrame(POSTFX_STAGE_WORLD_END, mWorldParams, frame)) {
+    if (mWorldParams != nullptr && BuildFrame(POSTFX_STAGE_WORLD_END, mWorldParams, mWaterRunState, frame)) {
         mBackend->DrawPostFxWater(GameFb(), frame, mWater.Run());
     }
     mWater.ClearRun();

@@ -144,6 +144,7 @@ struct PostFxWaterMaterial {
 
 struct PostFxWaterBatch {
     PostFxWaterMaterial material;
+    bool aboveEye; // Its triangles lie above the eye, which sees them from the water beneath
     size_t firstVert;
     size_t vertCount;
 };
@@ -381,9 +382,9 @@ inline bool PostFxWantsCaustics(const PostFxParams& p) {
 }
 
 // Whether the camera is under water and the view through it is drawn: the water's color and specks fill it, sun
-// shafts cross it, and its surface overhead is drawn from below
+// shafts cross it, and its surface overhead is drawn from below. Part of the water, so off with it.
 inline bool PostFxWantsUnderwater(const PostFxParams& p) {
-    return p.settings.underwater && p.underwater.on && p.numWaterPlanes > 0;
+    return PostFxWantsWater(p) && p.settings.underwater && p.underwater.on;
 }
 
 // Whether a point lies in the water under a water box's surface

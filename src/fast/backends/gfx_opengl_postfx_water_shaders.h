@@ -101,7 +101,6 @@ in vec2 aUv1;
 in vec4 aShade;
 in float aLod;
 uniform mat4 uViewProj;
-uniform vec3 uEye;
 out vec3 vWorld;
 out vec4 vTint;
 out vec2 vGameUv0;
@@ -124,18 +123,8 @@ vec4 WaterTint() {
     return sum / float(TINT_SAMPLES * TINT_SAMPLES);
 }
 
+// A program for the surfaces seen from above and one for those seen from below each draw their own side's triangles
 void main() {
-    // Drawn twice, by a program for the surfaces seen from above and one for those seen from below, each passing over
-    // the other's triangles: a flat triangle lies on one side of the eye
-#ifdef FROM_BELOW
-    bool seen = aPos.y > uEye.y;
-#else
-    bool seen = aPos.y <= uEye.y;
-#endif
-    if (!seen) {
-        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-        return;
-    }
     vWorld = aPos;
 #ifdef FROM_BELOW
     vTint = vec4(0.0);
@@ -185,6 +174,7 @@ const float WAVE_PIXELS = 1.5;   // Waves shorter than this many pixels fade out
 const float SHORE_CALM = 40.0;   // Water this shallow, in world units, calms the waves
 
 const int REFLECTION_STEPS = 48;
+const float MIN_TRACED_REFLECTION = 0.05; // Fainter reflections show only the sky (tracing them: ~0.5 ms looking down)
 const float SKY_DISTANCE = 100000.0;
 const float REFLECT_BEND = 0.35;   // How far reflections follow the surface's tilt, so they waver instead of breaking up
 const float REFRACT_PIXELS = 40.0;
@@ -312,9 +302,12 @@ vec3 MirrorDirection(vec3 dir, vec3 n) {
     return r;
 }
 
-// The scene and sky in the surface
-vec3 Reflection(vec3 hitPos, vec3 dir, vec3 n) {
+// The scene and sky in the surface, mixed in by amount
+vec3 Reflection(vec3 hitPos, vec3 dir, vec3 n, float amount) {
     vec3 r = MirrorDirection(dir, n);
+    if (amount < MIN_TRACED_REFLECTION) {
+        return SkySeen(r);
+    }
     float hit;
     vec3 traced = TraceReflection(hitPos + r * 2.0, r, REFLECTION_STEPS, 0.0, hitPos.y, hit);
     return mix(SkySeen(r), traced, hit);
@@ -478,7 +471,7 @@ void main() {
     float fresnel = 0.02 + 0.98 * FresnelWeight(dot(-dir, n));
     float amount = clamp(uReflectivity * fresnel, 0.0, 1.0);
     if (amount > 0.0) {
-        color = mix(color, Reflection(hitPos, dir, n), amount);
+        color = mix(color, Reflection(hitPos, dir, n, amount), amount);
     }
     color += SunGlint(dir, n, fresnel, sunVis);
 

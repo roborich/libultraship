@@ -225,7 +225,6 @@ struct ColorMasks {
     GLboolean color[4];
     GLboolean translucentDepth[4];
 };
-constexpr GLuint kTranslucentDepthBuffer = 6;
 
 ColorMasks SaveColorMasks() {
     ColorMasks m{};
@@ -240,14 +239,12 @@ void RestoreColorMasks(const ColorMasks& m) {
                  m.translucentDepth[3]);
 }
 
-} // namespace
-
 // Seen from below, the circle the world above shows through ends where the view leaves the water at a right angle to
 // the surface: at the Underwater Window setting's angle from straight up, from nature's own up to nearly edge-on.
 // Bending the view less widens it.
 constexpr float kNaturalWindow = 0.8481f; // Radians: asin(1 / 1.33)
 constexpr float kWidestWindow = 1.5533f;  // 89 degrees
-static float WindowIor(float window) {
+float WindowIor(float window) {
     return 1.0f / std::sin(kNaturalWindow + (kWidestWindow - kNaturalWindow) * std::clamp(window, 0.0f, 1.0f));
 }
 
@@ -260,6 +257,37 @@ constexpr float kWaveSpan = 0.62f;
 constexpr float kTwoPi = 6.2831853f;
 // Longest step the waves take at once, so a hitch or a pause doesn't jump them
 constexpr float kMaxWaveStep = 0.1f;
+
+// Whether any of a run's water lies on one side of the eye. The capture only keeps water above it, which the eye sees
+// from the water beneath, while the view under water is drawn.
+bool AnyOnSide(const PostFxWaterRun& run, bool aboveEye) {
+    return std::any_of(run.batches, run.batches + run.batchCount,
+                       [&](const PostFxWaterBatch& b) { return b.aboveEye == aboveEye; });
+}
+
+// The height of the water's surface over the eye, if it is under water (as kPreludeWater's EyeWater finds it)
+bool EyeWaterY(const PostFxFrame& frame, float& y) {
+    const PostFxParams& params = *frame.params;
+    for (int i = 0; i < std::clamp(params.numWaterPlanes, 0, POSTFX_MAX_WATER_PLANES); i++) {
+        if (PostFxUnderPlane(params.waterPlanes[i], frame.eye)) {
+            y = params.waterPlanes[i].y;
+            return true;
+        }
+    }
+    return false;
+}
+
+// The light the water holds around the specks, which they catch: its own glow, and the sun from above
+void SpeckLight(const PostFxParams& params, float out[3]) {
+    constexpr float kBrightness = 0.7f;
+    constexpr float kSunShare = 0.5f;
+    float sun = params.hasSun ? std::max(params.lightDir[1], 0.0f) * kSunShare : 0.0f;
+    for (int i = 0; i < 3; i++) {
+        out[i] = (params.underwater.color[i] + params.lightColor[i] * sun) * kBrightness;
+    }
+}
+
+} // namespace
 
 // The waves run on a clock of their own, which Wave Speed winds, so changing it changes their pace without a jump
 void PostFxOGL::AdvanceWaves(const PostFxFrame& frame) {
@@ -366,18 +394,13 @@ bool PostFxOGL::CanDrawPostFxWater() {
     return mWaterProgram.id != 0 && mWaterVao != 0;
 }
 
-// Whether any of a run's water lies above the eye, which then sees it from the water beneath: the capture only keeps
-// such water while the view under water is drawn
-static bool AnyAboveEye(const PostFxFrame& frame, const PostFxWaterRun& run) {
-    return std::any_of(run.verts, run.verts + run.vertCount,
-                       [&](const PostFxWaterVertex& v) { return v.world[1] > frame.eye[1]; });
-}
-
-// The run's triangles on one side of the eye, which the program's vertex shader picks
-void PostFxOGL::DrawWaterSide(Program& p, const PostFxFrame& frame, const PostFxWaterRun& run) {
+// The run's triangles on one side of the eye, with the program that draws that side
+void PostFxOGL::DrawWaterSide(Program& p, const PostFxFrame& frame, const PostFxWaterRun& run, bool aboveEye) {
     SetWaterSurfaceUniforms(p, frame);
     for (size_t i = 0; i < run.batchCount; i++) {
-        DrawWaterBatch(p, frame.params->settings, run.batches[i]);
+        if (run.batches[i].aboveEye == aboveEye) {
+            DrawWaterBatch(p, frame.params->settings, run.batches[i]);
+        }
     }
 }
 
@@ -406,9 +429,11 @@ void PostFxOGL::DrawPostFxWater(int fbId, const PostFxFrame& frame, const PostFx
         glBindVertexArray(mWaterVao);
         glBindSampler(kUnitWaterTex0, mWaterSampler);
         glBindSampler(kUnitWaterTex1, mWaterSampler);
-        DrawWaterSide(p, frame, run);
-        if (AnyAboveEye(frame, run) && Ready(mWaterBelowProgram)) {
-            DrawWaterSide(mWaterBelowProgram, frame, run);
+        if (AnyOnSide(run, false)) {
+            DrawWaterSide(p, frame, run, false);
+        }
+        if (AnyOnSide(run, true) && Ready(mWaterBelowProgram)) {
+            DrawWaterSide(mWaterBelowProgram, frame, run, true);
         }
         glBindSampler(kUnitWaterTex0, 0);
         glBindSampler(kUnitWaterTex1, 0);
@@ -420,32 +445,6 @@ void PostFxOGL::DrawPostFxWater(int fbId, const PostFxFrame& frame, const PostFx
     // state won't turn back on
     KeepTranslucentDepthBlend();
 }
-
-namespace {
-
-// The height of the water's surface over the eye, if it is under water (as kPreludeWater's EyeWater finds it)
-bool EyeWaterY(const PostFxFrame& frame, float& y) {
-    const PostFxParams& params = *frame.params;
-    for (int i = 0; i < std::clamp(params.numWaterPlanes, 0, POSTFX_MAX_WATER_PLANES); i++) {
-        if (PostFxUnderPlane(params.waterPlanes[i], frame.eye)) {
-            y = params.waterPlanes[i].y;
-            return true;
-        }
-    }
-    return false;
-}
-
-// The light the water holds around the specks, which they catch: its own glow, and the sun from above
-void SpeckLight(const PostFxParams& params, float out[3]) {
-    constexpr float kBrightness = 0.7f;
-    constexpr float kSunShare = 0.5f;
-    float sun = params.hasSun ? std::max(params.lightDir[1], 0.0f) * kSunShare : 0.0f;
-    for (int i = 0; i < 3; i++) {
-        out[i] = (params.underwater.color[i] + params.lightColor[i] * sun) * kBrightness;
-    }
-}
-
-} // namespace
 
 // Specks drifting in the water around the eye, added to dest: kSpeckGrid^3 soft dots, of which the vertex shader keeps
 // those in the water near the eye

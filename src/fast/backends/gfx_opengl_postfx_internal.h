@@ -125,6 +125,10 @@ enum PostFxTextureUnit {
     kUnitWaterTex1 = kUnitGBufferMaterial,
 };
 
+// The draw buffer, and fragment output, the game shader writes the translucent world's view depth to
+// (gfx_opengl_postfx_front_depth.cpp)
+constexpr int kTranslucentDepthBuffer = 6;
+
 // A water box's waves: how high they stand, in world units, and the longest one's wavenumber, radians per world unit
 struct PostFxWaves {
     float amp;

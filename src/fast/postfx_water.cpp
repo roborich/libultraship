@@ -77,9 +77,11 @@ bool PostFxWaterCapture::Matches(const float v1[3], const float v2[3], const flo
     return true;
 }
 
+// A triangle lies above or below the eye as a whole, though its corners may lie a little to either side of it
 void PostFxWaterCapture::Add(const PostFxWaterMaterial& material, const PostFxWaterVertex tri[3]) {
-    if (mBatches.empty() || !(mBatches.back().material == material)) {
-        mBatches.push_back({ material, mVerts.size(), 0 });
+    bool above = (tri[0].world[1] + tri[1].world[1] + tri[2].world[1]) / 3.0f > mEye[1];
+    if (mBatches.empty() || !(mBatches.back().material == material) || mBatches.back().aboveEye != above) {
+        mBatches.push_back({ material, above, mVerts.size(), 0 });
     }
     mVerts.insert(mVerts.end(), tri, tri + 3);
     mBatches.back().vertCount += 3;
