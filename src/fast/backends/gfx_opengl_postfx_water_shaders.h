@@ -265,21 +265,20 @@ vec3 WaterFilter() {
     return clamp(vTint.rgb / max(Peak(vTint.rgb), 1e-3), 0.05, 1.0);
 }
 
-// The sky in a direction: the game's own, where that direction is in view and nothing stands in front of it, else an
+// The sky in a direction: the game's own, where that direction is in reach and nothing stands in front of it, else an
 // approximation of it
 vec3 SkySeen(vec3 r) {
     vec3 fallback = SkyColor(r);
     vec4 sp = Project(uEye + r * SKY_DISTANCE);
     vec2 uv = (sp.xy - uViewport.xy) / uViewport.zw;
-    if (sp.w <= 0.0 || any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
+    if (sp.w <= 0.0 || !WithinReach(uv)) {
         return fallback;
     }
-    ivec2 q = ClampPixel(ivec2(sp.xy));
+    ivec2 q = ClampPixel(ivec2(clamp(sp.xy, uViewport.xy, uViewport.xy + uViewport.zw - 1.0)));
     if (!IsSky(texelFetch(uOpaqueDepth, q, 0).r)) {
         return fallback;
     }
-    vec2 edge = smoothstep(vec2(0.0), vec2(0.08), uv) * smoothstep(vec2(0.0), vec2(0.08), 1.0 - uv);
-    return mix(fallback, texelFetch(uSceneColor, q, 0).rgb, edge.x * edge.y);
+    return mix(fallback, texelFetch(uSceneColor, q, 0).rgb, ScreenEdgeFade(uv));
 }
 
 // The direction a view along dir leaves the surface in, mirrored about the waves tilted only REFLECT_BEND as far as they

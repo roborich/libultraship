@@ -1505,6 +1505,7 @@ const float RIPPLE_SLOPE = 0.35;      // How steeply raindrops' rings tilt stand
 const float NO_FLOOR = -1e9;
 const float TRACE_FIRST_STEP = 8.0;
 const float TRACE_STEP_GROWTH = 1.12;
+const float SIDE_REACH = 0.1; // Of the screen's width, how far past its sides reflections read its edge column
 
 // How far from the eye the opaque scene at the framebuffer pixel pix lies
 float TraceDepthAt(vec2 pix) {
@@ -1513,9 +1514,22 @@ float TraceDepthAt(vec2 pix) {
     return IsSky(d) ? NO_SURFACE : LinearDepth(vec2(q) + 0.5, d);
 }
 
-// Whether a traced point projected to sp is still on screen
+// Whether a reflection can still see uv, 0 to 1 across the screen: within its height and no farther past its sides
+// than SIDE_REACH, where the edge column stands in for the world just beyond it
+bool WithinReach(vec2 uv) {
+    return uv.y >= 0.0 && uv.y <= 1.0 && uv.x >= -SIDE_REACH && uv.x <= 1.0 + SIDE_REACH;
+}
+
+// How much of what a reflection finds at uv to keep: fading toward the top and bottom, past which nothing is known, and
+// past the sides. A level view's reflections stay in their own column, so the sides themselves are seen.
+float ScreenEdgeFade(vec2 uv) {
+    float vertical = smoothstep(0.0, 0.1, uv.y) * smoothstep(0.0, 0.1, 1.0 - uv.y);
+    return vertical * (1.0 - smoothstep(0.0, SIDE_REACH, max(-uv.x, uv.x - 1.0)));
+}
+
+// Whether a traced point projected to sp is still in reach
 bool TraceOnScreen(vec4 sp) {
-    return sp.w > 0.0 && sp.x >= 0.0 && sp.y >= 0.0 && sp.x < uTexSize.x && sp.y < uTexSize.y;
+    return sp.w > 0.0 && WithinReach(sp.xy / uTexSize);
 }
 
 // Whether a ray's step of stepLen ending at sp went behind the scene, but not so far behind that it passed under
@@ -1537,13 +1551,6 @@ vec3 TraceRefine(vec3 miss, vec3 hit) {
         }
     }
     return hit;
-}
-
-// How much of a traced hit at framebuffer pixel pix to keep, fading toward the screen's edges
-float TraceEdgeFade(vec2 pix) {
-    vec2 uv = pix / uTexSize;
-    vec2 edge = smoothstep(vec2(0.0), vec2(0.1), uv) * smoothstep(vec2(0.0), vec2(0.1), 1.0 - uv);
-    return edge.x * edge.y;
 }
 
 // Rings spreading from raindrops: each grid cell holds one drop at a time, at its own phase, more often in heavier rain
@@ -1592,7 +1599,8 @@ vec3 TraceReflection(vec3 origin, vec3 dir, int steps, float spread, float floor
             vec3 b = TraceRefine(prev, pos);
             vec4 hp = Project(b);
             vec2 uv = hp.xy / uTexSize;
-            hit = TraceEdgeFade(hp.xy);
+            hit = ScreenEdgeFade(uv);
+            uv = clamp(uv, vec2(0.0), vec2(1.0));
             if (spread > 0.0) {
                 float coneRadius = length(b - origin) * spread;
                 vec3 toHit = normalize(b - uEye);
@@ -1600,7 +1608,7 @@ vec3 TraceReflection(vec3 origin, vec3 dir, int steps, float spread, float floor
                 float pixels = length(Project(b + side * coneRadius).xy - hp.xy);
                 return textureLod(uSceneColor, uv, min(log2(max(pixels, 1.0)), MAX_REFLECTION_LOD)).rgb;
             }
-            return texelFetch(uSceneColor, ivec2(hp.xy), 0).rgb;
+            return texelFetch(uSceneColor, ClampPixel(ivec2(hp.xy)), 0).rgb;
         }
         prev = pos;
     }
