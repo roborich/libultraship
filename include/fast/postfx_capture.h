@@ -41,8 +41,9 @@ class PostFxCapture {
     }
 
     // Whether a matrix is the one the game draws its rooms with, while the ground or the water surfaces are captured
-    bool IsGroundMatrix(const void* addr) const {
-        return (mCapturingGround || mFindingWater) && addr == mGroundMtx;
+    // or the rooms' plant cards sway
+    bool IsGroundMatrix(const void* addr, bool swayingCards) const {
+        return (mCapturingGround || mFindingWater || swayingCards) && addr == mGroundMtx;
     }
     bool CapturingGround() const {
         return mCapturingGround;

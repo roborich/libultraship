@@ -107,7 +107,7 @@ class InterpreterPostFx {
         return mCapture.IsBillboardMatrix(addr);
     }
     bool IsGroundMatrix(const void* addr) const {
-        return mCapture.IsGroundMatrix(addr);
+        return mCapture.IsGroundMatrix(addr, mSway.SwaysCards());
     }
     // Shadow casters, the ground, the G-buffer's surfaces and swaying plants need world positions and normals
     bool WantsWorldPositions() const {
