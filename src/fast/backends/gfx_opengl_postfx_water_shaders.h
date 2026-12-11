@@ -179,36 +179,44 @@ const float CREST_GLOW = 0.6;      // How much lighter the water turns toward th
 const float CREST_LIGHT = 0.6;     // How much sun light passes through the crests toward a view facing it
 const float FLOOR_SHOWN = 0.25;    // Of the ground beneath, how much must show through for caustics to show fully
 
-// Height above the water's rest at xz, in world units, of the first count waves. Each pushes the shorter ones along its
-// slope. Waves too short to see at footprint, the world units across a pixel, fade out, and with them every shorter
-// one.
-float WaveHeight(vec2 xz, int count, float footprint) {
+// Height above the water's rest at xz, in world units, and its slope along x and z. Each wave pushes the shorter ones
+// along its slope, so how far each has been pushed is followed per unit of x and z (dq) for the slope to be exact.
+// Waves too short to see at footprint, the world units across a pixel, fade out, and with them every shorter one.
+float WaveHeight(vec2 xz, float footprint, out vec2 slope) {
     vec2 q = xz * uWaveK;
+    mat2 dq = mat2(uWaveK); // Column j: how q moves with xz[j]
     float pixel = footprint * uWaveK * WAVE_PIXELS;
     float h = 0.0;
+    vec2 dh = vec2(0.0);
     float w = 1.0;
-    for (int i = 0; i < count; i++) {
+    for (int i = 0; i < WAVE_OCTAVES; i++) {
         vec4 o = uWaveOctaves[i];
         float shown = clamp(2.0 * PI / (o.z * pixel) - 1.0, 0.0, 1.0);
         if (shown <= 0.0) {
             break;
         }
         float x = dot(o.xy, q) * o.z + uWaveTime * o.w + float(i) * 1.7;
-        float e = exp(sin(x) - 1.0);
-        q -= o.xy * (e * cos(x) * w * WAVE_DRAG);
+        vec2 dx = (o.xy * dq) * o.z;
+        float s = sin(x);
+        float c = cos(x);
+        float e = exp(s - 1.0);
+        float push = w * WAVE_DRAG;
+        q -= o.xy * (e * c * push);
+        dq -= outerProduct(o.xy, dx * (e * (c * c - s) * push));
         h += (e - WAVE_MEAN) * w * shown;
+        dh += dx * (e * c * w * shown);
         w *= OCTAVE_WEIGHT;
     }
-    return h / WAVE_NORM * uWaveAmp;
+    float scale = uWaveAmp / WAVE_NORM;
+    slope = dh * scale;
+    return h * scale;
 }
 
 // The surface's normal from every wave, and its height. Rain rings it.
 vec3 WaveNormal(vec2 xz, float calm, float footprint, out float height) {
-    float e = max(footprint * 0.5, 0.05);
-    height = WaveHeight(xz, WAVE_OCTAVES, footprint) * calm;
-    float hx = WaveHeight(xz + vec2(e, 0.0), WAVE_OCTAVES, footprint) * calm;
-    float hz = WaveHeight(xz + vec2(0.0, e), WAVE_OCTAVES, footprint) * calm;
-    vec2 slope = vec2(hx - height, hz - height) / e;
+    vec2 slope;
+    height = WaveHeight(xz, footprint, slope) * calm;
+    slope *= calm;
     if (uRain > 0.0) {
         slope += RippleSlope(xz) * RIPPLE_SLOPE;
     }
