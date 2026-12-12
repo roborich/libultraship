@@ -161,6 +161,9 @@ void PostFxDevTools::LogFrame(const PostFxFrame& frame) {
         SPDLOG_INFO("PostFx: water at y {:.0f} over x {:.0f} to {:.0f}, z {:.0f} to {:.0f}", w.y, w.minX, w.maxX,
                     w.minZ, w.maxZ);
     }
+    const PostFxUnderwater& under = frame.params->underwater;
+    SPDLOG_INFO("PostFx: underwater {} color ({:.0f}, {:.0f}, {:.0f}) fog halfway {:.0f}", under.on,
+                under.color[0] * 255.0f, under.color[1] * 255.0f, under.color[2] * 255.0f, under.fogHalfway);
     SPDLOG_INFO("PostFx: caster chunks {} cutout batches {}", frame.casterChunkCount, frame.cutoutBatchCount);
     const PostFxSky& sky = frame.params->sky;
     SPDLOG_INFO("PostFx: rain {:.2f}", frame.params->rain);

@@ -247,10 +247,15 @@ vec4 Project(vec3 world) {
     return vec4((ndc.xy * 0.5 + 0.5) * uViewport.zw + uViewport.xy, ndc.z * DEPTH_SCALE * 0.5 + 0.5, clip.w);
 }
 
+// The N64's fog at a point, from its fog position (gSPFogPosition's multiplier and offset)
+float GameFogAt(vec3 world, float mul, float offset) {
+    vec4 clip = uViewProj * vec4(world, 1.0);
+    return clamp((clip.z / clip.w * mul + offset) / 255.0, 0.0, 1.0);
+}
+
 // Matches the N64 fog the geometry was shaded with
 float FogFactor(vec3 world) {
-    vec4 clip = uViewProj * vec4(world, 1.0);
-    return clamp((clip.z / clip.w * uFogMul + uFogOffset) / 255.0, 0.0, 1.0);
+    return GameFogAt(world, uFogMul, uFogOffset);
 }
 
 // Letterboxed or shrunk views leave the rest of the framebuffer untouched
@@ -1492,10 +1497,13 @@ float WaterExit(vec3 dir, float limit) {
 }
 
 // While the view under water is drawn (uUnderwater), the water the eye is in fades what lies in it toward its own color,
-// the game's fog color under water: each color the more quickly the less of it the water's has
+// the game's fog color under water, as the game's own fog there would: clear up close, so what you need to find shows
 uniform float uUnderwater;
 uniform vec3 uWaterColor;
-uniform float uWaterHalfway; // World units of water that hide half of what lies past them, in its clearest color
+uniform float uWaterHalfway;    // World units of water that hide half of what lies past them, in its clearest color
+uniform float uWaterVisibility; // How much farther than the game's fog lets you see the fade reaches
+uniform float uWaterFogMul;     // The scene's fog position, which the fade follows
+uniform float uWaterFogOffset;
 
 const float WATER_DEPTH_DIM = 0.3; // Of how quickly the water hides its clearest color, how quickly its light dims with depth
 
@@ -1510,23 +1518,22 @@ vec3 WaterExtinction() {
     return vec3(0.6931 / max(uWaterHalfway, 1.0)) / shade;
 }
 
-// The light the water scatters toward the eye along dist of a ray that starts depth below its surface. Its light dims
-// with depth, so it glows brighter looking up toward the surface and darker looking down.
-vec3 WaterGlow(vec3 dir, float dist, float depth) {
+// The light the water scatters toward the eye along dist of a ray from its surface. Its light dims with depth, so it
+// glows darker looking down.
+vec3 WaterGlow(vec3 dir, float dist) {
     vec3 sigma = WaterExtinction();
     float dim = min(sigma.r, min(sigma.g, sigma.b)) * WATER_DEPTH_DIM;
     vec3 rate = sigma - dim * dir.y;
-    return uWaterColor * exp(-dim * max(depth, 0.0)) * sigma / rate * (1.0 - exp(-rate * dist));
+    return uWaterColor * sigma / rate * (1.0 - exp(-rate * dist));
 }
 
 // What lies dist along a view ray, seen through the water the eye is in, as far as the ray stays in it
 vec3 ThroughWater(vec3 color, vec3 dir, float dist) {
-    int i = uUnderwater > 0.5 ? EyeWater() : -1;
-    if (i < 0) {
+    if (uUnderwater < 0.5 || EyeWater() < 0) {
         return color;
     }
-    float d = min(dist, WaterExit(dir, dist));
-    return color * exp(-WaterExtinction() * d) + WaterGlow(dir, d, uWaterY[i] - uEye.y);
+    float d = min(dist, WaterExit(dir, dist)) / uWaterVisibility;
+    return mix(color, uWaterColor, GameFogAt(uEye + dir * d, uWaterFogMul, uWaterFogOffset));
 }
 
 const float NO_WATER = 1e6;

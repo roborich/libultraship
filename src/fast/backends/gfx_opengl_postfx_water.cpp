@@ -354,7 +354,7 @@ void PostFxOGL::SetWaterSurfaceUniforms(Program& p, const PostFxFrame& frame) {
     BindTexture(kUnitOpaqueDepth, mWaterBehind.depth.id);
     BindTexture(kUnitKept, mCausticsHanded ? mLit.colors[1].id : 0);
     glUniform1f(p.Loc("uRain"), params.rain);
-    SetWaterUniforms(p, params);
+    SetWaterUniforms(p, frame);
     glUniform1f(p.Loc("uGameTexture"), s.waterGameTexture);
     glUniform1f(p.Loc("uReflectivity"), s.waterReflectivity);
     glUniform1f(p.Loc("uFogOn"), frame.fogMul != 0.0f ? 1.0f : 0.0f);
@@ -456,7 +456,7 @@ void PostFxOGL::DrawSpecks(const PostFxFrame& frame, float amount, const Target&
     Program& p = mSpecksProgram;
     BindTexture(kUnitFrontDepth, FrontDepth());
     SetViewUniforms(p, frame);
-    SetWaterUniforms(p, *frame.params);
+    SetWaterUniforms(p, frame);
     float light[3];
     SpeckLight(*frame.params, light);
     glUniform1f(p.Loc("uSpecks"), amount);

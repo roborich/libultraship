@@ -142,7 +142,7 @@ void PostFxOGL::SetFloorUniforms(Program& p, const PostFxFrame& frame) {
     SetTerrainUniforms(p);
     glUniform1f(p.Loc("uMistGroundY"), frame.params->mistGroundY);
     glUniform4fv(p.Loc("uMistMapRect"), 1, mMistMapRect);
-    SetWaterUniforms(p, *frame.params);
+    SetWaterUniforms(p, frame);
 }
 
 // What the ground cover lies on and how the air moves it (kPreludeCover), for the fog pass

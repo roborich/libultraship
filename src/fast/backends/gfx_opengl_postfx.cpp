@@ -234,6 +234,9 @@ constexpr float kLightViewLead = 0.6f;
 constexpr float kShadowSlopeBias = 1.5f;
 constexpr float kShadowConstantBias = 4.0f;
 
+// Under water, how far the game's fog may be squeezed toward the eye
+constexpr float kMinUnderwaterVisibility = 0.05f;
+
 constexpr int kSkyMapSize = 1024;
 // Lattice values for noise read with one filtered tap; must match NOISE_SIZE in the shaders
 constexpr int kNoiseSize = 256;
@@ -1893,17 +1896,25 @@ void PostFxOGL::SetWaterUniforms(Program& p, const PostFxParams& params) {
     glUniform1f(p.Loc("uCausticShore"), params.settings.causticShore);
     glUniform1f(p.Loc("uWaveTime"), mWaveClock);
     glUniform1f(p.Loc("uClarity"), std::max(params.settings.waterClarity, 1.0f));
-    SetUnderwaterUniforms(p, params);
+}
+
+void PostFxOGL::SetWaterUniforms(Program& p, const PostFxFrame& frame) {
+    SetWaterUniforms(p, *frame.params);
+    SetUnderwaterUniforms(p, frame);
 }
 
 // The water the eye is in, which the view under water is seen through
-void PostFxOGL::SetUnderwaterUniforms(Program& p, const PostFxParams& params) {
+void PostFxOGL::SetUnderwaterUniforms(Program& p, const PostFxFrame& frame) {
+    const PostFxParams& params = *frame.params;
     bool under = PostFxWantsUnderwater(params);
     glUniform1f(p.Loc("uUnderwater"), under ? 1.0f : 0.0f);
     if (under) {
-        float halfway = params.underwater.fogHalfway * std::max(params.settings.underwaterVisibility, 0.0f);
+        float visibility = std::max(params.settings.underwaterVisibility, kMinUnderwaterVisibility);
         glUniform3fv(p.Loc("uWaterColor"), 1, params.underwater.color);
-        glUniform1f(p.Loc("uWaterHalfway"), std::max(halfway, 1.0f));
+        glUniform1f(p.Loc("uWaterHalfway"), std::max(params.underwater.fogHalfway * visibility, 1.0f));
+        glUniform1f(p.Loc("uWaterVisibility"), visibility);
+        glUniform1f(p.Loc("uWaterFogMul"), frame.sceneFogMul);
+        glUniform1f(p.Loc("uWaterFogOffset"), frame.sceneFogOffset);
     }
 }
 
@@ -2020,7 +2031,7 @@ void PostFxOGL::RunOpaqueComposite(GLuint fbo, int width, int height, const Post
     glUniform1f(p.Loc("uBounceStrength"), s.bounceLight ? s.bounceStrength : 0.0f);
     glUniform1f(p.Loc("uFloatTarget"), floatTarget ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uDimming"), std::clamp(params.dimming, 0.0f, 1.0f));
-    SetWaterUniforms(p, params);
+    SetWaterUniforms(p, frame);
     if (s.debugView == POSTFX_DEBUG_LIGHT_SOURCES) {
         glUniform3fv(p.Loc("uDebugLightColors"), POSTFX_MAX_POINT_LIGHTS, &kPostFxDebugLightColors[0][0]);
         glUniform1f(p.Loc("uPointShadowNear"), PointShadowNear(s));
@@ -2206,7 +2217,7 @@ GLuint PostFxOGL::RunWorldPass(const PostFxFrame& frame, const PostFxWorldPlan& 
     glUniform1f(p.Loc("uRain"), params.rain);
     glUniform1f(p.Loc("uPuddleAmount"), s.puddleAmount);
     glUniform1f(p.Loc("uSpecks"), plan.specks);
-    SetWaterUniforms(p, params);
+    SetWaterUniforms(p, frame);
     DrawFullscreen(dest.fbo, mWidth, mHeight);
     glBindSampler(kUnitScene, 0);
     return dest.Color().id;

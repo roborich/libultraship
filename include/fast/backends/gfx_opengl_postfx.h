@@ -263,7 +263,8 @@ class PostFxOGL final : public PostFxBackend {
     void SetPlannedWindows(Program& p, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
     Program& OpaqueCompositeProgram(const PostFxSettings& s);
     void SetWaterUniforms(Program& p, const PostFxParams& params);
-    void SetUnderwaterUniforms(Program& p, const PostFxParams& params);
+    void SetWaterUniforms(Program& p, const PostFxFrame& frame); // With the water the eye is in
+    void SetUnderwaterUniforms(Program& p, const PostFxFrame& frame);
     void BindTexture(int unit, GLuint texture);
     void BindFullscreen(GLuint fbo, int width, int height);
     void DrawFullscreen(GLuint fbo, int width, int height);

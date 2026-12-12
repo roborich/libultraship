@@ -380,7 +380,7 @@ vec3 MirroredGlow(vec3 dir, vec3 n) {
     mirrored.y = -abs(mirrored.y);
     vec2 side = uHasSun > 0.5 && length(uLightDir.xz) > 0.01 ? normalize(uLightDir.xz) : vec2(0.6, 0.8);
     float shade = max(1.0 + dot(n.xz, side) * BELOW_SHADE, 0.3);
-    return WaterGlow(mirrored, NO_SURFACE, 0.0) * shade;
+    return WaterGlow(mirrored, NO_SURFACE) * shade;
 }
 
 // The world above, seen through the surface along exitDir as the view leaves the water, with the sun where it lies along

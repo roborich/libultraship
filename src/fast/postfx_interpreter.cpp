@@ -474,6 +474,8 @@ bool InterpreterPostFx::BuildFrame(int stage, const PostFxParams* params, const 
     frame.fogMul = gameFog ? state.fogMul : 0.0f;
     frame.fogOffset = gameFog ? state.fogOffset : 0.0f;
     std::copy(state.fogColor, state.fogColor + 3, frame.fogColor);
+    frame.sceneFogMul = mSceneFogMul;
+    frame.sceneFogOffset = mSceneFogOffset;
     mCapture.FillFrame(frame);
     frame.flowers = mFlowers.Atlas();
     PostFxInterpolatePointLights(frame, *params, mGfx.mInterpolationT);

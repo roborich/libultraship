@@ -334,7 +334,7 @@ void PostFxOGL::DrawSolidGround(const PostFxFrame& frame) {
     glUniform1f(p.Loc("uMapDepthRange"), kGroundMapDepthRange);
     BindTexture(kUnitFloors, mFloorMap.Color().id);
     SetTerrainUniforms(p);
-    SetWaterUniforms(p, *frame.params);
+    SetWaterUniforms(p, frame);
     glBindVertexArray(mGroundVao);
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LESS);

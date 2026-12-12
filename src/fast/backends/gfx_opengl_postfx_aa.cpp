@@ -148,7 +148,7 @@ GLuint PostFxOGL::RunTaa(const PostFxFrame& frame, GLuint source) {
     SetTemporalUniforms(p, frame, history.read, kTaaBlend);
     glUniform1f(p.Loc("uOpaqueImageValid"), mOpaqueImage != 0 ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uMotionValid"), mMotionValid ? 1.0f : 0.0f);
-    SetWaterUniforms(p, *frame.params);
+    SetWaterUniforms(p, frame);
     DrawFullscreen(history.write->fbo, mWidth, mHeight);
     return history.write->Color().id;
 }

@@ -179,6 +179,8 @@ struct PostFxFrame {
     float jitter[2]; // Sub-pixel offset the world was drawn with for TAA, in clip x and y per unit of w
     float fogMul, fogOffset;
     float fogColor[3];
+    // The scene's own fog position, kept with the game's fog off: under water the water's color fades in along it
+    float sceneFogMul, sceneFogOffset;
     const float* casterTris; // World-space shadow caster triangles, xyz per vertex
     size_t casterVertCount;
     const PostFxCasterChunk* casterChunks;
