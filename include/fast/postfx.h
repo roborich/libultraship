@@ -187,6 +187,7 @@ typedef struct PostFxSettings {
     float specularStrength;    // Highlights and reflections from material maps
     float parallaxDepth;       // Surface depth that normal map heights span, relative to the default
     float grassDensity;        // Share of grassy ground that grows a clump, 0 to 1
+    float grassUnderWater;     // The same under the game's water, where 0 grows none
     float grassHeight;         // World units a full-grown blade stands
     float grassWidth;          // Blade width, relative to the default
     float grassBlades;         // Blades in a full clump, 1 to 8

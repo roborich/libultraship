@@ -6,7 +6,7 @@
 namespace Fast::PostFxShaders {
 
 // The scene's floors from straight above, the highest where they overlap: where grass may grow, and at what height.
-// Grass floors' heights (r), every floor's (g). Floors under water grow none.
+// Grass floors' heights (r), every floor's (g).
 static const char* kFloorVs = R"(
 in vec4 aPos; // xyz, then 1 on a grass floor
 uniform vec3 uMapCenter;
@@ -27,16 +27,14 @@ uniform vec3 uMapCenter;
 uniform float uNoFloor;
 out vec4 oFloor;
 void main() {
-    if (UnderWater(vWorld)) {
-        discard;
-    }
     float height = vWorld.y - uMapCenter.y;
     oFloor = vec4(vGrass > 0.5 ? height : uNoFloor, height, 0.0, 0.0);
 }
 )";
 
-// The game's water as rectangles at a height, for the floor map and the ground map: floors under water grow no plants
-static const char* kFloorWater = R"(
+// The game's water as rectangles at a height: grass under it grows at a density of its own
+static const char* kGrassWater = R"(
+uniform float uUnderWaterDensity;
 uniform int uNumWater;
 uniform vec4 uWaterRect[16];
 uniform float uWaterY[16];
@@ -87,7 +85,7 @@ float Fullness(float amount) {
 // The ground seen from straight above, around the camera, where it lies on a grass floor. Higher ground is nearer, so
 // it hides what lies under it, but what stands well above the floor (a tree's branches, a bridge) is left out. The
 // floor map holds only the highest floor, so ground on a floor under another, as on a ledge under a balcony, is found
-// on the terrain map's layers of floors instead (needs kTerrainRead and kFloorWater).
+// on the terrain map's layers of floors instead (needs kTerrainRead).
 static const char* kGroundMapVs = R"(
 in vec3 aPos;
 in vec2 aUv;
@@ -147,9 +145,9 @@ layout(location = 2) out vec4 oKinds;
 const float FLOOR_MATCH = 30.0;
 
 // Whether a floor lies at the ground's height on any of the terrain map's texels around it, a grass floor unless the
-// ground's growth map says what grows. Floors under water don't count.
+// ground's growth map says what grows.
 bool OnLowerFloor(bool grows) {
-    if (uTerrainOn < 0.5 || UnderWater(vWorld)) {
+    if (uTerrainOn < 0.5) {
         return false;
     }
     ivec2 c = ivec2(floor(LayerCoord(vWorld.xz)));
@@ -696,9 +694,11 @@ void main() {
     Ground ground;
     bool found = GroundUnder(clump.root, ground);
     int kind = ClumpKind(clump, ground);
-    // Large clumps grow wherever the ground is grassy, however sparse the grass around them. The large clumps' own
-    // grid grows nothing else. Moss draws in a pass of its own.
-    bool grows = clump.large ? ground.fill >= 0.5 : uLargeKeep == 0.0 && clump.hash.z < uDensity * ground.chance;
+    // Large clumps grow wherever the ground is grassy, however sparse the grass around them, unless under water that
+    // grows none. The large clumps' own grid grows nothing else. Moss draws in a pass of its own.
+    float density = UnderWater(GroundPoint(clump, ground)) ? uUnderWaterDensity : uDensity;
+    bool grows = clump.large ? ground.fill >= 0.5 && density > 0.0
+                             : uLargeKeep == 0.0 && clump.hash.z < density * ground.chance;
     if (!found || !clump.inTile || !grows || kind == PLANT_MOSS || reachFade <= 0.0 ||
         blade >= BladeCount(dist, clump.large)) {
         Collapse();

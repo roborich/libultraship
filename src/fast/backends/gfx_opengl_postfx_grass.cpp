@@ -304,7 +304,6 @@ void PostFxOGL::DrawFloors(const PostFxParams& params) {
     glUniform3fv(p.Loc("uMapCenter"), 1, mGroundMapCenter);
     glUniform1f(p.Loc("uMapHalfSize"), mGroundMapHalfSize);
     glUniform1f(p.Loc("uNoFloor"), kNoGroundHeight);
-    SetWaterUniforms(p, params);
     glBindVertexArray(mFloorVao);
     glEnable(GL_BLEND);
     glBlendEquation(GL_MAX);
@@ -334,7 +333,6 @@ void PostFxOGL::DrawSolidGround(const PostFxFrame& frame) {
     glUniform1f(p.Loc("uMapDepthRange"), kGroundMapDepthRange);
     BindTexture(kUnitFloors, mFloorMap.Color().id);
     SetTerrainUniforms(p);
-    SetWaterUniforms(p, frame);
     glBindVertexArray(mGroundVao);
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LESS);
@@ -567,6 +565,8 @@ void PostFxOGL::SetGrassUniforms(Program& p, const PostFxFrame& frame) {
     SetGroundPlantUniforms(p, frame, s.grassDistance);
     SetGrassBladeUniforms(p, s);
     glUniform1f(p.Loc("uLargeSize"), std::max(s.grassLargeSize, 1.0f));
+    SetWaterUniforms(p, params);
+    glUniform1f(p.Loc("uUnderWaterDensity"), std::clamp(s.grassUnderWater, 0.0f, 1.0f));
     glUniform3fv(p.Loc("uPlayerPos"), 1, params.playerPos);
     glUniform1f(p.Loc("uHasCorners"), mCornerMapValid ? 1.0f : 0.0f);
 }

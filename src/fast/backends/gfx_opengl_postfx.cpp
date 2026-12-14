@@ -30,14 +30,12 @@ namespace {
 
 // The ground map's and the plants' shaders, put together from the parts they share
 const char* GroundMapFs() {
-    static const std::string source =
-        std::string(PostFxShaders::kFloorWater) + PostFxShaders::kGrowthCodes + PostFxShaders::kGroundMapFs;
+    static const std::string source = std::string(PostFxShaders::kGrowthCodes) + PostFxShaders::kGroundMapFs;
     return source.c_str();
 }
 
 const char* FloorFs() {
-    static const std::string source = std::string(PostFxShaders::kFloorWater) + PostFxShaders::kFloorFs;
-    return source.c_str();
+    return PostFxShaders::kFloorFs;
 }
 
 // What every plant's vertex shader starts with: they all bend with the air
@@ -48,7 +46,7 @@ std::string PlantVsBase() {
 const char* GrassVs() {
     static const std::string source = PlantVsBase() + PostFxShaders::kGrowthCodes + PostFxShaders::kGroundMapRead +
                                       PostFxShaders::kGroundPlantsVs + PostFxShaders::kGrassBladeVs +
-                                      PostFxShaders::kGrassVsMain;
+                                      PostFxShaders::kGrassWater + PostFxShaders::kGrassVsMain;
     return source.c_str();
 }
 
