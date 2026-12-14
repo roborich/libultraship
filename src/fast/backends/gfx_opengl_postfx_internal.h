@@ -121,8 +121,8 @@ enum PostFxTextureUnit {
     kUnitOpaqueImage = kUnitGBufferMaterial,
     kUnitWorldImage = kUnitGBufferSurfaceNormal,
     // The water surface's own textures: the game's water textures, on units its program reads nothing else from
-    kUnitWaterTex0 = kUnitGBufferNormal,
-    kUnitWaterTex1 = kUnitGBufferMaterial,
+    kUnitWaterTex0 = kUnitBloom,
+    kUnitWaterTex1 = kUnitPointShadow,
 };
 
 // The draw buffer, and fragment output, the game shader writes the translucent world's view depth to

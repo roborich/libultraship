@@ -697,6 +697,32 @@ Material MaterialFrom(GBufferTexel g, ivec2 p, vec3 litColor) {
     return m;
 }
 
+// How wet a surface is, and the water standing on it
+struct Wetness {
+    float wet;    // Soaked
+    float film;   // Thin water over uneven ground
+    float puddle; // Level, rippling water
+};
+
+Wetness Dry() {
+    return Wetness(0.0, 0.0, 0.0);
+}
+
+// Soaked surfaces are darker and a little richer, standing water darker still. With a material map, porous surfaces
+// soak up more and darken further, while dense ones stay lighter and metals, which can't soak, don't darken.
+vec3 Soak(vec3 color, Material mat, Wetness w) {
+    float soaked = !mat.valid ? 0.6 : mat.metal ? 1.0 : mix(0.9, 0.45, mat.porosity);
+    vec3 result = color * mix(1.0, soaked, w.wet) * mix(1.0, 0.85, w.film) * mix(1.0, 0.75, w.puddle);
+    float richer = mat.metal ? 0.0 : 0.2;
+    return max(mix(vec3(Luma(result)), result, 1.0 + richer * w.wet), 0.0);
+}
+
+// The opaque surface at p, at pos under water, soaked through. It fades into the game's fog as the geometry does.
+vec3 SoakedUnderWater(vec3 color, ivec2 p, vec3 pos) {
+    vec3 soaked = Soak(color, MaterialFrom(GBufferAt(p), p, color), Wetness(1.0, 0.0, 0.0));
+    return mix(color, soaked, 1.0 - FogFactor(pos));
+}
+
 // GGX reflectance toward v of light arriving along l, with Schlick fresnel and Smith visibility. The light's own
 // falloff with the angle it arrives at is left to the caller.
 vec3 SpecularLobe(vec3 n, vec3 v, vec3 l, float alpha, vec3 f0) {
@@ -1735,6 +1761,11 @@ bool SurfaceShows(ivec2 p, vec4 pos) {
     return LinearDepth(vec2(p) + 0.5, texelFetch(uSceneDepth, p, 0).r) >= pos.w - 2.0;
 }
 
+// Whether something wrote its depth in front of the opaque surface, however near it: the water's surface does
+bool DrawnOver(ivec2 p) {
+    return texelFetch(uSceneDepth, p, 0).r < texelFetch(uOpaqueDepth, p, 0).r;
+}
+
 Surface SurfaceAt(ivec2 p, vec4 pos, GBufferTexel g, vec3 color) {
     Surface s;
     s.pos = pos.xyz;
@@ -1788,17 +1819,6 @@ Reflection MaterialReflection(Surface s, vec3 color, vec3 viewDir, float kept) {
     return r;
 }
 
-// How wet a surface is, and the water standing on it
-struct Wetness {
-    float wet;    // Soaked
-    float film;   // Thin water over uneven ground
-    float puddle; // Level, rippling water
-};
-
-Wetness Dry() {
-    return Wetness(0.0, 0.0, 0.0);
-}
-
 // How far under water standing at `level` the ground is, both as heights within the surface's relief, eased in
 // over the water's edge
 float Submerged(float level, float ground) {
@@ -1847,15 +1867,6 @@ Wetness WetnessAt(Surface s, float waterHeight, float noise) {
     return w;
 }
 
-// Soaked surfaces are darker and a little richer, standing water darker still. With a material map, porous surfaces
-// soak up more and darken further, while dense ones stay lighter and metals, which can't soak, don't darken.
-vec3 Soak(vec3 color, Material mat, Wetness w) {
-    float soaked = !mat.valid ? 0.6 : mat.metal ? 1.0 : mix(0.9, 0.45, mat.porosity);
-    vec3 result = color * mix(1.0, soaked, w.wet) * mix(1.0, 0.85, w.film) * mix(1.0, 0.75, w.puddle);
-    float richer = mat.metal ? 0.0 : 0.2;
-    return max(mix(vec3(Luma(result)), result, 1.0 + richer * w.wet), 0.0);
-}
-
 // The water on a wet surface mirrors the scene. Puddles lie level and ripple; the film follows the bumps of the
 // ground beneath it. Merely damp surfaces keep only a faint glancing sheen, stronger on dense materials.
 Reflection WetReflection(Surface s, Wetness w, vec3 viewDir) {
@@ -1883,16 +1894,13 @@ vec3 Reflect(vec3 color, Reflection r, vec3 traced, float hit) {
 }
 
 // Ground under water shows no reflections of its own, since the water's surface reflects over it. Wet surfaces soak
-// it through.
-vec3 ApplySubmerged(vec3 color, ivec2 p, GBufferTexel g, vec3 pos) {
-    Wetness w = Wetness(1.0, 0.0, 0.0);
+// it through. Where the surface is drawn over it, even as thin as along its edge, the surface soaked what it shows of
+// it (kWaterFs).
+vec3 ApplySubmerged(vec3 color, ivec2 p, vec3 pos) {
     if (uDebugView == DEBUG_WETNESS) {
-        return vec3(w.wet, w.puddle, w.film);
+        return vec3(1.0, 0.0, 0.0);
     }
-    if (uWetOn < 0.5) {
-        return color;
-    }
-    return mix(color, Soak(color, MaterialFrom(g, p, color), w), 1.0 - FogFactor(pos));
+    return uWetOn > 0.5 && !DrawnOver(p) ? SoakedUnderWater(color, p, pos) : color;
 }
 
 // Material reflections, then the water's on top. Only one of them is traced through the scene: the water where it is
@@ -1947,7 +1955,7 @@ vec3 ApplySurface(vec3 color, ivec2 p, vec3 viewDir, float noise) {
         return uDebugView == DEBUG_WETNESS ? vec3(0.0) : color;
     }
     if (waterHeight < 0.0) {
-        return ApplySubmerged(color, p, g, pos.xyz);
+        return ApplySubmerged(color, p, pos.xyz);
     }
     Surface s = SurfaceAt(p, pos, g, color);
     Wetness w = wetting ? WetnessAt(s, waterHeight, noise) : Dry();

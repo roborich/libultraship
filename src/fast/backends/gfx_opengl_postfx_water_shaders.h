@@ -157,6 +157,7 @@ uniform float uCrest;        // World units the highest crest would rise above t
 uniform float uGameTexture;  // How much of the game's own water texture shows over the surface
 uniform float uReflectivity;
 uniform float uFogOn;
+uniform float uWetOn; // Wet Surfaces soak the ground under the water
 uniform sampler2D uKept; // g: the caustics the lit opaque world left to the surface
 
 // The waves: sharp-crested (the exponent of a sine), each shorter and lower than the one before. They tilt and shade
@@ -186,6 +187,7 @@ const float WAVE_SHADE = 3.0;      // How much slopes turned toward the light br
 const float CREST_GLOW = 0.6;      // How much lighter the water turns toward the crests
 const float CREST_LIGHT = 0.6;     // How much sun light passes through the crests toward a view facing it
 const float FLOOR_SHOWN = 0.25;    // Of the ground beneath, how much must show through for caustics to show fully
+const float VIEW_SLANT = 3.0;      // How far a typical view down onto the water travels through it per unit of depth
 
 // Height above the water's rest at xz, in world units, and its slope along x and z. Each wave pushes the shorter ones
 // along its slope, so how far each has been pushed is followed per unit of x and z (dq) for the slope to be exact.
@@ -241,14 +243,26 @@ float GroundDistance(vec2 pix) {
 // The world beneath the surface, bent by it where the water is deep enough
 struct Beneath {
     vec3 color;
-    float through; // How far through the water the view reaches it
+    float through; // How far through the water a typical view would reach it, from its depth
     ivec2 pixel;   // Where it shows on screen
     bool sky;
 };
 
-// How far the view travels through the water is measured straight on: a bent view can land on nearer ground, which
-// would show the water as shallow along the silhouettes of the waves.
-Beneath SeenBeneath(vec3 n, float hitDist, float groundDist) {
+// The ground at q, soaked through like ground under water where the surface isn't drawn over it (ApplySubmerged)
+vec3 GroundColor(ivec2 q) {
+    vec3 color = texelFetch(uSceneColor, q, 0).rgb;
+    float depth = texelFetch(uOpaqueDepth, q, 0).r;
+    if (uWetOn < 0.5 || IsSky(depth)) {
+        return color;
+    }
+    return SoakedUnderWater(color, q, UnprojectDepth(vec2(q) + 0.5, depth).xyz);
+}
+
+// How far the view travels through the water is taken from the depth where the view meets the ground, the same from
+// every angle, so the water's edge holds still as the view turns. A view along the surface would otherwise see deep
+// water where a view down onto it sees none. The depth is measured straight on: a bent view can land on nearer ground,
+// which would show the water as shallow along the silhouettes of the waves.
+Beneath SeenBeneath(vec3 n, float hitDist, float groundDist, float depth) {
     float straight = groundDist - hitDist;
     vec2 bent = gl_FragCoord.xy + n.xz * REFRACT_PIXELS * clamp(straight / REFRACT_DEPTH, 0.0, 1.0);
     // What stands in front of the water can't show through it
@@ -257,8 +271,8 @@ Beneath SeenBeneath(vec3 n, float hitDist, float groundDist) {
     }
     ivec2 q = ClampPixel(ivec2(bent));
     Beneath b;
-    b.color = texelFetch(uSceneColor, q, 0).rgb;
-    b.through = max(straight, 0.0);
+    b.color = GroundColor(q);
+    b.through = max(depth, 0.0) * VIEW_SLANT;
     b.sky = groundDist >= NO_SURFACE;
     b.pixel = q;
     return b;
@@ -449,16 +463,16 @@ void main() {
     // World units across this pixel where it meets the surface, the longer way
     float footprint = max(length(dFdx(vWorld.xz)), length(dFdy(vWorld.xz)));
     float groundDist = GroundDistance(gl_FragCoord.xy);
-    // Waves calm where the ground behind the water rises toward its surface
-    float groundY = uEye.y + dir.y * min(groundDist, 1e5);
-    float calm = smoothstep(0.0, SHORE_CALM, vWorld.y - groundY);
+    // How deep the water is where the view meets the ground. Waves calm where the ground rises toward the surface.
+    float depth = vWorld.y - (uEye.y + dir.y * min(groundDist, 1e5));
+    float calm = smoothstep(0.0, SHORE_CALM, depth);
     float height;
     vec3 n = WaveNormal(hitPos.xz, calm, footprint, height);
     float sunVis = uHasSun > 0.5 && uShadowsValid > 0.5
                        ? SampleShadow(uShadowMap, hitPos, vec3(0.0, 1.0, 0.0), noise)
                        : 1.0;
 
-    Beneath beneath = SeenBeneath(n, hitDist, groundDist);
+    Beneath beneath = SeenBeneath(n, hitDist, groundDist, depth);
     vec3 seen = beneath.color * pow(WaterFilter(), vec3(beneath.through / (uClarity * ABSORB_LENGTH)));
     float cover = beneath.sky ? 1.0 : 1.0 - pow(1.0 - min(vTint.a, 0.95), beneath.through / uClarity);
     vec3 color = mix(seen, WaterBody(n, height, dir, sunVis), cover);
