@@ -694,17 +694,17 @@ void main() {
     Ground ground;
     bool found = GroundUnder(clump.root, ground);
     int kind = ClumpKind(clump, ground);
-    // Large clumps grow wherever the ground is grassy, however sparse the grass around them, unless under water that
-    // grows none. The large clumps' own grid grows nothing else. Moss draws in a pass of its own.
-    float density = UnderWater(GroundPoint(clump, ground)) ? uUnderWaterDensity : uDensity;
-    bool grows = clump.large ? ground.fill >= 0.5 && density > 0.0
+    // Large clumps grow wherever the ground is grassy, however sparse the grass around them, thinned under water as
+    // much as the small ones are. The large clumps' own grid grows nothing else. Moss draws in a pass of its own.
+    vec3 base = GroundPoint(clump, ground);
+    float density = UnderWater(base) ? uUnderWaterDensity : uDensity;
+    bool grows = clump.large ? ground.fill >= 0.5 && clump.hash.z < (density >= uDensity ? 1.0 : density / uDensity)
                              : uLargeKeep == 0.0 && clump.hash.z < density * ground.chance;
     if (!found || !clump.inTile || !grows || kind == PLANT_MOSS || reachFade <= 0.0 ||
         blade >= BladeCount(dist, clump.large)) {
         Collapse();
         return;
     }
-    vec3 base = GroundPoint(clump, ground);
     vec2 corner = CornerLean(ground.texel);
     float nearEdge = length(corner);
     vec3 normal = GroundNormal(ground);

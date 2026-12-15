@@ -718,8 +718,8 @@ vec3 Soak(vec3 color, Material mat, Wetness w) {
 }
 
 // The opaque surface at p, at pos under water, soaked through. It fades into the game's fog as the geometry does.
-vec3 SoakedUnderWater(vec3 color, ivec2 p, vec3 pos) {
-    vec3 soaked = Soak(color, MaterialFrom(GBufferAt(p), p, color), Wetness(1.0, 0.0, 0.0));
+vec3 SoakedUnderWater(vec3 color, GBufferTexel g, ivec2 p, vec3 pos) {
+    vec3 soaked = Soak(color, MaterialFrom(g, p, color), Wetness(1.0, 0.0, 0.0));
     return mix(color, soaked, 1.0 - FogFactor(pos));
 }
 
@@ -1762,7 +1762,7 @@ bool SurfaceShows(ivec2 p, vec4 pos) {
 }
 
 // Whether something wrote its depth in front of the opaque surface, however near it: the water's surface does
-bool DrawnOver(ivec2 p) {
+bool DepthDrawnOver(ivec2 p) {
     return texelFetch(uSceneDepth, p, 0).r < texelFetch(uOpaqueDepth, p, 0).r;
 }
 
@@ -1896,11 +1896,11 @@ vec3 Reflect(vec3 color, Reflection r, vec3 traced, float hit) {
 // Ground under water shows no reflections of its own, since the water's surface reflects over it. Wet surfaces soak
 // it through. Where the surface is drawn over it, even as thin as along its edge, the surface soaked what it shows of
 // it (kWaterFs).
-vec3 ApplySubmerged(vec3 color, ivec2 p, vec3 pos) {
+vec3 ApplySubmerged(vec3 color, ivec2 p, GBufferTexel g, vec3 pos) {
     if (uDebugView == DEBUG_WETNESS) {
         return vec3(1.0, 0.0, 0.0);
     }
-    return uWetOn > 0.5 && !DrawnOver(p) ? SoakedUnderWater(color, p, pos) : color;
+    return uWetOn > 0.5 && !DepthDrawnOver(p) ? SoakedUnderWater(color, g, p, pos) : color;
 }
 
 // Material reflections, then the water's on top. Only one of them is traced through the scene: the water where it is
@@ -1955,7 +1955,7 @@ vec3 ApplySurface(vec3 color, ivec2 p, vec3 viewDir, float noise) {
         return uDebugView == DEBUG_WETNESS ? vec3(0.0) : color;
     }
     if (waterHeight < 0.0) {
-        return ApplySubmerged(color, p, pos.xyz);
+        return ApplySubmerged(color, p, g, pos.xyz);
     }
     Surface s = SurfaceAt(p, pos, g, color);
     Wetness w = wetting ? WetnessAt(s, waterHeight, noise) : Dry();

@@ -359,7 +359,7 @@ void PostFxOGL::SetWaterSurfaceUniforms(Program& p, const PostFxFrame& frame) {
     glUniform1f(p.Loc("uGameTexture"), s.waterGameTexture);
     glUniform1f(p.Loc("uReflectivity"), s.waterReflectivity);
     glUniform1f(p.Loc("uFogOn"), frame.fogMul != 0.0f ? 1.0f : 0.0f);
-    glUniform1f(p.Loc("uWetOn"), s.wetSurfaces ? 1.0f : 0.0f);
+    glUniform1f(p.Loc("uWetOn"), PostFxWantsShoreWetness(params) ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uWindowIor"), WindowIor(s.underwaterWindow));
 }
 

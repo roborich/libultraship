@@ -234,10 +234,14 @@ vec3 WaveNormal(vec2 xz, float calm, float footprint, out float height) {
     return normalize(vec3(-slope.x, 1.0, -slope.y));
 }
 
-// How far along a ray from the eye through a pixel the opaque world lies, huge through the sky
-float GroundDistance(vec2 pix) {
+// The ray from the eye through a pixel, as far as the opaque world it meets, huge through the sky
+ViewRay GroundRay(vec2 pix) {
     ivec2 q = ClampPixel(ivec2(pix));
-    return RayThrough(vec2(q) + 0.5, texelFetch(uOpaqueDepth, q, 0).r).dist;
+    return RayThrough(vec2(q) + 0.5, texelFetch(uOpaqueDepth, q, 0).r);
+}
+
+float GroundDistance(vec2 pix) {
+    return GroundRay(pix).dist;
 }
 
 // The world beneath the surface, bent by it where the water is deep enough
@@ -248,14 +252,15 @@ struct Beneath {
     bool sky;
 };
 
-// The ground at q, soaked through like ground under water where the surface isn't drawn over it (ApplySubmerged)
-vec3 GroundColor(ivec2 q) {
+// The ground at q, which the ray meets, soaked through like ground under water where the surface isn't drawn over it
+// (ApplySubmerged). What a bent view finds above the water's level, past its edge, stays dry.
+vec3 SoakedGround(ivec2 q, ViewRay ray) {
     vec3 color = texelFetch(uSceneColor, q, 0).rgb;
-    float depth = texelFetch(uOpaqueDepth, q, 0).r;
-    if (uWetOn < 0.5 || IsSky(depth)) {
+    vec3 pos = uEye + ray.dir * ray.dist;
+    if (uWetOn < 0.5 || ray.dist >= NO_SURFACE || pos.y >= vWorld.y) {
         return color;
     }
-    return SoakedUnderWater(color, q, UnprojectDepth(vec2(q) + 0.5, depth).xyz);
+    return SoakedUnderWater(color, GBufferAt(q), q, pos);
 }
 
 // How far the view travels through the water is taken from the depth where the view meets the ground, the same from
@@ -266,12 +271,14 @@ Beneath SeenBeneath(vec3 n, float hitDist, float groundDist, float depth) {
     float straight = groundDist - hitDist;
     vec2 bent = gl_FragCoord.xy + n.xz * REFRACT_PIXELS * clamp(straight / REFRACT_DEPTH, 0.0, 1.0);
     // What stands in front of the water can't show through it
-    if (GroundDistance(bent) - hitDist < 0.0) {
+    ViewRay ray = GroundRay(bent);
+    if (ray.dist - hitDist < 0.0) {
         bent = gl_FragCoord.xy;
+        ray = GroundRay(bent);
     }
     ivec2 q = ClampPixel(ivec2(bent));
     Beneath b;
-    b.color = GroundColor(q);
+    b.color = SoakedGround(q, ray);
     b.through = max(depth, 0.0) * VIEW_SLANT;
     b.sky = groundDist >= NO_SURFACE;
     b.pixel = q;

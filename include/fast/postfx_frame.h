@@ -299,8 +299,14 @@ inline float PostFxDistanceSqXZ(float minX, float minZ, float maxX, float maxZ, 
     return dx * dx + dz * dz;
 }
 
+// Grass grows at Grass Density, and under the game's water at a density of its own
 inline bool PostFxGrowsGrass(const PostFxSettings& s) {
-    return s.grass && s.grassDensity > 0.0f && s.grassHeight > 0.0f;
+    return s.grass && std::max(s.grassDensity, s.grassUnderWater) > 0.0f && s.grassHeight > 0.0f;
+}
+
+// ...and on land, where grass on walls and flowers grow with it
+inline bool PostFxGrowsLandGrass(const PostFxSettings& s) {
+    return PostFxGrowsGrass(s) && s.grassDensity > 0.0f;
 }
 
 // Grass and moss grow from a map of the ground; moss and vines grow on walls
@@ -308,14 +314,14 @@ inline bool PostFxWantsGroundPlants(const PostFxSettings& s) {
     return PostFxGrowsGrass(s) || s.moss;
 }
 
-// Grass on walls grows with the grass
+// Grass on walls grows with the grass on land
 inline bool PostFxWantsWallGrass(const PostFxSettings& s) {
-    return s.wallGrass && PostFxGrowsGrass(s);
+    return s.wallGrass && PostFxGrowsLandGrass(s);
 }
 
-// Flowers grow with the grass, on the ground it captures
+// Flowers grow with the grass on land, on the ground it captures
 inline bool PostFxWantsFlowers(const PostFxSettings& s) {
-    return s.flowers && s.flowerSize > 0.0f && PostFxGrowsGrass(s);
+    return s.flowers && s.flowerSize > 0.0f && PostFxGrowsLandGrass(s);
 }
 
 inline bool PostFxWantsWallPlants(const PostFxSettings& s) {

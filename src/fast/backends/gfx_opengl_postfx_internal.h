@@ -162,6 +162,11 @@ void MapRectAround(const float eye[3], float range, int size, float rect[4]);
 // World units from Link that the stir map reaches, and its texels along a side
 constexpr float kStirRange = 400.0f;
 constexpr int kStirMapSize = 160;
+// Ground under and beside water is wet in any weather
+inline bool PostFxWantsShoreWetness(const PostFxParams& params) {
+    return params.settings.wetSurfaces && params.numWaterPlanes > 0;
+}
+
 // The wind, and how far the mist reaches
 const char* FogShaderDefines();
 // Share of the air's motion the ground cover's streaks move with, which carries what Link stirs of it along too
