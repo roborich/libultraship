@@ -46,7 +46,8 @@ std::string PlantVsBase() {
 const char* GrassVs() {
     static const std::string source = PlantVsBase() + PostFxShaders::kGrowthCodes + PostFxShaders::kGroundMapRead +
                                       PostFxShaders::kGroundPlantsVs + PostFxShaders::kGrassBladeVs +
-                                      PostFxShaders::kGrassWater + PostFxShaders::kGrassVsMain;
+                                      PostFxShaders::kWaterBoxes + PostFxShaders::kGrassWater +
+                                      PostFxShaders::kGrassVsMain;
     return source.c_str();
 }
 
@@ -1041,20 +1042,16 @@ void PostFxOGL::CompileProgram(Program& p) {
     std::string header = std::string(kVersionHeader) + kSharedDefines + p.defines;
     std::string vs = header + p.vsBody;
     std::string fs = header;
-    const std::pair<Prelude, const char*> preludes[] = { { kCore, PostFxShaders::kPreludeCore },
-                                                         { kShadows, PostFxShaders::kPreludeShadows },
-                                                         { kLights, PostFxShaders::kPreludeLights },
-                                                         { kGBuffer, PostFxShaders::kPreludeGBuffer },
-                                                         { kClouds, PostFxShaders::kPreludeClouds },
-                                                         { kBeams, PostFxShaders::kPreludeBeams },
-                                                         { kWindows, PostFxShaders::kPreludeWindows },
-                                                         { kWater, PostFxShaders::kPreludeWater },
-                                                         { kAir, PostFxShaders::kAirRead },
-                                                         { kTerrain, PostFxShaders::kTerrainRead },
-                                                         { kFloors, PostFxShaders::kPreludeFloors },
-                                                         { kCover, PostFxShaders::kPreludeCover },
-                                                         { kTemporal, PostFxShaders::kPreludeTemporal },
-                                                         { kTrace, PostFxShaders::kPreludeTrace } };
+    const std::pair<Prelude, const char*> preludes[] = {
+        { kCore, PostFxShaders::kPreludeCore },       { kShadows, PostFxShaders::kPreludeShadows },
+        { kLights, PostFxShaders::kPreludeLights },   { kGBuffer, PostFxShaders::kPreludeGBuffer },
+        { kClouds, PostFxShaders::kPreludeClouds },   { kBeams, PostFxShaders::kPreludeBeams },
+        { kWindows, PostFxShaders::kPreludeWindows }, { kWater, PostFxShaders::kWaterBoxes },
+        { kWater, PostFxShaders::kPreludeWater },     { kAir, PostFxShaders::kAirRead },
+        { kTerrain, PostFxShaders::kTerrainRead },    { kFloors, PostFxShaders::kPreludeFloors },
+        { kCover, PostFxShaders::kPreludeCover },     { kTemporal, PostFxShaders::kPreludeTemporal },
+        { kTrace, PostFxShaders::kPreludeTrace }
+    };
     if (p.preludes & kWindows) {
         fs += WindowShaderDefines();
     }

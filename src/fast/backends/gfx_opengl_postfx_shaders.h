@@ -1382,12 +1382,36 @@ void main() {
 }
 )";
 
-// The water boxes' surfaces. The game draws its water over them without writing depth, so the depth buffer holds the
-// ground beneath.
-static const char* kPreludeWater = R"(
+// The game's water boxes: rectangles of water up to a height, with the box a point lies under. Shared by the passes
+// that read the water (kWater) and the grass, which grows under it at a density of its own.
+static const char* kWaterBoxes = R"(
 uniform int uNumWater;
 uniform vec4 uWaterRect[16];
 uniform float uWaterY[16];
+
+// Whether xz lies within water box i's rectangle
+bool InWaterRect(int i, vec2 xz) {
+    vec4 r = uWaterRect[i];
+    return xz.x >= r.x && xz.x <= r.z && xz.y >= r.y && xz.y <= r.w;
+}
+
+// The water box pos lies beneath, if any; -1 if none
+int WaterAbove(vec3 pos) {
+    for (int i = 0; i < 16; i++) {
+        if (i >= uNumWater) {
+            break;
+        }
+        if (pos.y < uWaterY[i] && InWaterRect(i, pos.xz)) {
+            return i;
+        }
+    }
+    return -1;
+}
+)";
+
+// The water boxes' surfaces. The game draws its water over them without writing depth, so the depth buffer holds the
+// ground beneath. Follows kWaterBoxes.
+static const char* kPreludeWater = R"(
 uniform float uWaveTime;     // Seconds the waves have moved, at Wave Speed
 uniform vec2 uWaterWaves[16]; // How high each one's waves stand, in world units, and its longest wave's wavenumber
 uniform float uCaustics;      // How strongly caustics show on the ground beneath the water, 0 for none
@@ -1430,19 +1454,6 @@ bool CausticsOn() {
     return uCaustics > 0.0 && uLightDir.y > 0.0;
 }
 
-// The water box pos lies beneath, if any; -1 if none
-int WaterAbove(vec3 pos) {
-    for (int i = 0; i < 16; i++) {
-        if (i >= uNumWater) {
-            break;
-        }
-        vec4 r = uWaterRect[i];
-        if (pos.y < uWaterY[i] && pos.x >= r.x && pos.x <= r.z && pos.z >= r.y && pos.z <= r.w) {
-            return i;
-        }
-    }
-    return -1;
-}
 
 // How strongly caustics show on ground at pos beneath water box i, before its facing and shadow: growing from none at
 // the waterline over Shore Fade, weaker under lower waves
@@ -1503,9 +1514,7 @@ float WaterDistance(vec3 dir, float limit, out int plane) {
             continue;
         }
         float t = (y - uEye.y) / dir.y;
-        vec3 h = uEye + dir * t;
-        vec4 r = uWaterRect[i];
-        if (t > 0.0 && t < best && h.x >= r.x && h.x <= r.z && h.z >= r.y && h.z <= r.w) {
+        if (t > 0.0 && t < best && InWaterRect(i, (uEye + dir * t).xz)) {
             best = t;
             plane = i;
         }
@@ -1521,8 +1530,7 @@ float WaterExit(vec3 dir, float limit) {
             break;
         }
         float y = uWaterY[i];
-        vec4 r = uWaterRect[i];
-        if (uEye.y < y && uEye.x >= r.x && uEye.x <= r.z && uEye.z >= r.y && uEye.z <= r.w) {
+        if (uEye.y < y && InWaterRect(i, uEye.xz)) {
             return dir.y > 1e-4 ? min((y - uEye.y) / dir.y, limit) : limit;
         }
     }

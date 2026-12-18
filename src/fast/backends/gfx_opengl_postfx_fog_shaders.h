@@ -78,9 +78,8 @@ float WaterOver(vec2 xz, float ground, float top) {
         if (i >= uNumWater) {
             break;
         }
-        vec4 r = uWaterRect[i];
         float y = uWaterY[i];
-        if (y > ground && y <= top && xz.x >= r.x && xz.x <= r.z && xz.y >= r.y && xz.y <= r.w) {
+        if (y > ground && y <= top && InWaterRect(i, xz)) {
             ground = y;
         }
     }

@@ -32,21 +32,12 @@ void main() {
 }
 )";
 
-// The game's water as rectangles at a height: grass under it grows at a density of its own
+// Grass under the game's water grows at a density of its own. Follows kWaterBoxes.
 static const char* kGrassWater = R"(
 uniform float uUnderWaterDensity;
-uniform int uNumWater;
-uniform vec4 uWaterRect[16];
-uniform float uWaterY[16];
 
 bool UnderWater(vec3 p) {
-    for (int i = 0; i < uNumWater; i++) {
-        vec4 r = uWaterRect[i];
-        if (p.y < uWaterY[i] && p.x >= r.x && p.x <= r.z && p.z >= r.y && p.z <= r.w) {
-            return true;
-        }
-    }
-    return false;
+    return WaterAbove(p) >= 0;
 }
 )";
 
