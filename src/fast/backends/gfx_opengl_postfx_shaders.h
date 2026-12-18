@@ -190,6 +190,7 @@ uniform vec3 uLightDir;
 uniform vec3 uLightColor;
 uniform vec3 uAmbientColor;
 uniform float uHasSun;
+uniform float uDimming; // Where no sky shows, how far everything is put in shadow from the scene's main light
 
 const float PI = 3.14159265;
 const float GOLDEN_ANGLE = 2.39996;
@@ -310,6 +311,13 @@ float InterleavedGradientNoise(vec2 fragCoord) {
 // Per-pixel noise that also changes every frame, for effects whose grain should not sit still
 float FrameNoise(vec2 fragCoord) {
     return InterleavedGradientNoise(fragCoord + float(uFrame % 64) * 5.588238);
+}
+
+// The share of the light a scene keeps where Darkness puts all of it in shadow from its main light, as no sky shows:
+// its ambient share, per channel. Surfaces and the air dim alike.
+vec3 DarknessKept() {
+    vec3 ambientShare = clamp(uAmbientColor / (uAmbientColor + uLightColor + vec3(1e-3)), 0.0, 1.0);
+    return mix(vec3(1.0), ambientShare, uDimming);
 }
 
 float Luma(vec3 c) {
@@ -954,7 +962,6 @@ uniform bool uAnyPointShadow;             // Some light has a row in uPointShado
 uniform vec3 uLightningLight; // Color of the strike at its current brightness
 uniform vec3 uLightningDir;
 uniform float uFloatTarget; // The target holds light brighter than white
-uniform float uDimming;     // Where no sky shows, how far everything is put in shadow from the scene's main light
 
 layout(location = 0) out vec4 fragColor;
 // r = share of the light that reflections leave on top: highlights and glow; g = caustics left to the water's surface
@@ -1316,7 +1323,7 @@ void main() {
     vec3 total = uAmbientColor + uLightColor + vec3(1e-3);
     vec3 ambientShare = clamp(uAmbientColor / total, 0.0, 1.0);
     vec3 shadowTint = mix(vec3(1.0), ambientShare, uShadowStrength);
-    vec3 lit = mix(shadowTint, vec3(1.0), l.visibility) * mix(vec3(1.0), ambientShare, uDimming);
+    vec3 lit = mix(shadowTint, vec3(1.0), l.visibility) * DarknessKept();
 
     GBufferTexel g = GBufferAt(p);
     bool windowLit = any(greaterThan(l.window, vec4(0.0)));

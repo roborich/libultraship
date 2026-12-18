@@ -231,10 +231,10 @@ uniform float uShafts;         // Under water, how brightly the sun shows in sha
 out vec4 fragColor;
 
 // The haze, the mist and the ground cover are the same air and are lit alike: by the light from all around, as the
-// surfaces around them are, by torches and flames, and by the sun or moon where it reaches them, scattered onward more
-// than to the sides
+// surfaces around them are, dimmed by Darkness as they are; by torches and flames; and by the sun or moon where it
+// reaches them, scattered onward more than to the sides
 vec3 AirAmbient() {
-    return mix(uAmbientColor, uFogColor, 0.5);
+    return mix(uAmbientColor, uFogColor, 0.5) * DarknessKept();
 }
 
 const float AIR_PHASE_SIDE = 0.2;   // Share of the sun's light the air scatters to every side

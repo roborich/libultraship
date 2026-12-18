@@ -1814,6 +1814,7 @@ void PostFxOGL::SetViewUniforms(Program& p, const PostFxFrame& frame) {
     glUniform3fv(p.Loc("uLightColor"), 1, params->lightColor);
     glUniform3fv(p.Loc("uAmbientColor"), 1, params->ambientColor);
     glUniform1f(p.Loc("uHasSun"), params->hasSun ? 1.0f : 0.0f);
+    glUniform1f(p.Loc("uDimming"), std::clamp(params->dimming, 0.0f, 1.0f));
 }
 
 void PostFxOGL::SetShadowUniforms(Program& p, const PostFxFrame& frame) {
@@ -2023,7 +2024,6 @@ void PostFxOGL::RunOpaqueComposite(GLuint fbo, int width, int height, const Post
     glUniform1f(p.Loc("uAoStrength"), s.ssao ? s.aoStrength : 0.0f);
     glUniform1f(p.Loc("uBounceStrength"), s.bounceLight ? s.bounceStrength : 0.0f);
     glUniform1f(p.Loc("uFloatTarget"), floatTarget ? 1.0f : 0.0f);
-    glUniform1f(p.Loc("uDimming"), std::clamp(params.dimming, 0.0f, 1.0f));
     SetWaterUniforms(p, frame);
     if (s.debugView == POSTFX_DEBUG_LIGHT_SOURCES) {
         glUniform3fv(p.Loc("uDebugLightColors"), POSTFX_MAX_POINT_LIGHTS, &kPostFxDebugLightColors[0][0]);
