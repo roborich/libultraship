@@ -20,8 +20,7 @@ constexpr float kMaxFogStep = 0.25f;
 } // namespace
 
 const char* WindShaderDefines() {
-    static const std::string defines = "#define WIND_DIR " + GlslVec(kPostFxWindDir) + "\n#define WIND_GUST " +
-                                       GlslVec(kPostFxWindGust) + "\n#define WIND_FLUTTER " +
+    static const std::string defines = "#define WIND_GUST " + GlslVec(kPostFxWindGust) + "\n#define WIND_FLUTTER " +
                                        GlslVec(kPostFxWindFlutter) + "\n#define WIND_SPEED " +
                                        std::to_string(kPostFxWindSpeed) + "\n";
     return defines.c_str();
@@ -41,7 +40,10 @@ void MapRectAround(const float eye[3], float range, int size, float rect[4]) {
 // its ground cover all move with the same air, and with Link's stirring of it
 void PostFxOGL::StepAir(const PostFxFrame& frame, bool wanted) {
     float now = Seconds();
-    StepFogMotion(frame.params->settings, std::clamp(now - mAirTime, 0.0f, kMaxFogStep));
+    float dt = std::clamp(now - mAirTime, 0.0f, kMaxFogStep);
+    const PostFxParams& params = *frame.params;
+    StepPostFxWind(mWind, params.windDir, params.windStrength, dt);
+    StepFogMotion(params.settings, dt);
     mAirTime = now;
     if (!wanted) {
         StepStir(frame, false);
@@ -62,9 +64,9 @@ void PostFxOGL::StepAir(const PostFxFrame& frame, bool wanted) {
 // The steady wind carries the fog on, and its shapes change, each as fast as its slider says. Both go on from where
 // they were, so that moving a slider changes how fast they go without jumping.
 void PostFxOGL::StepFogMotion(const PostFxSettings& s, float dt) {
-    float drift = kFogSteadyWind * std::max(s.fogDrift, 0.0f) * dt;
-    mFogDrifted[0] += kPostFxWindDir[0] * drift;
-    mFogDrifted[1] += kPostFxWindDir[2] * drift;
+    float drift = kFogSteadyWind * std::max(s.fogDrift, 0.0f) * mWind.strength * dt;
+    mFogDrifted[0] += mWind.dir[0] * drift;
+    mFogDrifted[1] += mWind.dir[2] * drift;
     mFogBoiled += std::max(s.fogSway, 0.0f) * dt;
 }
 
@@ -77,7 +79,9 @@ void PostFxOGL::DrawAirMap(const PostFxFrame& frame) {
     Program& p = mAirMapProgram;
     glUseProgram(p.id);
     glUniform4fv(p.Loc("uAirRect"), 1, mAirMapRect);
-    glUniform1f(p.Loc("uAirTime"), mAirTime);
+    SetWindUniforms(p);
+    glUniform2f(p.Loc("uGustPhase"), mWind.gustPhase, mWind.flutterPhase);
+    glUniform2fv(p.Loc("uFlutterDir"), 1, mWind.flutterDir);
     DrawFullscreen(mAirMap.fbo, kAirMapSize, kAirMapSize);
 }
 
@@ -85,7 +89,14 @@ void PostFxOGL::DrawAirMap(const PostFxFrame& frame) {
 void PostFxOGL::SetAirUniforms(Program& p) {
     BindTexture(kUnitAirMap, mAirMap.Color().id);
     glUniform4fv(p.Loc("uAirRect"), 1, mAirMapRect);
+    SetWindUniforms(p);
     SetStirUniforms(p);
+}
+
+// The way the wind blows and how hard
+void PostFxOGL::SetWindUniforms(Program& p) {
+    glUniform3fv(p.Loc("uWindDir"), 1, mWind.dir);
+    glUniform1f(p.Loc("uWindStrength"), mWind.strength);
 }
 
 } // namespace Fast

@@ -51,8 +51,8 @@ class PostFxOGL final : public PostFxBackend {
     PostFxCaps GetPostFxCaps() override;
     void ApplyPostFx(int fbId, const PostFxFrame& frame) override;
     // The air's clock, which steps once a world (StepAir)
-    float PostFxTime() override {
-        return mAirTime;
+    const PostFxWindState& PostFxCurrentWind() override {
+        return mWind;
     }
     void PreparePostFxGrass(const PostFxFrame& frame) override;
     void DrawPostFxGrass(int fbId, const PostFxFrame& frame) override;
@@ -311,6 +311,7 @@ class PostFxOGL final : public PostFxBackend {
     void StepFogMotion(const PostFxSettings& s, float dt);
     void DrawAirMap(const PostFxFrame& frame);
     void SetAirUniforms(Program& p);
+    void SetWindUniforms(Program& p);
     // Link stirring the air around him, in gfx_opengl_postfx_stir.cpp
     void StepStir(const PostFxFrame& frame, bool wanted);
     bool EnsureStirTargets();
@@ -526,6 +527,7 @@ class PostFxOGL final : public PostFxBackend {
     Target mAirMap;             // The air around the camera from above (kAirMapFs), drawn at each world's end
     float mAirMapRect[4] = {};  // As mMistMapRect
     float mAirTime = 0.0f;      // Seconds, as Seconds() gives them, that the air map was drawn for
+    PostFxWindState mWind;      // As the air map was drawn with it
     float mFogDrifted[2] = {};  // How far the steady wind has carried the fog along x and z (StepFogMotion)
     float mFogBoiled = 0.0f;    // ...and seconds its shapes have changed for, at the rate Fog Sway sets
     // The stir map around Link (kStirAdvectFs): its state and churn, taking turns frame to frame, mStir[mStirCurrent]

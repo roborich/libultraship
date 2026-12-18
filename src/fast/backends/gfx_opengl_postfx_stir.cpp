@@ -122,8 +122,8 @@ void PostFxOGL::AdvectStir(const PostFxFrame& frame, float dt, const float prevR
     BindTexture(kUnitAirMap, mAirMap.Color().id);
     glUniform4fv(p.Loc("uAirRect"), 1, mAirMapRect);
     glUniform1f(p.Loc("uAirCarry"), kPostFxWindSpeed * FogSway(s) * kFogShare);
-    float steady = kFogSteadyWind * std::max(s.fogDrift, 0.0f) * kFogShare;
-    glUniform2f(p.Loc("uAirSteady"), kPostFxWindDir[0] * steady, kPostFxWindDir[2] * steady);
+    float steady = kFogSteadyWind * std::max(s.fogDrift, 0.0f) * mWind.strength * kFogShare;
+    glUniform2f(p.Loc("uAirSteady"), mWind.dir[0] * steady, mWind.dir[2] * steady);
     DrawFullscreen(mStirWork.fbo, kStirMapSize, kStirMapSize);
 }
 

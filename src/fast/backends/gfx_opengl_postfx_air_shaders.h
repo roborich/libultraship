@@ -15,6 +15,8 @@ uniform sampler2D uStirMap;   // xy = how fast Link has set the air moving, zw =
 uniform sampler2D uStirChurn; // r = how stirred up he has left the ground cover
 uniform vec4 uStirRect;       // As uAirRect
 uniform float uStirOn;
+uniform vec3 uWindDir;        // The way the wind blows, across the ground
+uniform float uWindStrength;  // How hard, 1 at the game's usual speed
 
 struct Air {
     vec2 bend;    // How far it leans a plant's tip along x and z, as a share of the plant's height
@@ -49,24 +51,26 @@ Air AirAt(vec2 xz) {
 
 // The air map: the air around the camera seen from above. xy = how far it bends plants, zw = how far its gusts have
 // carried it, back and forth with the plants. The steady wind that carries the fog on is the fog's own (uFogSteady).
-// WIND_DIR, WIND_GUST, WIND_FLUTTER and WIND_SPEED come from the backend (WindShaderDefines), as PostFxWind
-// has them.
+// WIND_GUST, WIND_FLUTTER and WIND_SPEED come from the backend (WindShaderDefines), as PostFxWind has them.
 static const char* kAirMapFs = R"(
 uniform vec4 uAirRect;
-uniform float uAirTime;
+uniform vec2 uGustPhase;  // How far the gusts and the flutter have come, radians
+uniform vec2 uFlutterDir; // The flutter's pattern, turned with the wind
+uniform vec3 uWindDir;
+uniform float uWindStrength;
 
 out vec4 fragColor;
 
 void main() {
     vec2 xz = uAirRect.xy + gl_FragCoord.xy * uAirRect.z;
-    // Slow gusts across the field and a faster flutter
-    float gust = dot(xz, WIND_DIR.xz) * WIND_GUST.x - uAirTime * WIND_GUST.y;
-    float flutter = dot(xz, WIND_FLUTTER.xy) + uAirTime * WIND_FLUTTER.z;
-    float bend = sin(gust) * WIND_GUST.z + sin(flutter) * WIND_FLUTTER.w;
+    // Slow gusts across the field and a faster flutter, both as far as the wind is strong
+    float gust = dot(xz, uWindDir.xz) * WIND_GUST.x - uGustPhase.x;
+    float flutter = dot(xz, uFlutterDir) + uGustPhase.y;
+    float bend = (sin(gust) * WIND_GUST.z + sin(flutter) * WIND_FLUTTER.w) * uWindStrength;
     // The air moves at WIND_SPEED for each unit a plant bends, so how far it has been carried is the bend's integral
-    // over time
+    // over time. The gusts travel as fast as the wind is strong, so that is the same at any strength.
     float push = (cos(gust) * WIND_GUST.z / WIND_GUST.y - cos(flutter) * WIND_FLUTTER.w / WIND_FLUTTER.z) * WIND_SPEED;
-    fragColor = vec4(WIND_DIR.xz * bend, WIND_DIR.xz * push);
+    fragColor = vec4(uWindDir.xz * bend, uWindDir.xz * push);
 }
 )";
 

@@ -11,26 +11,28 @@ namespace {
 constexpr float kMinCardSpan = 1e-3f;
 
 // The wind at a root, carrying a point this far up a plant of this height
-void SwayAt(float rootX, float rootZ, float up, float height, float time, float strength, float out[3]) {
-    float wind[3];
-    PostFxWind(rootX, rootZ, time, wind);
-    const float bend = strength * height * up * up;
+void SwayAt(float rootX, float rootZ, float up, float height, const PostFxWindState& wind, float strength,
+            float out[3]) {
+    float bend[3];
+    PostFxWind(rootX, rootZ, wind, bend);
+    const float reach = strength * height * up * up;
     for (int i = 0; i < 3; i++) {
-        out[i] = wind[i] * bend;
+        out[i] = bend[i] * reach;
     }
 }
 
 } // namespace
 
-void PostFxModelSwayOffset(const PostFxSway& sway, const float model[4][4], const float world[3], float time,
-                           float strength, float out[3]) {
+void PostFxModelSwayOffset(const PostFxSway& sway, const float model[4][4], const float world[3],
+                           const PostFxWindState& wind, float strength, float out[3]) {
     // The model's origin, where the matrix moves it (N64 row-vector order)
     const float rootY = model[3][1];
     const float up = std::clamp((world[1] - rootY - sway.base) / sway.height, 0.0f, 1.0f);
-    SwayAt(model[3][0], model[3][2], up, sway.height, time, strength, out);
+    SwayAt(model[3][0], model[3][2], up, sway.height, wind, strength, out);
 }
 
-bool PostFxCardSwayOffsets(const float world[3][3], const float v[3], float time, float strength, float out[3][3]) {
+bool PostFxCardSwayOffsets(const float world[3][3], const float v[3], const PostFxWindState& wind, float strength,
+                           float out[3][3]) {
     int top = 0, bottom = 0;
     for (int i = 1; i < 3; i++) {
         top = v[i] < v[top] ? i : top;
@@ -46,14 +48,14 @@ bool PostFxCardSwayOffsets(const float world[3][3], const float v[3], float time
     for (int i = 0; i < 3; i++) {
         const float down = std::clamp(v[i], 0.0f, 1.0f);
         const float up = rootAtBottom ? 1.0f - down : down;
-        SwayAt(world[i][0], world[i][2], up, height, time, strength, out[i]);
+        SwayAt(world[i][0], world[i][2], up, height, wind, strength, out[i]);
     }
     return true;
 }
 
-void PostFxPlantSway::BeginWorld(const PostFxParams& params, float time) {
+void PostFxPlantSway::BeginWorld(const PostFxParams& params, const PostFxWindState& wind) {
     mStrength = PostFxWantsSway(params.settings) ? params.settings.plantSwayWind : 0.0f;
-    mTime = time;
+    mWind = wind;
     mModel = {};
     UpdateTextures(params);
 }

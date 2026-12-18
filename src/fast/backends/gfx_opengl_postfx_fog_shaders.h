@@ -429,7 +429,7 @@ vec2 CoverShapeAt(vec2 xz, float dist, float pooling) {
     float pools = swirl.y + 0.5;
     vec2 q = xz - flow - air.swept;
     // Along and across the wind, bent by the curl
-    vec2 wind = vec2(dot(q, WIND_DIR.xz), dot(q, vec2(-WIND_DIR.z, WIND_DIR.x))) + vec2(0.0, swirl.x * COVER_CURL);
+    vec2 wind = vec2(dot(q, uWindDir.xz), dot(q, vec2(-uWindDir.z, uWindDir.x))) + vec2(0.0, swirl.x * COVER_CURL);
     float streaks = LatticeNoise(wind / COVER_STREAK_SIZE);
     float far = smoothstep(COVER_PATCH_FADE.x, COVER_PATCH_FADE.y, dist);
     float pattern = mix(streaks * 0.55 + pools * 0.45, 0.5, far) + pooling;

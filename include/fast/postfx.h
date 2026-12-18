@@ -333,6 +333,10 @@ typedef struct PostFxParams {
     int32_t numFlowerTextures;
     float playerPos[3]; // Where blades of grass bend away from
     PostFxStir stir;
+    // The game's wind: the way it blows across the ground (x and z of a unit vector), and how hard, 1 at its usual
+    // speed
+    float windDir[2];
+    float windStrength;
 
     float lightDir[3]; // Unit vector pointing toward the sun/moon, world space
     float lightColor[3];

@@ -356,26 +356,55 @@ inline bool PostFxWantsSway(const PostFxSettings& s) {
     return s.plantSway && s.plantSwayWind > 0.0f;
 }
 
-// The way the wind blows over the ground, and how far it carries a plant's tip at a point at a time (seconds on the
-// backend's clock), as a share of the plant's height: slow gusts across the field and a faster flutter. The backend's
-// air map is built from the same numbers (WindShaderDefines), and every shader the wind moves reads it.
+// The wind over the ground, and how far it carries a plant's tip at a point, as a share of the plant's height: slow
+// gusts along the way it blows and a faster flutter. The backend's air map is built from the same numbers, and every
+// shader the wind moves reads it. Gusts: how often they come along the wind, how fast they travel and how far they
+// carry. Flutter: how often it comes along x and along z with the wind blowing along kPostFxWindDir (its pattern turns
+// with the wind), how fast and how far. Speeds and reaches are at the game's usual wind (PostFxParams::windStrength 1).
 constexpr float kPostFxWindDir[3] = { 0.912f, 0.0f, 0.410f };
-// Gusts: how often they come along the wind, how fast they travel and how far they carry. Flutter: how often it comes
-// along x and along z, how fast and how far.
 constexpr float kPostFxWindGust[3] = { 0.012f, 1.3f, 0.6f };
 constexpr float kPostFxWindFlutter[4] = { -0.021f, 0.017f, 3.1f, 0.25f };
 // World units a second the air moves for each unit a plant bends, the speed the gusts travel at. The air sways back and
 // forth with the plants; a steady wind is the fog's own (kFogSteadyWind).
 constexpr float kPostFxWindSpeed = kPostFxWindGust[1] / kPostFxWindGust[0];
+// The game's wind blows at most this many times its usual speed here
+constexpr float kPostFxMaxWindStrength = 3.0f;
 
-inline void PostFxWind(float x, float z, float time, float out[3]) {
+// The wind as it blows this frame: its way, how hard, and how far its gusts and flutter have come, which go on from
+// where they were as it strengthens or slackens, so they never jump
+struct PostFxWindState {
+    float dir[3] = { kPostFxWindDir[0], kPostFxWindDir[1], kPostFxWindDir[2] }; // Unit vector across the ground
+    float flutterDir[2] = { kPostFxWindFlutter[0], kPostFxWindFlutter[1] };     // Turned with it
+    float strength = 1.0f;
+    float gustPhase = 0.0f; // Radians
+    float flutterPhase = 0.0f;
+};
+
+// Steps the wind on by dt seconds, blowing the game's way (x and z) as hard as it does
+inline void StepPostFxWind(PostFxWindState& w, const float gameDir[2], float strength, float dt) {
+    constexpr float kTwoPi = 6.2831853f;
+    float len = std::sqrt(gameDir[0] * gameDir[0] + gameDir[1] * gameDir[1]);
+    if (len > 1e-3f) {
+        w.dir[0] = gameDir[0] / len;
+        w.dir[2] = gameDir[1] / len;
+    }
+    // The flutter's pattern turns from kPostFxWindDir's to the wind's
+    float c = w.dir[0] * kPostFxWindDir[0] + w.dir[2] * kPostFxWindDir[2];
+    float s = w.dir[2] * kPostFxWindDir[0] - w.dir[0] * kPostFxWindDir[2];
+    w.flutterDir[0] = kPostFxWindFlutter[0] * c - kPostFxWindFlutter[1] * s;
+    w.flutterDir[1] = kPostFxWindFlutter[0] * s + kPostFxWindFlutter[1] * c;
+    w.strength = std::clamp(strength, 0.0f, kPostFxMaxWindStrength);
+    w.gustPhase = std::fmod(w.gustPhase + dt * kPostFxWindGust[1] * w.strength, kTwoPi);
+    w.flutterPhase = std::fmod(w.flutterPhase + dt * kPostFxWindFlutter[2] * w.strength, kTwoPi);
+}
+
+inline void PostFxWind(float x, float z, const PostFxWindState& w, float out[3]) {
     const float gust =
-        std::sin((x * kPostFxWindDir[0] + z * kPostFxWindDir[2]) * kPostFxWindGust[0] - time * kPostFxWindGust[1]) *
-            kPostFxWindGust[2] +
-        std::sin(x * kPostFxWindFlutter[0] + z * kPostFxWindFlutter[1] + time * kPostFxWindFlutter[2]) *
-            kPostFxWindFlutter[3];
+        (std::sin((x * w.dir[0] + z * w.dir[2]) * kPostFxWindGust[0] - w.gustPhase) * kPostFxWindGust[2] +
+         std::sin(x * w.flutterDir[0] + z * w.flutterDir[1] + w.flutterPhase) * kPostFxWindFlutter[3]) *
+        w.strength;
     for (int i = 0; i < 3; i++) {
-        out[i] = kPostFxWindDir[i] * gust;
+        out[i] = w.dir[i] * gust;
     }
 }
 

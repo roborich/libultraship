@@ -637,7 +637,7 @@ vec3 LeafPull(Leaf l) {
     vec3 sway = Wind(l.node);
     float rate = mix(BOUNCE_RATE.x, BOUNCE_RATE.y, uVineSway.y) * (0.8 + 0.4 * h.x);
     float bounce = 0.5 - 0.5 * cos((uTime * rate + h.y) * 6.2832);
-    vec3 springy = WIND_DIR * (0.7 + 0.35 * dot(sway, WIND_DIR)) * bounce;
+    vec3 springy = uWindDir * (0.7 + 0.35 * dot(sway, uWindDir)) * bounce;
     vec3 pull = mix(sway, springy, uVineSway.z) * uVineSway.x;
     return pull + l.face * length(pull) * (0.4 + 0.4 * l.hash.w);
 }

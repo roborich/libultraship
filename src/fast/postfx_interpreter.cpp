@@ -350,7 +350,7 @@ void InterpreterPostFx::BeginWorld(const PostFxParams* params) {
         ViewMatrixEye(viewing, eye);
     }
     mCapture.BeginWorld(*params, mCaps, eye);
-    mSway.BeginWorld(*params, mBackend->PostFxTime());
+    mSway.BeginWorld(*params, mBackend->PostFxCurrentWind());
     mWater.BeginWorld(*params, eye, mCaps.effects && mBackend->CanDrawPostFxWater());
     mWorldParams = params;
     mGameFog = GameFogShows(*params);
