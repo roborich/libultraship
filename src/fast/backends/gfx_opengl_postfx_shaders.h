@@ -531,9 +531,23 @@ uniform vec3 uPointPos[MAX_POINT_LIGHTS];
 uniform vec3 uPointColor[MAX_POINT_LIGHTS];
 uniform float uPointRadius[MAX_POINT_LIGHTS]; // The game's own; halos keep it
 uniform float uPointRange[MAX_POINT_LIGHTS];  // How many times its radius each one reaches
+uniform int uPointFalloff;                    // PostFxPointFalloff
 
 float PointReach(int i) {
     return uPointRadius[i] * uPointRange[i];
+}
+
+// How much of a local light reaches distSq from it, 1 at the light, as surfaces and the air take it
+float PointFalloff(int i, float distSq) {
+    float reach = PointReach(i);
+    float reachSq = reach * reach;
+    if (uPointFalloff == 0) { // POSTFX_FALLOFF_GAME
+        return 1.0 - distSq / reachSq;
+    }
+    // Halves at the game's radius, the window easing it to 0 at the reach
+    float radius = uPointRadius[i];
+    float window = clamp(1.0 - distSq * distSq / (reachSq * reachSq), 0.0, 1.0);
+    return radius * radius / (distSq + radius * radius) * window * window;
 }
 
 // Glow in the air around a local light: its light scattered along the view ray up to the first surface, with a soft
@@ -968,7 +982,6 @@ uniform float uAoStrength;
 uniform float uBounceStrength;
 uniform float uPointStrength;
 uniform float uPointGain;     // How much more local lights stand out in this scene's light, at the edge of their reach
-uniform int uPointFalloff;    // PostFxPointFalloff
 uniform int uPointSlot[MAX_POINT_LIGHTS]; // Row in uPointShadowTex's channels, -1 without a shadow
 uniform bool uAnyPointShadow;             // Some light has a row in uPointShadowTex
 uniform vec3 uLightningLight; // Color of the strike at its current brightness
@@ -1095,19 +1108,6 @@ float PointBoost(float light) {
     const float NEAR_GAIN = 1.5;
     float nearGain = min(NEAR_GAIN, uPointGain);
     return light * uPointGain / (1.0 + light * (uPointGain - nearGain) / nearGain);
-}
-
-// How much of a local light reaches distSq from it, 1 at the light
-float PointFalloff(int i, float distSq) {
-    float reach = PointReach(i);
-    float reachSq = reach * reach;
-    if (uPointFalloff == 0) { // POSTFX_FALLOFF_GAME
-        return 1.0 - distSq / reachSq;
-    }
-    // Halves at the game's radius, the window easing it to 0 at the reach
-    float radius = uPointRadius[i];
-    float window = clamp(1.0 - distSq * distSq / (reachSq * reachSq), 0.0, 1.0);
-    return radius * radius / (distSq + radius * radius) * window * window;
 }
 
 LocalLight GatherLocalLight(Surface s, Lighting l) {

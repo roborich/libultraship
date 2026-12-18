@@ -2168,6 +2168,7 @@ void PostFxOGL::RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan) {
     glUniform1f(p.Loc("uHalo"), plan.halo);
     glUniform1f(p.Loc("uMistHalo"), plan.mistHalo);
     glUniform1f(p.Loc("uPointStrength"), s.pointLightStrength);
+    glUniform1i(p.Loc("uPointFalloff"), s.pointFalloff);
     glUniform1f(p.Loc("uHaze"), plan.haze ? s.hazeStrength : 0.0f);
     SetCloudUniforms(p, frame);
     glUniform1i(p.Loc("uBeamCount"), 0);

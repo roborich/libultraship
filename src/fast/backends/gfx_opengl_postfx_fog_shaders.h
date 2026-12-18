@@ -245,15 +245,14 @@ vec3 AirSunLight(vec3 dir) {
     return sun ? uLightColor * (AIR_PHASE_SIDE + AIR_PHASE_ONWARD * Phase(AIR_PHASE_G, dot(dir, uLightDir))) : vec3(0.0);
 }
 
-// Torches and flames light the air around them, fading out at their reach
+// Torches and flames light the air around them, falling off as their light on surfaces does (Falloff), only faster
 const float AIR_LOCAL_LIGHT = 0.6;
 
 vec3 AirLocalLight(vec3 p) {
     vec3 total = vec3(0.0);
     for (int i = 0; i < uPointCount; i++) {
         vec3 d = p - uPointPos[i];
-        float reach = PointReach(i);
-        float f = max(1.0 - dot(d, d) / (reach * reach), 0.0);
+        float f = max(PointFalloff(i, dot(d, d)), 0.0);
         total += uPointColor[i] * f * f;
     }
     return total * (AIR_LOCAL_LIGHT * uPointStrength);
