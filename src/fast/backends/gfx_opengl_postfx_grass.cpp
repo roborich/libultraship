@@ -68,14 +68,14 @@ int BladesAt(float dist, const PostFxSettings& s) {
     return (int)(farBlades + (nearBlades - farBlades) * nearness + 0.5f);
 }
 
-// Moss may grow on ground whose growth maps grow it, and on unmapped ground in scenes whose grass is moss
+// Moss may grow on ground whose growth maps grow it, and on unmapped ground where it grows for grass
 bool MayGrowMoss(const PostFxGroundMaterial& material, const PostFxParams& params) {
-    return (material.placedPlants & kPostFxWallMoss) != 0 || (!material.Grows() && params.unmappedMoss);
+    return (material.placedPlants & kPostFxWallMoss) != 0 || (!material.Grows() && params.settings.mossForGrass);
 }
 
 // Grass may grow anywhere else, and on growth maps' other plants
 bool MayGrowGrass(const PostFxGroundMaterial& material, const PostFxParams& params) {
-    return material.Grows() || !params.unmappedMoss;
+    return material.Grows() || !params.settings.mossForGrass;
 }
 
 template <typename Pred> bool AnyGroundBatch(const PostFxFrame& frame, Pred pred) {
@@ -391,7 +391,7 @@ void PostFxOGL::DrawGroundBatches(const PostFxFrame& frame, bool overlays) {
         BindGrowthMaps(p, m);
         glUniform1f(p.Loc("uHasTex1"), m.textures[1] != 0 ? 1.0f : 0.0f);
         glUniform1f(p.Loc("uOverlay"), m.overlay ? 1.0f : 0.0f);
-        glUniform1f(p.Loc("uUnmappedMoss"), frame.params->unmappedMoss ? 1.0f : 0.0f);
+        glUniform1f(p.Loc("uUnmappedMoss"), frame.params->settings.mossForGrass ? 1.0f : 0.0f);
         glUniform1f(p.Loc("uMossSurfaceColor"), frame.params->settings.mossSurfaceColor ? 1.0f : 0.0f);
         glDrawArrays(GL_TRIANGLES, (GLint)batch.firstVert, (GLsizei)batch.vertCount);
     }

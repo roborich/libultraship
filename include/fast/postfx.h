@@ -208,6 +208,7 @@ typedef struct PostFxSettings {
     float mossSize;            // World units its blades stand
     float mossWind;            // How far the wind sways its blades, 0 for still
     uint8_t mossSurfaceColor;  // Moss takes the color of the surface it grows on instead of greens of its own
+    uint8_t mossForGrass;      // Moss grows instead of grass on grass floors where no growth map says what grows
     uint8_t vines;             // Vines climbing walls where growth maps ask
     float vineDistance;        // World units from the camera that they reach
     float vineDensity;         // Share of the spots where growth maps ask for vines that root one, 0 to 1
@@ -322,7 +323,6 @@ typedef struct PostFxParams {
     int32_t numFloorTris;
     int32_t numGrassFloorTris; // Of them
     uint32_t floorsVersion;    // Changes whenever the floors do, so ground mapped from earlier ones goes unused
-    uint8_t unmappedMoss; // The scene grows moss instead of grass on grass floors where no growth map says what grows
     // Textures of plants the scene's rooms draw as upright cards (paths without their alt/ prefix), whose cards sway
     // from the bottom of the texture up. Kept where it is for as long as the game runs.
     const char* const* swayTextures;
