@@ -353,7 +353,7 @@ typedef struct PostFxParams {
     uint8_t stormy;       // Lightning can strike in this scene
 
     float mistGroundY;     // Height the ground mist settles at in a scene with no floors to lay it on
-    float dimming;         // Indoors, how far everything is put in shadow from the scene's main light
+    float dimming;         // Where no sky shows, how far everything is put in shadow from the scene's main light
     float lightningDir[3]; // Unit vector toward this strike
 
     PostFxSky sky;

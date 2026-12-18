@@ -954,7 +954,7 @@ uniform bool uAnyPointShadow;             // Some light has a row in uPointShado
 uniform vec3 uLightningLight; // Color of the strike at its current brightness
 uniform vec3 uLightningDir;
 uniform float uFloatTarget; // The target holds light brighter than white
-uniform float uDimming;     // Indoors, how far everything is put in shadow from the scene's main light
+uniform float uDimming;     // Where no sky shows, how far everything is put in shadow from the scene's main light
 
 layout(location = 0) out vec4 fragColor;
 // r = share of the light that reflections leave on top: highlights and glow; g = caustics left to the water's surface
