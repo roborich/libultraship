@@ -259,15 +259,6 @@ void main() {
 }
 )";
 
-// Four random values from 0 to 1 at a point, for plants and the passes that place them
-static const char* kPlantHash = R"(
-vec4 Hash4(vec2 p) {
-    vec4 p4 = fract(vec4(p.xyxy) * vec4(0.1031, 0.1030, 0.0973, 0.1099));
-    p4 += dot(p4, p4.wzxy + 33.33);
-    return fract((p4.xxyz + p4.yzzw) * p4.zywx);
-}
-)";
-
 // Plants are triangle strips generated from the vertex id: leaves (blades of grass or of moss) each a strip zigzagging
 // up BLADE_ROWS rows to a point, joined into one strip by repeating each leaf's first and last vertex (BLADE_VERTS in
 // all). BLADE_ROWS, BLADE_VERTS, TILES_PER_DRAW, NO_GROUND, THIN_REACH, THIN_GROWTH, FAR_BLADES and FEWER_BLADES come
@@ -295,16 +286,6 @@ const float GOLDEN_ANGLE = 2.39996;
 const int PLANT_LAWN = 0;
 const int PLANT_TOWN_GRASS = 1;
 const int PLANT_MOSS = 2;
-
-// Smooth noise, 0 to 1: random values on a lattice of unit cells, blended across each cell
-float ValueNoise(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    vec2 u = f * f * (3.0 - 2.0 * f);
-    float a = Hash4(i).x, b = Hash4(i + vec2(1.0, 0.0)).x;
-    float c = Hash4(i + vec2(0.0, 1.0)).x, d = Hash4(i + vec2(1.0, 1.0)).x;
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
 
 // Town grass's blades, half one tone and half the other, lit as the ground under them is; vine leaves take them too
 const vec3 TOWN_GRASS_TONES[2] = vec3[2](vec3(105.0, 129.0, 38.0) / 255.0, vec3(129.0, 137.0, 57.0) / 255.0);

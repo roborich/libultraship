@@ -169,6 +169,32 @@ void main() {
 }
 )";
 
+// Random values and smooth noise, for vertex and fragment stages alike: kCore's passes and every plant
+static const char* kNoise = R"(
+// A random value from 0 to 1 at a point
+float Hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+// Four of them
+vec4 Hash4(vec2 p) {
+    vec4 p4 = fract(vec4(p.xyxy) * vec4(0.1031, 0.1030, 0.0973, 0.1099));
+    p4 += dot(p4, p4.wzxy + 33.33);
+    return fract((p4.xxyz + p4.yzzw) * p4.zywx);
+}
+
+// Smooth noise, 0 to 1: random values on a lattice of unit cells, blended across each cell
+float ValueNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(Hash12(i), Hash12(i + vec2(1.0, 0.0)), f.x), mix(Hash12(i + vec2(0.0, 1.0)), Hash12(i + 1.0), f.x),
+               f.y);
+}
+)";
+
 // The camera, the game's fog and light, and the helpers every pass shares.
 // DEPTH_SCALE is how much of the depth range the game's shader draws into.
 static const char* kPreludeCore = R"(
@@ -288,20 +314,6 @@ ViewRay RayThrough(vec2 fragCoord, float depth) {
     vec3 toSurface = Unproject(fragCoord, FiniteDepth(depth)) - uEye;
     float dist = length(toSurface);
     return ViewRay(toSurface / dist, IsSky(depth) ? NO_SURFACE : dist);
-}
-
-float Hash12(vec2 p) {
-    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-    p3 += dot(p3, p3.yzx + 33.33);
-    return fract((p3.x + p3.y) * p3.z);
-}
-
-float ValueNoise(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(Hash12(i), Hash12(i + vec2(1.0, 0.0)), f.x), mix(Hash12(i + vec2(0.0, 1.0)), Hash12(i + 1.0), f.x),
-               f.y);
 }
 
 float InterleavedGradientNoise(vec2 fragCoord) {

@@ -40,7 +40,7 @@ const char* FloorFs() {
 
 // What every plant's vertex shader starts with: they all bend with the air
 std::string PlantVsBase() {
-    return std::string(PostFxShaders::kPlantHash) + PostFxShaders::kAirRead + PostFxShaders::kPlantVsBase;
+    return std::string(PostFxShaders::kNoise) + PostFxShaders::kAirRead + PostFxShaders::kPlantVsBase;
 }
 
 const char* GrassVs() {
@@ -87,7 +87,7 @@ std::string WallVinesVsWith(const char* main) {
 // Where moss's plants lie in their clumps
 const char* MossClumpMapFs() {
     static const std::string source =
-        std::string(PostFxShaders::kPlantHash) + PostFxShaders::kMossClumps + PostFxShaders::kMossClumpMapFs;
+        std::string(PostFxShaders::kNoise) + PostFxShaders::kMossClumps + PostFxShaders::kMossClumpMapFs;
     return source.c_str();
 }
 
@@ -1042,16 +1042,22 @@ void PostFxOGL::CompileProgram(Program& p) {
     std::string header = std::string(kVersionHeader) + kSharedDefines + p.defines;
     std::string vs = header + p.vsBody;
     std::string fs = header;
-    const std::pair<Prelude, const char*> preludes[] = {
-        { kCore, PostFxShaders::kPreludeCore },       { kShadows, PostFxShaders::kPreludeShadows },
-        { kLights, PostFxShaders::kPreludeLights },   { kGBuffer, PostFxShaders::kPreludeGBuffer },
-        { kClouds, PostFxShaders::kPreludeClouds },   { kBeams, PostFxShaders::kPreludeBeams },
-        { kWindows, PostFxShaders::kPreludeWindows }, { kWater, PostFxShaders::kWaterBoxes },
-        { kWater, PostFxShaders::kPreludeWater },     { kAir, PostFxShaders::kAirRead },
-        { kTerrain, PostFxShaders::kTerrainRead },    { kFloors, PostFxShaders::kPreludeFloors },
-        { kCover, PostFxShaders::kPreludeCover },     { kTemporal, PostFxShaders::kPreludeTemporal },
-        { kTrace, PostFxShaders::kPreludeTrace }
-    };
+    const std::pair<Prelude, const char*> preludes[] = { { kCore, PostFxShaders::kNoise },
+                                                         { kCore, PostFxShaders::kPreludeCore },
+                                                         { kShadows, PostFxShaders::kPreludeShadows },
+                                                         { kLights, PostFxShaders::kPreludeLights },
+                                                         { kGBuffer, PostFxShaders::kPreludeGBuffer },
+                                                         { kClouds, PostFxShaders::kPreludeClouds },
+                                                         { kBeams, PostFxShaders::kPreludeBeams },
+                                                         { kWindows, PostFxShaders::kPreludeWindows },
+                                                         { kWater, PostFxShaders::kWaterBoxes },
+                                                         { kWater, PostFxShaders::kPreludeWater },
+                                                         { kAir, PostFxShaders::kAirRead },
+                                                         { kTerrain, PostFxShaders::kTerrainRead },
+                                                         { kFloors, PostFxShaders::kPreludeFloors },
+                                                         { kCover, PostFxShaders::kPreludeCover },
+                                                         { kTemporal, PostFxShaders::kPreludeTemporal },
+                                                         { kTrace, PostFxShaders::kPreludeTrace } };
     if (p.preludes & kWindows) {
         fs += WindowShaderDefines();
     }
