@@ -334,7 +334,7 @@ typedef struct PostFxParams {
     float playerPos[3]; // Where blades of grass bend away from
     PostFxStir stir;
     // The game's wind: the way it blows across the ground (x and z of a unit vector), and how hard, 1 at its usual
-    // speed
+    // speed (the game keeps it to 3 at most)
     float windDir[2];
     float windStrength;
 

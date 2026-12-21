@@ -367,8 +367,6 @@ constexpr float kPostFxWindFlutter[4] = { -0.021f, 0.017f, 3.1f, 0.25f };
 // World units a second the air moves for each unit a plant bends, the speed the gusts travel at. The air sways back and
 // forth with the plants; a steady wind is the fog's own (kFogSteadyWind).
 constexpr float kPostFxWindSpeed = kPostFxWindGust[1] / kPostFxWindGust[0];
-// The game's wind blows at most this many times its usual speed here
-constexpr float kPostFxMaxWindStrength = 3.0f;
 
 // The wind as it blows this frame: its way, how hard, and how far its gusts and flutter have come, which go on from
 // where they were as it strengthens or slackens, so they never jump
@@ -393,7 +391,7 @@ inline void StepPostFxWind(PostFxWindState& w, const float gameDir[2], float str
     float s = w.dir[2] * kPostFxWindDir[0] - w.dir[0] * kPostFxWindDir[2];
     w.flutterDir[0] = kPostFxWindFlutter[0] * c - kPostFxWindFlutter[1] * s;
     w.flutterDir[1] = kPostFxWindFlutter[0] * s + kPostFxWindFlutter[1] * c;
-    w.strength = std::clamp(strength, 0.0f, kPostFxMaxWindStrength);
+    w.strength = std::max(strength, 0.0f);
     w.gustPhase = std::fmod(w.gustPhase + dt * kPostFxWindGust[1] * w.strength, kTwoPi);
     w.flutterPhase = std::fmod(w.flutterPhase + dt * kPostFxWindFlutter[2] * w.strength, kTwoPi);
 }
