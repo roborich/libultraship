@@ -50,7 +50,7 @@ class PostFxOGL final : public PostFxBackend {
 
     PostFxCaps GetPostFxCaps() override;
     void ApplyPostFx(int fbId, const PostFxFrame& frame) override;
-    // The air's clock, which steps once a world (StepAir)
+    // The wind as the air map was drawn with it, stepped once a world (StepAir)
     const PostFxWindState& PostFxCurrentWind() override {
         return mWind;
     }

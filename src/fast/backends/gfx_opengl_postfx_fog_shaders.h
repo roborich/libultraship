@@ -224,7 +224,6 @@ uniform float uCornerReach;    // ...within this many world units of them
 uniform float uHalo;           // Glow around local lights
 uniform float uMistHalo;       // ...and how much more of it the mist around them adds
 uniform float uHaze;           // How hazy the air is, which the sun lights into shafts: 0 for haze off
-uniform float uPointStrength;  // The local lights' strength setting
 uniform float uShafts;         // Under water, how brightly the sun shows in shafts through the waves, 0 for none
 
 out vec4 fragColor;

@@ -1857,6 +1857,8 @@ void PostFxOGL::SetPointLightUniforms(Program& p, const PostFxFrame& frame) {
         range[i] = PostFxPointRange(light);
     }
     glUniform1i(p.Loc("uPointCount"), count);
+    glUniform1f(p.Loc("uPointStrength"), frame.params->settings.pointLightStrength);
+    glUniform1i(p.Loc("uPointFalloff"), frame.params->settings.pointFalloff);
     if (count == 0) {
         return;
     }
@@ -2016,9 +2018,7 @@ void PostFxOGL::RunOpaqueComposite(GLuint fbo, int width, int height, const Post
     SetPlannedWindows(p, frame, plan);
     float pointGain = std::clamp(kPointGainAmbient / std::max(Luma(params.ambientColor), 1e-3f), 1.0f, kMaxPointGain);
     float flash = mLightningMapValid ? params.lightningFlash * s.lightningStrength : 0.0f;
-    glUniform1f(p.Loc("uPointStrength"), s.pointLightStrength);
     glUniform1f(p.Loc("uPointGain"), pointGain);
-    glUniform1i(p.Loc("uPointFalloff"), s.pointFalloff);
     glUniform3f(p.Loc("uLightningLight"), kLightningColor[0] * flash, kLightningColor[1] * flash,
                 kLightningColor[2] * flash);
     glUniform3fv(p.Loc("uLightningDir"), 1, params.lightningDir);
@@ -2167,8 +2167,6 @@ void PostFxOGL::RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan) {
     glUniform1f(p.Loc("uCornerReach"), std::clamp(s.cornerReach, 0.0f, PostFxTerrainMap::kEdgeReach));
     glUniform1f(p.Loc("uHalo"), plan.halo);
     glUniform1f(p.Loc("uMistHalo"), plan.mistHalo);
-    glUniform1f(p.Loc("uPointStrength"), s.pointLightStrength);
-    glUniform1i(p.Loc("uPointFalloff"), s.pointFalloff);
     glUniform1f(p.Loc("uHaze"), plan.haze ? s.hazeStrength : 0.0f);
     SetCloudUniforms(p, frame);
     glUniform1i(p.Loc("uBeamCount"), 0);

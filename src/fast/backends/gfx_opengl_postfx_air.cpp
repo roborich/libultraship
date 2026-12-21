@@ -36,8 +36,8 @@ void MapRectAround(const float eye[3], float range, int size, float rect[4]) {
     rect[3] = 1.0f / (size * texel);
 }
 
-// The air steps once a world, at the end of it, for the next one: its plants, on the GPU and the CPU (PostFxTime), and
-// its ground cover all move with the same air, and with Link's stirring of it
+// The air steps once a world, at the end of it, for the next one: its plants, on the GPU and the CPU
+// (PostFxCurrentWind), and its ground cover all move with the same air, and with Link's stirring of it
 void PostFxOGL::StepAir(const PostFxFrame& frame, bool wanted) {
     float now = Seconds();
     float dt = std::clamp(now - mAirTime, 0.0f, kMaxFogStep);
@@ -80,6 +80,7 @@ void PostFxOGL::DrawAirMap(const PostFxFrame& frame) {
     glUseProgram(p.id);
     glUniform4fv(p.Loc("uAirRect"), 1, mAirMapRect);
     SetWindUniforms(p);
+    glUniform1f(p.Loc("uWindStrength"), mWind.strength);
     glUniform2f(p.Loc("uGustPhase"), mWind.gustPhase, mWind.flutterPhase);
     glUniform2fv(p.Loc("uFlutterDir"), 1, mWind.flutterDir);
     DrawFullscreen(mAirMap.fbo, kAirMapSize, kAirMapSize);
@@ -93,10 +94,9 @@ void PostFxOGL::SetAirUniforms(Program& p) {
     SetStirUniforms(p);
 }
 
-// The way the wind blows and how hard
+// The way the wind blows
 void PostFxOGL::SetWindUniforms(Program& p) {
     glUniform3fv(p.Loc("uWindDir"), 1, mWind.dir);
-    glUniform1f(p.Loc("uWindStrength"), mWind.strength);
 }
 
 } // namespace Fast

@@ -16,7 +16,6 @@ uniform sampler2D uStirChurn; // r = how stirred up he has left the ground cover
 uniform vec4 uStirRect;       // As uAirRect
 uniform float uStirOn;
 uniform vec3 uWindDir;        // The way the wind blows, across the ground
-uniform float uWindStrength;  // How hard, 1 at the game's usual speed
 
 struct Air {
     vec2 bend;    // How far it leans a plant's tip along x and z, as a share of the plant's height

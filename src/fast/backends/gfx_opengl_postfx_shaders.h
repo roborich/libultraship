@@ -532,6 +532,7 @@ uniform vec3 uPointColor[MAX_POINT_LIGHTS];
 uniform float uPointRadius[MAX_POINT_LIGHTS]; // The game's own; halos keep it
 uniform float uPointRange[MAX_POINT_LIGHTS];  // How many times its radius each one reaches
 uniform int uPointFalloff;                    // PostFxPointFalloff
+uniform float uPointStrength;                 // The local lights' strength setting
 
 float PointReach(int i) {
     return uPointRadius[i] * uPointRange[i];
@@ -980,7 +981,6 @@ uniform sampler2D uWindowTex;
 uniform float uShadowStrength;
 uniform float uAoStrength;
 uniform float uBounceStrength;
-uniform float uPointStrength;
 uniform float uPointGain;     // How much more local lights stand out in this scene's light, at the edge of their reach
 uniform int uPointSlot[MAX_POINT_LIGHTS]; // Row in uPointShadowTex's channels, -1 without a shadow
 uniform bool uAnyPointShadow;             // Some light has a row in uPointShadowTex
@@ -1465,7 +1465,6 @@ float Caustics(vec2 xz, float k) {
 bool CausticsOn() {
     return uCaustics > 0.0 && uLightDir.y > 0.0;
 }
-
 
 // How strongly caustics show on ground at pos beneath water box i, before its facing and shadow: growing from none at
 // the waterline over Shore Fade, weaker under lower waves
