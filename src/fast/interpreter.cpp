@@ -1841,6 +1841,9 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
     }
 
     const PostFxTriangle postFx = mPostFx->BeginTriangle(v1, v2, v3, is_rect || mFbActive);
+    if (postFx.fall) {
+        return;
+    }
 
     // The whole triangle lies outside the visible area
     bool offscreen = v1->clip_rej & v2->clip_rej & v3->clip_rej;
@@ -2773,6 +2776,7 @@ void Interpreter::GfxDpLoadBlock(uint8_t tile, uint32_t uls, uint32_t ult, uint3
     mRdp->loaded_texture[mRdp->texture_tile[tile].tmem_index].material_maps = mPostFx->FindMaterialMaps(texPath);
     mRdp->loaded_texture[mRdp->texture_tile[tile].tmem_index].growth_map = mPostFx->FindGrowthMap(texPath);
     mRdp->loaded_texture[mRdp->texture_tile[tile].tmem_index].sway = mPostFx->Sway().IsSwayTexture(texPath);
+    mRdp->loaded_texture[mRdp->texture_tile[tile].tmem_index].fall = mPostFx->IsFallTexture(texPath);
 
     mRdp->textures_changed[mRdp->texture_tile[tile].tmem_index] = true;
 }
@@ -2846,6 +2850,7 @@ void Interpreter::GfxDpLoadTile(uint8_t tile, uint32_t uls, uint32_t ult, uint32
     mRdp->loaded_texture[mRdp->texture_tile[tile].tmem_index].material_maps = mPostFx->FindMaterialMaps(texPath);
     mRdp->loaded_texture[mRdp->texture_tile[tile].tmem_index].growth_map = mPostFx->FindGrowthMap(texPath);
     mRdp->loaded_texture[mRdp->texture_tile[tile].tmem_index].sway = mPostFx->Sway().IsSwayTexture(texPath);
+    mRdp->loaded_texture[mRdp->texture_tile[tile].tmem_index].fall = mPostFx->IsFallTexture(texPath);
 
     mRdp->texture_tile[tile].uls = uls;
     mRdp->texture_tile[tile].ult = ult;

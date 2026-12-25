@@ -142,7 +142,8 @@ typedef struct PostFxSettings {
     float waveHeight;           // World units from a wave's trough to its crest on open water
     float waveSpeed;            // How fast the waves and caustics move, 1 for their natural pace, 0 for still
     float waveDetail;           // How short the smallest waves get up close, 0 for smooth swells only
-    float waterClarity;         // World units of water a view sees through before the water's own color hides it
+    float waterClarity;         // World units of water a view sees through before the water's own color covers it
+    float waterMaxOpacity;      // The most that color covers what lies beneath, however deep the water
     float waterCaustics;        // How strongly caustics show on the ground beneath the water, 0 for none
     float causticShore;         // World units of depth over which caustics grow from none at the waterline
     float waterGameTexture;     // How much of the game's own water texture shows over the surface, 0 for none
@@ -153,6 +154,12 @@ typedef struct PostFxSettings {
     float underwaterSpecks;     // How many specks drift in it, catching the light, 0 for none
     float underwaterWindow;     // How wide the circle overhead the world above shows through: 0 as wide as in nature,
                                 // 1 the whole surface but where it is seen edge-on
+    uint8_t waterfalls;         // The game's waterfalls drawn by post-fx instead, with mist where they land
+    float fallStrength;         // How heavy they are: scales their white water, mist and spray; 0 hides them
+    float fallSpeed;            // How fast their water falls, 1 for its natural pace, 0 for still
+    float fallMist;             // How much mist rises where they land, 0 for none
+    float fallDamp;             // How far around them their spray wets what it reaches, 0 for none
+    float fallChurn;            // How much of the water in them, and where they land, is white, 0 for none
     float hazeStrength;
     float dofStrength;
     float dofFocusRange; // World units around the focus distance kept sharp
@@ -331,6 +338,10 @@ typedef struct PostFxParams {
     // of their kinds from kPostFxFirstFlowerKind. Kept where it is for as long as the game runs.
     const char* const* flowerTextures;
     int32_t numFlowerTextures;
+    // Textures the game draws its waterfalls, and the rapids below them, with (paths without their alt/ prefix). Kept
+    // where it is for as long as the game runs.
+    const char* const* fallTextures;
+    int32_t numFallTextures;
     float playerPos[3]; // Where blades of grass bend away from
     PostFxStir stir;
     // The game's wind: the way it blows across the ground (x and z of a unit vector), and how hard, 1 at its usual
@@ -357,6 +368,7 @@ typedef struct PostFxParams {
     uint8_t stormy;       // Lightning can strike in this scene
 
     float mistGroundY;     // Height the ground mist settles at in a scene with no floors to lay it on
+    uint8_t openSky;       // The scene shows a sky
     float dimming;         // Where no sky shows, how far everything is put in shadow from the scene's main light
     float lightningDir[3]; // Unit vector toward this strike
 

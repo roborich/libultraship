@@ -102,22 +102,22 @@ in vec4 aShade;
 in float aLod;
 uniform mat4 uViewProj;
 out vec3 vWorld;
-out vec4 vTint;
+out vec3 vTint;
 out vec2 vGameUv0;
 out vec2 vGameUv1;
 out vec4 vShade;
 flat out float vLod;
 
-// The game's color for its water, and how much it covers what lies beneath, averaged over its textures. They scroll
-// over each other, so the second is read across the first rather than in step with it.
-vec4 WaterTint() {
-    vec4 sum = vec4(0.0);
+// The game's color for its water, averaged over its textures. They scroll over each other, so the second is read across
+// the first rather than in step with it.
+vec3 WaterTint() {
+    vec3 sum = vec3(0.0);
     for (int y = 0; y < TINT_SAMPLES; y++) {
         for (int x = 0; x < TINT_SAMPLES; x++) {
             vec2 uv = (vec2(x, y) + 0.5) / float(TINT_SAMPLES);
             vec4 t0 = textureLod(uWaterTex0, uv, 0.0);
             vec4 t1 = textureLod(uWaterTex1, fract(uv.yx + 0.5 / float(TINT_SAMPLES)), 0.0);
-            sum += Combine(t0, t1, aShade, aLod);
+            sum += Combine(t0, t1, aShade, aLod).rgb;
         }
     }
     return sum / float(TINT_SAMPLES * TINT_SAMPLES);
@@ -127,7 +127,7 @@ vec4 WaterTint() {
 void main() {
     vWorld = aPos;
 #ifdef FROM_BELOW
-    vTint = vec4(0.0);
+    vTint = vec3(0.0);
 #else
     vTint = WaterTint();
 #endif
@@ -141,21 +141,70 @@ void main() {
 }
 )";
 
-static const char* kWaterFs = R"(
+// What the surface reads from kWaterVs, ahead of kWaterFs and what may come between them
+static const char* kWaterVaryings = R"(
 in vec3 vWorld;
-in vec4 vTint;
+in vec3 vTint;
 in vec2 vGameUv0;
 in vec2 vGameUv1;
 in vec4 vShade;
 flat in float vLod;
+)";
 
+// What makes water look like water, read by its surface and by the falls
+static const char* kWaterOptics = R"(
+uniform float uReflectivity;
+uniform float uMaxOpacity; // The most the water's color hides what lies beneath, however deep
+
+const float WATER_STAIN = 0.35; // Of how much the water's color covers what's behind it, how much it colors that
+
+// Water that runs white, in falls and rapids: the game colors it by its foam alone
+const vec3 WATER_BODY = vec3(0.24, 0.4, 0.44); // Of the foam's color, what the clear water in rapids scatters back
+const float SPARKLE = 0.35;                    // The sun on its ripples too fine to see
+
+// How much of what lies behind this much water its color hides
+float WaterOpacity(float through, float clarity) {
+    return uMaxOpacity * (1.0 - exp(-through / clarity));
+}
+
+// A water color in proportion, clear in its strongest channel, which light through it takes on
+vec3 FilterOf(vec3 color) {
+    return clamp(color / max(Peak(color), 1e-3), 0.05, 1.0);
+}
+
+// What lies behind the water, stained by it
+vec3 Stained(vec3 behind, vec3 color, float cover) {
+    return behind * pow(FilterOf(color), vec3(WATER_STAIN * cover));
+}
+
+float WaterFresnel(vec3 dir, vec3 n) {
+    return 0.02 + 0.98 * FresnelWeight(dot(-dir, n));
+}
+
+vec3 SunGlint(vec3 dir, vec3 n, float fresnel, float sunVis) {
+    if (uHasSun < 0.5 || uLightDir.y <= 0.0) {
+        return vec3(0.0);
+    }
+    vec3 h = normalize(uLightDir - dir);
+    float nh = max(dot(n, h), 0.0);
+    float spec = pow(nh, 1200.0) * 4.0 * fresnel + pow(nh, 90.0) * 0.1;
+    return uLightColor * spec * sunVis;
+}
+
+// The broad shine of the sun on running water
+vec3 SunSparkle(vec3 dir, vec3 n, float sunVis) {
+    float facing = max(dot(n, normalize(uLightDir - dir)), 0.0);
+    return uHasSun > 0.5 ? uLightColor * pow(facing, 24.0) * SPARKLE * sunVis : vec3(0.0);
+}
+)";
+
+static const char* kWaterFs = R"(
 uniform sampler2DShadow uShadowMap;
 uniform float uWaveAmp;      // World units the waves' normalized sum is scaled to
 uniform float uWaveK;        // Radians per world unit of the longest wave
 uniform float uShortestWave; // World units of the shortest wave shown in full, from Wave Detail
 uniform float uCrest;        // World units the highest crest would rise above the water's rest
 uniform float uGameTexture;  // How much of the game's own water texture shows over the surface
-uniform float uReflectivity;
 uniform float uFogOn;
 uniform float uWetOn; // Wet Surfaces soak the ground under the water
 uniform sampler2D uKept; // g: the caustics the lit opaque world left to the surface
@@ -166,6 +215,14 @@ uniform sampler2D uKept; // g: the caustics the lit opaque world left to the sur
 uniform vec4 uWaveOctaves[WAVE_OCTAVES];
 
 out vec4 fragColor;
+
+vec3 WaterTint() {
+#ifdef CHURN
+    return uRapids > 0.0 ? vTint * WATER_BODY : vTint;
+#else
+    return vTint;
+#endif
+}
 
 const float OCTAVE_WEIGHT = 0.8;
 const float WAVE_NORM = 4.4631;  // The first ten waves' weights summed, which the height is divided by
@@ -181,10 +238,8 @@ const float REFLECT_BEND = 0.35;   // How far reflections follow the surface's t
 const float REFRACT_PIXELS = 40.0;
 const float REFRACT_DEPTH = 40.0;  // Water this deep bends the ground beneath fully
 
-const float ABSORB_LENGTH = 1.5;   // Of the clarity, how far light travels through the water before taking on its color
-const float BODY_SHADE = 0.75;     // Of the game's color for the water, what deep water scatters back
-const float WAVE_SHADE = 3.0;      // How much slopes turned toward the light brighten the water, and away darken it
-const float CREST_GLOW = 0.6;      // How much lighter the water turns toward the crests
+const float WAVE_SHADE = 0.8;      // How much slopes turned toward the light brighten the water, and away darken it
+const float CREST_GLOW = 0.1;      // How much lighter the water turns toward the crests
 const float CREST_LIGHT = 0.6;     // How much sun light passes through the crests toward a view facing it
 const float FLOOR_SHOWN = 0.25;    // Of the ground beneath, how much must show through for caustics to show fully
 const float VIEW_SLANT = 3.0;      // How far a typical view down onto the water travels through it per unit of depth
@@ -294,9 +349,15 @@ float CausticsSeen(Beneath b, float cover) {
     return CausticFromKept(texelFetch(uKept, b.pixel, 0).g) * smoothstep(0.0, FLOOR_SHOWN, 1.0 - cover);
 }
 
-// The water's color in proportion, clear in its strongest channel, which light through it takes on
+// How much of the ground the water's color hides: none at the shore, more the deeper it is, up to uMaxOpacity, so the
+// bottom of a deep pool still shows. The same for all water, as the game's own opacity differs from one patch to the
+// next. With no ground beneath there is nothing to show.
+float WaterCover(Beneath b) {
+    return b.sky ? 1.0 : WaterOpacity(b.through, uClarity);
+}
+
 vec3 WaterFilter() {
-    return clamp(vTint.rgb / max(Peak(vTint.rgb), 1e-3), 0.05, 1.0);
+    return FilterOf(WaterTint());
 }
 
 // The sky in a direction: the game's own, where that direction is in reach and nothing stands in front of it, else an
@@ -341,23 +402,13 @@ vec3 WaterBody(vec3 n, float height, vec3 dir, float sunVis) {
     vec2 side = uHasSun > 0.5 && length(uLightDir.xz) > 0.01 ? normalize(uLightDir.xz) : vec2(0.6, 0.8);
     vec3 l = normalize(vec3(side.x, 0.8, side.y));
     float crest = height / max(uCrest, 1e-3);
-    vec3 body = vTint.rgb * BODY_SHADE * max(1.0 + (dot(n, l) - l.y) * WAVE_SHADE + crest * CREST_GLOW, 0.2);
+    vec3 body = WaterTint() * max(1.0 + (dot(n, l) - l.y) * WAVE_SHADE + crest * CREST_GLOW, 0.2);
     if (uHasSun > 0.5 && uLightDir.y > 0.0 && length(dir.xz) > 1e-3) {
         float ahead = max(dot(normalize(dir.xz), side), 0.0);
         float through = ahead * ahead * ahead * clamp(crest, 0.0, 1.0) * sunVis;
-        body += WaterFilter() * Peak(vTint.rgb) * uLightColor * through * CREST_LIGHT;
+        body += WaterFilter() * Peak(WaterTint()) * uLightColor * through * CREST_LIGHT;
     }
     return body;
-}
-
-vec3 SunGlint(vec3 dir, vec3 n, float fresnel, float sunVis) {
-    if (uHasSun < 0.5 || uShadowsValid < 0.5 || uLightDir.y <= 0.0) {
-        return vec3(0.0);
-    }
-    vec3 h = normalize(uLightDir - dir);
-    float nh = max(dot(n, h), 0.0);
-    float spec = pow(nh, 1200.0) * 4.0 * fresnel + pow(nh, 90.0) * 0.1;
-    return uLightColor * spec * sunVis;
 }
 
 // How each texture's coordinates on the drawn triangle change for each world unit across its plane, from how they
@@ -475,26 +526,52 @@ void main() {
     float calm = smoothstep(0.0, SHORE_CALM, depth);
     float height;
     vec3 n = WaveNormal(hitPos.xz, calm, footprint, height);
+#ifdef CHURN
+    Churn churn = ChurnAt(hitPos.xz, footprint);
+    Running running = Running(0.0, 0.0, vec2(0.0));
+    if (churn.moved > 0.0) {
+        running = PoolWater(hitPos.xz, churn, footprint);
+        vec2 tilt = churn.rings + running.slope * FLOW_RIPPLES * churn.moved;
+        n = normalize(vec3(n.x - tilt.x, n.y, n.z - tilt.y));
+    }
+#endif
     float sunVis = uHasSun > 0.5 && uShadowsValid > 0.5
                        ? SampleShadow(uShadowMap, hitPos, vec3(0.0, 1.0, 0.0), noise)
                        : 1.0;
 
     Beneath beneath = SeenBeneath(n, hitDist, groundDist, depth);
-    vec3 seen = beneath.color * pow(WaterFilter(), vec3(beneath.through / (uClarity * ABSORB_LENGTH)));
-    float cover = beneath.sky ? 1.0 : 1.0 - pow(1.0 - min(vTint.a, 0.95), beneath.through / uClarity);
+    float cover = WaterCover(beneath);
+    float caustics = CausticsSeen(beneath, cover);
+#ifdef CHURN
+    cover *= 1.0 - churn.lip * LIP_CLEAR;
+    caustics *= 1.0 - max(uRapids, churn.air); // Rough water focuses no light
+#endif
+    vec3 seen = Stained(beneath.color, WaterTint(), cover);
     vec3 color = mix(seen, WaterBody(n, height, dir, sunVis), cover);
-    color *= max(1.0 + CausticsSeen(beneath, cover), 0.0);
+    color *= max(1.0 + caustics, 0.0);
     if (uGameTexture > 0.0) {
         vec4 game = GameTexture(PlaneUvHere(), hitPos.xz);
         color = mix(color, game.rgb, game.a * uGameTexture);
     }
 
-    float fresnel = 0.02 + 0.98 * FresnelWeight(dot(-dir, n));
-    float amount = clamp(uReflectivity * fresnel, 0.0, 1.0);
+    float wet = 1.0; // White water breaks up what the water mirrors
+#ifdef CHURN
+    if (running.white > 0.0) {
+        color = AddWhite(color, running, n, SoftSun(uShadowMap, hitPos, 34.0, 4, noise));
+        wet = mix(1.0, WHITE_MIRROR, running.white);
+    }
+#endif
+    float fresnel = WaterFresnel(dir, n);
+    float amount = clamp(uReflectivity * fresnel, 0.0, 1.0) * wet;
     if (amount > 0.0) {
         color = mix(color, Reflection(hitPos, dir, n, amount), amount);
     }
-    color += SunGlint(dir, n, fresnel, sunVis);
+    if (uShadowsValid > 0.5) {
+        color += SunGlint(dir, n, fresnel, sunVis) * wet;
+#ifdef CHURN
+        color += SunSparkle(dir, n, sunVis) * uRapids * wet;
+#endif
+    }
 
     if (uFogOn > 0.5) {
         color = mix(color, uFogColor, FogFactor(hitPos));

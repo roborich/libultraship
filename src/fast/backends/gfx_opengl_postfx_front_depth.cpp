@@ -11,6 +11,8 @@
 // without writing depth, so the scene's depth holds what lies behind them. While the translucent world draws, the
 // game shader writes each surface's view depth into a target of its own, keeping the nearest, and at the world's end
 // that is merged with the scene's depth for the effects that measure through the air: the fog and depth of field.
+// Beside it goes the share of what lies behind that still shows through post-fx's own waterfalls, so what the world
+// stage adds to the opaque world (wet ground, reflections) doesn't show over them.
 
 namespace Fast {
 
@@ -33,21 +35,21 @@ bool PostFxOGL::EnsureTranslucentDepth(int width, int height, uint32_t samples) 
     if (samples > 1) {
         glGenTextures(1, &mTranslucentDepthMsaa);
         glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, mTranslucentDepthMsaa);
-        glTexImage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, (GLsizei)samples, GL_R16F, width, height, GL_TRUE);
+        glTexImage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, (GLsizei)samples, GL_RG16F, width, height, GL_TRUE);
         glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, 0);
     } else {
         GLint boundTexture;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &boundTexture);
         glGenTextures(1, &mTranslucentDepth.id);
         glBindTexture(GL_TEXTURE_2D, mTranslucentDepth.id);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_R16F, width, height, 0, GL_RED, GL_HALF_FLOAT, nullptr);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RG16F, width, height, 0, GL_RG, GL_HALF_FLOAT, nullptr);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         glBindTexture(GL_TEXTURE_2D, (GLuint)boundTexture);
     }
     mTranslucentDepth.width = width;
     mTranslucentDepth.height = height;
-    mTranslucentDepth.format = GL_R16F;
+    mTranslucentDepth.format = GL_RG16F;
     mTranslucentDepthSamples = samples;
     return true;
 }
@@ -114,7 +116,7 @@ bool PostFxOGL::BeginPostFxTranslucentDepth(int fbId, const PostFxFrame& frame) 
         GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
         glDisable(GL_SCISSOR_TEST);
         glColorMaski(kTranslucentDepthBuffer, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        const GLfloat none[4] = { kNoFrontSurface, 0.0f, 0.0f, 0.0f };
+        const GLfloat none[4] = { kNoFrontSurface, 1.0f, 0.0f, 0.0f };
         glClearBufferfv(GL_COLOR, kTranslucentDepthBuffer, none);
         if (scissor) {
             glEnable(GL_SCISSOR_TEST);
@@ -191,7 +193,7 @@ void PostFxOGL::MergeFrontDepth(const PostFxFrame& frame) {
     if (!Ready(p)) {
         return;
     }
-    EnsureTarget(mFrontDepth, mWidth, mHeight, { GL_R32F }, false);
+    EnsureTarget(mFrontDepth, mWidth, mHeight, { GL_RG32F }, false);
     if (!mFrontDepth.complete) {
         return;
     }

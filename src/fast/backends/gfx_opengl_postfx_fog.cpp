@@ -33,11 +33,11 @@ std::pair<float, float> HeightRange(const PostFxTerrainMap& map) {
     return { lo, hi };
 }
 
-// What reads the terrain map: the mist and the ground cover lie on it, the haze thins above its floors, and ground
-// plants grow on any of its floors
+// What reads the terrain map: the mist and the ground cover lie on it, the haze thins above its floors, ground plants
+// grow on any of its floors, and shores are damp where it dips under the water
 bool WantsTerrain(const PostFxParams& params) {
     const PostFxSettings& s = params.settings;
-    return s.groundMist || s.groundCover || s.haze || PostFxWantsPlants(params);
+    return s.groundMist || s.groundCover || s.haze || PostFxWantsPlants(params) || PostFxWantsShoreWetness(params);
 }
 
 // Heights relative to baseY, but for the layers past each texel's last floor

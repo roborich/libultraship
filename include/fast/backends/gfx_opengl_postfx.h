@@ -3,6 +3,7 @@
 
 #include <array>
 #include <chrono>
+#include <future>
 #include <iterator>
 #include <memory>
 #include <unordered_map>
@@ -10,6 +11,7 @@
 
 #include "gfx_opengl.h"
 #include "../postfx_backend.h"
+#include "fast/postfx_running_water.h"
 #include "fast/postfx_floors.h"
 
 namespace Fast {
@@ -58,6 +60,17 @@ class PostFxOGL final : public PostFxBackend {
     void DrawPostFxGrass(int fbId, const PostFxFrame& frame) override;
     void DrawPostFxWater(int fbId, const PostFxFrame& frame, const PostFxWaterRun& run) override;
     bool CanDrawPostFxWater() override;
+    void DrawPostFxFalls(int fbId, const PostFxFrame& frame, const PostFxFallRun& run) override;
+    bool CanDrawPostFxFalls() override;
+    // Where the waterfalls nearest the eye land, nearest first
+    struct FallImpacts {
+        const PostFxFallImpact* nearest[kPostFxMaxFallImpacts];
+        int count;
+    };
+    // ...of those that churn a run of water, raise mist, and wet what lies around them
+    static FallImpacts ChurningImpacts(const PostFxFrame& frame, const PostFxWaterRun& run, bool rapids);
+    static FallImpacts MistyImpacts(const PostFxFrame& frame);
+    static FallImpacts DampingImpacts(const PostFxFrame& frame);
     bool BeginPostFxGBuffer(int fbId, float parallaxDepth, bool materialMaps, bool motion) override;
     void EndPostFxGBuffer(int fbId) override;
     void SetPostFxGBufferWrite(bool enable) override;
@@ -194,6 +207,15 @@ class PostFxOGL final : public PostFxBackend {
     bool BeginGBuffer(const FramebufferOGL& target, bool blending, bool materialMaps, bool motion);
     void EndGBuffer(const FramebufferOGL& target);
 
+    // The write masks of the color, and of the translucent world's view depth the game shader writes while it draws
+    // (see gfx_opengl_postfx_front_depth.cpp), which the water and the falls leave alone
+    struct ColorMasks {
+        GLboolean color[4];
+        GLboolean translucentDepth[4];
+    };
+    static ColorMasks SaveColorMasks();
+    static void RestoreColorMasks(const ColorMasks& m);
+
     static SavedState SaveState();
     static void RestoreState(const SavedState& s);
     static void SetPassState();
@@ -327,6 +349,12 @@ class PostFxOGL final : public PostFxBackend {
     void DrawWaterBatch(Program& p, const PostFxSettings& s, const PostFxWaterBatch& batch);
     void DrawWaterSide(Program& p, const PostFxFrame& frame, const PostFxWaterRun& run, bool aboveEye);
     void DrawSpecks(const PostFxFrame& frame, float amount, const Target& dest);
+    // Waterfalls, in gfx_opengl_postfx_falls.cpp
+    void SetFallDampUniforms(Program& p, const PostFxFrame& frame);
+    void SetImpactUniforms(Program& p, const FallImpacts& impacts);
+    void EnsureFallBuffers();
+    void DrawFallBatches(const PostFxFrame& frame, const PostFxFallRun& run);
+    void DrawFallMist(const PostFxFrame& frame, const FallImpacts& impacts, const Target& dest);
     // Grass and moss grown from the ground map, in gfx_opengl_postfx_grass.cpp
     bool EnsureGroundTargets();
     bool DrawGrassCorners(const PostFxFrame& frame);
@@ -485,7 +513,10 @@ class PostFxOGL final : public PostFxBackend {
     Program mWaterProgram;
     Program mWaterBelowProgram; // The water's surface seen from the water beneath it
     Program mSpecksProgram;
-    std::array<Program*, 44> mPrograms;
+    Program mWaterChurnProgram; // The water's surface where waterfalls land in it
+    Program mFallProgram;
+    Program mFallMistProgram;
+    std::array<Program*, 47> mPrograms;
 
     GLuint mVao = 0;
     Texture mNoise;
@@ -497,6 +528,7 @@ class PostFxOGL final : public PostFxBackend {
     // How far the waves have moved, in seconds at their natural pace, and when they were last moved
     float mWaveClock = 0.0f;
     float mWavesMovedAt = -1.0f;
+    float mFallClock = 0.0f; // ...and the falls
     // How far off each of the Sky Dome's rings pretends to be, far to near, in world units: a ring's elevation and how
     // fast the wind turns it around the sky both follow from it
     static constexpr float kCloudRingDistance[] = { 12900.0f, 3820.0f, 1850.0f };
@@ -557,6 +589,10 @@ class PostFxOGL final : public PostFxBackend {
     Target mWaterBehind;
     GLuint mWaterVao = 0;
     GLuint mWaterVbo = 0;
+    GLuint mFallVao = 0;
+    GLuint mFallVbo = 0;
+    GLuint mRunningWater = 0;                       // PostFxRunningWater
+    std::future<PostFxRunningWater> mRunningTexels; // ...while it is made
     // Smooth and repeating: the game's textures are set to its own filtering, done in its shader
     GLuint mWaterSampler = 0;
     Target mGraded;      // The final pass's image, before FXAA and sharpening

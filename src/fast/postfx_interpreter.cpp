@@ -150,6 +150,8 @@ void InterpreterPostFx::ResetFrame() {
     mSway.EndWorld();
     mMotion.EndWorld();
     mWater.EndWorld();
+    mFalls.EndWorld();
+    mFalls.ClearRun();
     mWater.ClearRun();
     mWaterRun = false;
     mActorWater = false;
@@ -201,7 +203,7 @@ void InterpreterPostFx::Run(int stage, const void* data) {
         return;
     }
     if (stage == POSTFX_STAGE_ACTOR_WATER_BEGIN || stage == POSTFX_STAGE_ACTOR_WATER_END) {
-        BreakWaterRun();
+        DrawHeldWater();
         mActorWater = stage == POSTFX_STAGE_ACTOR_WATER_BEGIN;
         return;
     }
@@ -211,7 +213,7 @@ void InterpreterPostFx::Run(int stage, const void* data) {
         return;
     }
     mGfx.Flush();
-    BreakWaterRun();
+    DrawHeldWater();
     switch (stage) {
         case POSTFX_STAGE_WORLD_BEGIN:
             BeginWorld(params);
@@ -267,6 +269,7 @@ void InterpreterPostFx::EndWorld(const PostFxParams* params) {
     mCapture.EndWorld();
     mSway.EndWorld();
     mWater.EndWorld();
+    mFalls.EndWorld();
     mWorldParams = nullptr;
     mJitterOn = false;
     mGameFog = true;
@@ -352,6 +355,7 @@ void InterpreterPostFx::BeginWorld(const PostFxParams* params) {
     mCapture.BeginWorld(*params, mCaps, eye);
     mSway.BeginWorld(*params, mBackend->PostFxCurrentWind());
     mWater.BeginWorld(*params, eye, mCaps.effects && mBackend->CanDrawPostFxWater());
+    mFalls.BeginWorld(*params, eye, mCaps.effects && PostFxWantsFalls(*params) && mBackend->CanDrawPostFxFalls());
     mWorldParams = params;
     mGameFog = GameFogShows(*params);
     mSceneFogMul = mGfx.mRsp->fog_mul;
@@ -477,6 +481,8 @@ bool InterpreterPostFx::BuildFrame(int stage, const PostFxParams* params, const 
     frame.sceneFogMul = mSceneFogMul;
     frame.sceneFogOffset = mSceneFogOffset;
     mCapture.FillFrame(frame);
+    frame.fallImpacts = mFalls.Impacts().data();
+    frame.fallImpactCount = mFalls.Impacts().size();
     frame.flowers = mFlowers.Atlas();
     PostFxInterpolatePointLights(frame, *params, mGfx.mInterpolationT);
     PostFxInterpolateBeams(frame, *params, mGfx.mInterpolationT);
@@ -496,6 +502,15 @@ PostFxTriangle InterpreterPostFx::ClassifyTriangle(const LoadedVertex* v1, const
                                                    const LoadedVertex* v3) {
     CasterKind caster = ClassifyCaster(mGfx.mRsp->geometry_mode, mGfx.mRdp->other_mode_l);
     PostFxTriangle tri;
+    tri.fall = TakeFall(v1, v2, v3);
+    if (tri.fall) {
+        BreakWaterRun();
+        return tri;
+    }
+    // Falls are held back until the room has drawn, so its water, which hides what lies behind it, is drawn first
+    if (!(v1->ground && v2->ground && v3->ground)) {
+        DrawFalls();
+    }
     tri.water = IsWaterSurface(v1, v2, v3, tri.waveScale);
     tri.lodFrac = tri.water ? WaterLodFraction(mGfx.mRdp->other_mode_l, v1->w) : 0.0f;
     TrackWaterRun(tri.water);
@@ -519,6 +534,10 @@ bool InterpreterPostFx::IsWaterSurface(const LoadedVertex* v1, const LoadedVerte
         return false;
     }
     if (!mActorWater && !IsRoomWater(v1, v2, v3)) {
+        return false;
+    }
+    // Rapids show the game's own white water unless they are drawn with the falls
+    if (!mFalls.On() && DrawsFallTexture()) {
         return false;
     }
     const void* texture = mGfx.mRdp->loaded_texture[0].addr;
@@ -568,14 +587,10 @@ void InterpreterPostFx::DrawWaterRun() {
     mWater.ClearRun();
 }
 
-void InterpreterPostFx::AddWater(const PostFxTriangle& tri, const bool usedTextures[2],
-                                 const PostFxGroundVertex verts[3]) {
-    const RenderingState& state = mGfx.mRenderingState;
+// The combiner's state as it stands, which gives water its color
+PostFxWaterMaterial InterpreterPostFx::CombinerMaterial() const {
     const RDP& rdp = *mGfx.mRdp;
     PostFxWaterMaterial m{};
-    for (int i = 0; i < 2; i++) {
-        m.textures[i] = usedTextures[i] && state.mTextures[i] != nullptr ? state.mTextures[i]->second.texture_id : 0;
-    }
     m.combineMode = rdp.combine_mode;
     m.twoCycle = (rdp.other_mode_h & (3U << G_MDSFT_CYCLETYPE)) == G_CYC_2CYCLE;
     const RGBA* colors[2] = { &rdp.prim_color, &rdp.env_color };
@@ -587,7 +602,72 @@ void InterpreterPostFx::AddWater(const PostFxTriangle& tri, const bool usedTextu
         out[i][3] = colors[i]->a / 255.0f;
     }
     m.primLodFrac = rdp.prim_lod_fraction / 255.0f;
+    return m;
+}
+
+// A corner's place on texture 0 in texels, before the texture scrolls
+void InterpreterPostFx::TexelsOf(const LoadedVertex& v, float out[2]) const {
+    const auto& t = mGfx.mRdp->texture_tile[mGfx.mRdp->first_tile_index];
+    const int shifts[2] = { t.shifts, t.shiftt };
+    out[0] = v.u / 32.0f;
+    out[1] = v.v / 32.0f;
+    for (int i = 0; i < 2; i++) {
+        out[i] *= shifts[i] <= 10 ? 1.0f / (1 << shifts[i]) : (float)(1 << (16 - shifts[i]));
+    }
+}
+
+bool InterpreterPostFx::DrawsFallTexture() const {
+    const RDP& rdp = *mGfx.mRdp;
+    return rdp.loaded_texture[rdp.texture_tile[rdp.first_tile_index].tmem_index].fall;
+}
+
+// Takes a triangle of the translucent world drawn with a waterfall's texture, unless the capture leaves it to the game
+bool InterpreterPostFx::TakeFall(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3) {
+    if (!mFalls.On() || mCapture.InOpaqueWorld() || !DrawsFallTexture()) {
+        return false;
+    }
+    // Fogged vertices hold their fog in place of the shade's alpha
+    const bool fogged = (mGfx.mRsp->geometry_mode & G_FOG) != 0;
+    const LoadedVertex* v[3] = { v1, v2, v3 };
+    PostFxFallCorner tri[3];
+    for (int i = 0; i < 3; i++) {
+        std::copy(v[i]->world, v[i]->world + 3, tri[i].world);
+        TexelsOf(*v[i], tri[i].texel);
+        tri[i].shade[0] = v[i]->color.r / 255.0f;
+        tri[i].shade[1] = v[i]->color.g / 255.0f;
+        tri[i].shade[2] = v[i]->color.b / 255.0f;
+        tri[i].shade[3] = fogged ? 1.0f : v[i]->color.a / 255.0f;
+    }
+    if (!mFalls.Pending()) {
+        mFallState = CurrentDrawState();
+    }
+    return mFalls.Add(CombinerMaterial(), tri, v1->ground && v2->ground && v3->ground);
+}
+
+// Draws the waterfalls held back, over what the game has drawn so far
+void InterpreterPostFx::DrawFalls() {
+    if (!mFalls.Pending()) {
+        return;
+    }
+    BreakWaterRun();
+    mGfx.Flush();
+    const PostFxFallRun run = mFalls.BuildRun();
+    PostFxFrame frame{};
+    if (mWorldParams != nullptr && BuildFrame(POSTFX_STAGE_WORLD_END, mWorldParams, mFallState, frame)) {
+        mBackend->DrawPostFxFalls(GameFb(), frame, run);
+    }
+    mFalls.ClearRun();
+}
+
+void InterpreterPostFx::AddWater(const PostFxTriangle& tri, const bool usedTextures[2],
+                                 const PostFxGroundVertex verts[3]) {
+    const RenderingState& state = mGfx.mRenderingState;
+    PostFxWaterMaterial m = CombinerMaterial();
+    for (int i = 0; i < 2; i++) {
+        m.textures[i] = usedTextures[i] && state.mTextures[i] != nullptr ? state.mTextures[i]->second.texture_id : 0;
+    }
     m.waveScale = tri.waveScale;
+    m.rapids = DrawsFallTexture();
     PostFxWaterVertex water[3];
     for (int i = 0; i < 3; i++) {
         std::copy(verts[i].world, verts[i].world + 3, water[i].world);

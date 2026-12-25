@@ -123,6 +123,8 @@ enum PostFxTextureUnit {
     // The water surface's own textures: the game's water textures, on units its program reads nothing else from
     kUnitWaterTex0 = kUnitBloom,
     kUnitWaterTex1 = kUnitPointShadow,
+    // What running water carries, read by the water's surface and the falls
+    kUnitRunningWater = kUnitWindowMap,
 };
 
 // The draw buffer, and fragment output, the game shader writes the translucent world's view depth to
@@ -139,6 +141,18 @@ PostFxWaves PostFxWavesFor(float waveHeight, float waveScale);
 constexpr int kPostFxWaveOctaves = 28;
 // Cells along each side of the grid of specks around the eye under water (kSpecksVs)
 constexpr int kSpeckGrid = 20;
+// Puffs of mist in the air at once where a waterfall lands (kFallMistVs)
+constexpr int kFallPuffs = 44;
+// ...and down its length
+constexpr int kFallSidePuffs = 56;
+// ...and where it lands
+constexpr int kFallLandingPuffs = 48;
+constexpr int kFallAllPuffs = kFallPuffs + kFallSidePuffs + kFallLandingPuffs;
+// Each of the game's triangles in a fall is split into this many squared
+constexpr int kFallMeshSplit = 14;
+
+// Whether a run of triangles, whose corners lie stride floats apart, lies wholly out of view
+bool PostFxOutOfView(const PostFxFrame& frame, const float* firstWorld, size_t stride, size_t vertCount);
 
 // Sets how far the bound texture's filtering stretches along a squeezed axis, up to what the driver supports
 void PostFxSetAnisotropy(float wanted);

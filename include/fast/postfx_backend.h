@@ -21,6 +21,10 @@ class PostFxBackend {
     virtual void DrawPostFxWater(int fbId, const PostFxFrame& frame, const PostFxWaterRun& run) = 0;
     // Whether DrawPostFxWater can draw, so the game's water may be left to it
     virtual bool CanDrawPostFxWater() = 0;
+    // Draws waterfalls where the game was about to draw the run's triangles, blended over what it drew so far
+    virtual void DrawPostFxFalls(int fbId, const PostFxFrame& frame, const PostFxFallRun& run) = 0;
+    // Whether DrawPostFxFalls can draw, so the game's waterfalls may be left to it
+    virtual bool CanDrawPostFxFalls() = 0;
     // Extra render targets the opaque world draws lit models' normals and texture packs' material maps into, read by
     // the post-fx stages. The material map targets are only drawn when materialMaps is set, and the one actors' motion
     // is drawn into only when motion is. parallaxDepth is how deep normal map heights cut into surfaces, in texture

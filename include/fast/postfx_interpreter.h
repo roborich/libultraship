@@ -7,6 +7,7 @@
 
 #include "fast/material_maps.h"
 #include "fast/postfx_capture.h"
+#include "fast/postfx_falls.h"
 #include "fast/postfx_flowers.h"
 #include "fast/postfx_motion.h"
 #include "fast/postfx_sway.h"
@@ -36,6 +37,7 @@ struct PostFxTriangle {
     bool wall = false;          // ...that doesn't face up, so only growth maps' moss grows on it
     bool worldSurface = false;  // Not a rectangle or drawn offscreen, so it lies somewhere in the world
     bool water = false;         // A water surface the game draws, which post-fx draws in its place
+    bool fall = false;          // A waterfall's, taken from the game's draws whole
     float waveScale = 1.0f;     // ...its water box's (PostFxWaveScale)
     float lodFrac = 0.0f;       // ...and what the combiner's LOD fraction reads for it
 };
@@ -120,7 +122,7 @@ class InterpreterPostFx {
     // Shadow casters, the ground, the G-buffer's surfaces and swaying plants need world positions and normals
     bool WantsWorldPositions() const {
         return mCapture.CapturingCasters() || mCapture.CapturingGround() || mGBufferFb >= 0 || mSway.On() ||
-               mWater.On();
+               mWater.On() || mFalls.On();
     }
     // Whether a draw with this fog position blends toward the fog color with distance. With the game's fog off, only
     // the scene's own fog is dropped: actors' fog effects, like the flash of a hit enemy, set positions of their own.
@@ -154,6 +156,9 @@ class InterpreterPostFx {
     // The corners of a triangle of a swaying plant's card, moved by the wind into out. False where the triangle isn't
     // one, leaving out as it is.
     bool SwayCard(LoadedVertex* const v[3], LoadedVertex out[3]) const;
+    bool IsFallTexture(std::string_view texPath) const {
+        return mFalls.IsFallTexture(texPath);
+    }
     const MaterialMaps* FindMaterialMaps(std::string_view texPath);
     const Fast::Texture* FindGrowthMap(std::string_view texPath);
     void ClearMaterialMaps();
@@ -165,18 +170,19 @@ class InterpreterPostFx {
     PostFxTriangle BeginTriangle(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3,
                                  bool offscreenTarget) {
         PostFxTriangle tri;
-        if (!offscreenTarget &&
-            (mCapture.CapturingCasters() || mCapture.InOpaqueWorld() || mCapture.CapturingGround() || mWater.On())) {
+        if (!offscreenTarget && (mCapture.CapturingCasters() || mCapture.InOpaqueWorld() ||
+                                 mCapture.CapturingGround() || mWater.On() || mFalls.On())) {
             tri = ClassifyTriangle(v1, v2, v3);
         } else {
-            BreakWaterRun();
+            DrawHeldWater();
         }
         tri.worldSurface = !offscreenTarget;
         return tri;
     }
-    // Draws the water held back from the game framebuffer before the game draws elsewhere or copies it
+    // Draws the water and waterfalls held back from the game framebuffer before the game draws elsewhere or copies it
     void DrawHeldWater() {
         BreakWaterRun();
+        DrawFalls();
     }
     void AddCutout(uint32_t textureId, bool billboard, const PostFxCutoutVertex tri[3]) {
         mCapture.AddCutout(textureId, billboard, tri);
@@ -207,6 +213,11 @@ class InterpreterPostFx {
     void TrackWaterRun(bool water);
     void BreakWaterRun();
     void DrawWaterRun();
+    bool TakeFall(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3);
+    void DrawFalls();
+    bool DrawsFallTexture() const;
+    PostFxWaterMaterial CombinerMaterial() const;
+    void TexelsOf(const LoadedVertex& v, float out[2]) const;
     bool LoadedTexturesGrowOnWalls() const;
     void ClipOffset(const float offset[3], float out[4]) const;
     bool SwaysCardTriangle(LoadedVertex* const v[3]) const;
@@ -246,7 +257,9 @@ class InterpreterPostFx {
     PostFxWaterCapture mWater;
     bool mWaterRun = false;         // The triangles drawn since the last other one are water, held back from drawing
     PostFxDrawState mWaterRunState; // ...and the fog and viewport the run was drawn with
-    bool mActorWater = false;       // Between an actor's water markers
+    PostFxFallCapture mFalls;
+    PostFxDrawState mFallState;                 // The fog and viewport the falls held back were drawn with
+    bool mActorWater = false;                   // Between an actor's water markers
     const PostFxParams* mWorldParams = nullptr; // The open world's, which water runs draw with
     PostFxPlantSway mSway;
     PostFxMotion mMotion;

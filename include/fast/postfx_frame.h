@@ -134,11 +134,12 @@ struct PostFxWaterMaterial {
     float env[4];
     float primLodFrac;
     float waveScale; // Of the water box's waves, smaller on small pools
+    bool rapids;     // Drawn with a waterfall's texture
 
     bool operator==(const PostFxWaterMaterial& o) const {
         return textures[0] == o.textures[0] && textures[1] == o.textures[1] && combineMode == o.combineMode &&
                twoCycle == o.twoCycle && std::equal(prim, prim + 4, o.prim) && std::equal(env, env + 4, o.env) &&
-               primLodFrac == o.primLodFrac && waveScale == o.waveScale;
+               primLodFrac == o.primLodFrac && waveScale == o.waveScale && rapids == o.rapids;
     }
 };
 
@@ -165,6 +166,55 @@ struct PostFxWaterRun {
     const PostFxWaterBatch* batches;
     size_t batchCount;
 };
+
+// A corner of a waterfall's triangle as the game draws it
+struct PostFxFallCorner {
+    float world[3];
+    float texel[2]; // Its place on the texture, before the texture scrolls
+    float shade[4];
+};
+
+// Uploaded as is, so tightly packed floats
+struct PostFxFallVertex {
+    float world[3];
+    float along;  // World units the water has fallen by here
+    float across; // ...and lies across the fall
+    float share;  // ...as a share of the fall's width
+    float width;  // World units across the fall
+    float toFoot; // World units left to fall
+    float shade[4];
+    float out[3]; // The way the sheet faces there
+};
+static_assert(sizeof(PostFxFallVertex) == 15 * sizeof(float), "PostFxFallVertex is uploaded as packed floats");
+
+struct PostFxFallBatch {
+    PostFxWaterMaterial material; // Without textures: only tells draws apart
+    size_t firstVert;
+    size_t vertCount;
+    bool spill; // Water over a low step, whose surface hides the step from what is laid over the opaque world later
+};
+
+struct PostFxFallRun {
+    const PostFxFallVertex* verts;
+    size_t vertCount;
+    const PostFxFallBatch* batches;
+    size_t batchCount;
+};
+
+// Where a waterfall lands: a line across the water, or the ground. Or the lip where it runs over the edge of the water
+// above, which only whitens that.
+struct PostFxFallImpact {
+    float line[4]; // x and z of one end, then of the other
+    float y;
+    float out[2]; // The way it falls outward, x and z of a unit vector; zero where it falls straight down
+    float lean;   // World units it moves outward from its lip to where it lands
+    float drop;   // World units it falls
+    float reach;  // World units around it the water churns
+    bool inWater;
+    bool lip;
+};
+// The impacts drawn at most, nearest first
+constexpr int kPostFxMaxFallImpacts = 12;
 
 // Everything a post-fx stage needs from the interpreter, in the GL clip conventions the geometry was drawn with.
 // Matrices are N64 row-vector order (clip = [x y z 1] * m), so they upload to GLSL as-is for `m * v`.
@@ -200,6 +250,8 @@ struct PostFxFrame {
     size_t wallVertCount;
     const PostFxGroundBatch* wallBatches;
     size_t wallBatchCount;
+    const PostFxFallImpact* fallImpacts; // Where the scene's waterfalls land, as last drawn
+    size_t fallImpactCount;
     const PostFxFlowerAtlas* flowers; // Null until the flowers' images load, and where none do
     // params' point lights at this rendered frame's point between game ticks
     int numPointLights;
@@ -223,6 +275,27 @@ inline bool PostFxWantsLightningMap(const PostFxParams& p) {
 
 inline bool PostFxWantsSunShadowMap(const PostFxParams& p) {
     return (p.settings.shadows || p.settings.haze) && p.hasSun;
+}
+
+inline bool PostFxWantsFalls(const PostFxParams& p) {
+    return p.settings.waterfalls && p.numFallTextures > 0;
+}
+
+// How much mist they raise, and how far their spray wets what lies around them: weaker falls do less of both
+inline float PostFxFallMist(const PostFxParams& p) {
+    return p.settings.fallMist * p.settings.fallStrength;
+}
+inline float PostFxFallDamp(const PostFxParams& p) {
+    return p.settings.fallDamp * p.settings.fallStrength;
+}
+// ...and churn the water they land in white less far. Rapids run as white below any.
+inline float PostFxFallChurn(const PostFxParams& p, bool rapids) {
+    return rapids ? p.settings.fallChurn : p.settings.fallChurn * p.settings.fallStrength;
+}
+
+// Whether they wet what lies around them
+inline bool PostFxWantsFallDamp(const PostFxParams& p) {
+    return PostFxWantsFalls(p) && p.settings.wetSurfaces && PostFxFallDamp(p) > 0.0f;
 }
 
 inline bool PostFxWantsClouds(const PostFxParams& p) {

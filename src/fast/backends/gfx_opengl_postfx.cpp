@@ -9,6 +9,7 @@
 #include "gfx_opengl_postfx_flowers_shaders.h"
 #include "gfx_opengl_postfx_sky_shaders.h"
 #include "gfx_opengl_postfx_air_shaders.h"
+#include "gfx_opengl_postfx_falls_shaders.h"
 #include "gfx_opengl_postfx_fog_shaders.h"
 #include "gfx_opengl_postfx_windows_shaders.h"
 #include "gfx_opengl_postfx_aa_shaders.h"
@@ -136,6 +137,67 @@ const char* SpecksShaderDefines() {
     return defines.c_str();
 }
 
+const char* OpaqueCompositeFs() {
+    static const std::string source = std::string(PostFxShaders::kFallDamp) + PostFxShaders::kOpaqueCompositeFs;
+    return source.c_str();
+}
+
+const char* WorldFs() {
+    static const std::string source = std::string(PostFxShaders::kFallDamp) + PostFxShaders::kWorldFs;
+    return source.c_str();
+}
+
+const char* WaterChurnShaderDefines() {
+    static const std::string defines = std::string("#define CHURN 1\n") + WaterShaderDefines();
+    return defines.c_str();
+}
+
+const char* WaterFs() {
+    static const std::string source =
+        std::string(PostFxShaders::kWaterVaryings) + PostFxShaders::kWaterOptics + PostFxShaders::kWaterFs;
+    return source.c_str();
+}
+
+// ...with waterfalls landing in it
+const char* WaterChurnFs() {
+    static const std::string source = std::string(PostFxShaders::kWaterVaryings) + PostFxShaders::kWhiteWater +
+                                      PostFxShaders::kRunningWater + PostFxShaders::kChurnFs +
+                                      PostFxShaders::kWaterOptics + PostFxShaders::kWaterFs;
+    return source.c_str();
+}
+
+const char* FallVs() {
+    static const std::string source = std::string(PostFxShaders::kSunAround) + PostFxShaders::kFallVs;
+    return source.c_str();
+}
+
+const char* FallFs() {
+    static const std::string source = std::string(PostFxShaders::kWhiteWater) + PostFxShaders::kRunningWater +
+                                      PostFxShaders::kWaterOptics + PostFxShaders::kFallFs;
+    return source.c_str();
+}
+
+// Its vertex shader lights it too
+const char* FallMistVs() {
+    static const std::string source = std::string(PostFxShaders::kNoise) + PostFxShaders::kPreludeCore +
+                                      PostFxShaders::kPreludeLights + PostFxShaders::kWhiteWater +
+                                      PostFxShaders::kSunAround + PostFxShaders::kAirborneLight +
+                                      PostFxShaders::kFallMistVs;
+    return source.c_str();
+}
+
+const char* FallShaderDefines() {
+    static const std::string defines = "#define MESH_SPLIT " + std::to_string(kFallMeshSplit) + "\n#define PUFFS " +
+                                       std::to_string(kFallPuffs) + "\n#define SIDE_PUFFS " +
+                                       std::to_string(kFallSidePuffs) + "\n#define ALL_PUFFS " +
+                                       std::to_string(kFallAllPuffs) + "\n"
+#ifndef USE_OPENGLES
+                                       + "#define FRONT_DEPTH_OUT " + std::to_string(kTranslucentDepthBuffer) + "\n"
+#endif
+        ;
+    return defines.c_str();
+}
+
 const char* WaterBelowShaderDefines() {
     static const std::string defines = std::string("#define FROM_BELOW 1\n") + WaterShaderDefines();
     return defines.c_str();
@@ -204,6 +266,7 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uHistoryDepth", kUnitHistoryDepth },
     { "uHistorySurface", kUnitHistorySurface },
     { "uOpaqueImage", kUnitOpaqueImage },
+    { "uRunningWater", kUnitRunningWater },
     { "uWaterTex0", kUnitWaterTex0 },
     { "uWaterTex1", kUnitWaterTex1 },
     { "uWorldImage", kUnitWorldImage },
@@ -565,7 +628,8 @@ static PostFxOpaquePlan PlanOpaqueStage(const PostFxFrame& frame, bool mapsValid
     plan.cloudShadows = clouds && params.hasSun && s.cloudShadowStrength > 0.0f;
     plan.lighting = plan.sunShadows || plan.cloudShadows || PostFxWantsAo(s) || PostFxWantsBounce(s) ||
                     plan.pointLights || plan.windowLight || plan.lightningMap || params.dimming > 0.0f || mapsValid ||
-                    PostFxWantsCaustics(params) || PostFxWantsUnderwater(params) || debugOpaque;
+                    PostFxWantsCaustics(params) || PostFxWantsUnderwater(params) ||
+                    PostFxOGL::DampingImpacts(frame).count > 0 || debugOpaque;
     plan.sky = clouds || PostFxWantsStars(params);
     plan.captureColor = plan.lighting;
     plan.captureDepth = plan.lighting || plan.sky || plan.rainMap || PostFxWantsShoreWetness(params) || debugWetness;
@@ -583,6 +647,7 @@ struct PostFxWorldPlan {
     float waterShafts; // Under water, how brightly the sun shows through the waves, 0 for none
     float specks;      // Under water, the share of the specks drifting in it that show, 0 for none
     float mist;        // 0 when too faint to draw
+    bool fallMist;     // Mist where waterfalls land
     float cover;       // Ground cover's density, 0 when there is too little of it to draw
     float coverAmount; // Share of the ground it covers
     float halo;        // Glow around local lights, likewise
@@ -615,7 +680,9 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
     float halo = s.lightHalos && localLights && !underwater ? s.haloStrength : 0.0f;
 
     PostFxWorldPlan plan{};
-    plan.wet = PostFxWantsRainMap(params) || PostFxWantsShoreWetness(params) || s.debugView == POSTFX_DEBUG_WETNESS;
+    plan.fallMist = PostFxOGL::MistyImpacts(frame).count > 0;
+    plan.wet = PostFxWantsRainMap(params) || PostFxWantsShoreWetness(params) || s.debugView == POSTFX_DEBUG_WETNESS ||
+               PostFxOGL::DampingImpacts(frame).count > 0;
     plan.materials = mapsValid && frame.specularMaps && s.specularStrength > 0.0f;
     plan.haze = s.haze && shadowsValid && params.hasSun && s.hazeStrength > 0.0f;
     plan.mist = mist > kMinMist ? mist : 0.0f;
@@ -631,7 +698,8 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
         !underwater && (plan.mist > 0.0f || plan.cover > 0.0f || plan.haze || plan.beams || plan.windowShafts);
     plan.fogPass = airLight || plan.waterShafts > 0.0f || s.debugView == POSTFX_DEBUG_FOG;
     plan.mistMap = airLight && (plan.mist > 0.0f || plan.haze);
-    plan.worldPass = plan.wet || plan.materials || plan.fogPass || plan.halo > 0.0f || plan.specks > 0.0f;
+    plan.worldPass =
+        plan.wet || plan.materials || plan.fogPass || plan.halo > 0.0f || plan.specks > 0.0f || plan.fallMist;
     plan.depthOfField = s.depthOfField;
     plan.bloom = s.bloom && s.bloomStrength > 0.0f;
     plan.taa = PostFxWantsJitter(params);
@@ -650,7 +718,8 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
 // The fog and depth of field measure to the front depth (gfx_opengl_postfx_front_depth.cpp)
 bool PostFxOGL::WorldStageReadsFrontDepth(const PostFxFrame& frame) const {
     PostFxWorldPlan plan = PlanWorldStage(frame, mShadowsValid, mWindowMapsValid, mMapsValid, mFloatLight);
-    return plan.fogPass || plan.depthOfField || plan.specks > 0.0f;
+    const bool surfacesBehindFalls = (plan.wet || plan.materials) && frame.fallImpactCount > 0;
+    return plan.fogPass || plan.depthOfField || plan.specks > 0.0f || plan.fallMist || surfacesBehindFalls;
 }
 
 namespace {
@@ -704,9 +773,9 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                             PostFxShaders::kMultisampleDefines },
       mLightingProgram{ "lighting", PostFxShaders::kFullscreenVs, PostFxShaders::kLightingFs,
                         kCore | kShadows | kLights | kGBuffer | kClouds | kWindows },
-      mOpaqueCompositeProgram{ "opaque_composite", PostFxShaders::kFullscreenVs, PostFxShaders::kOpaqueCompositeFs,
+      mOpaqueCompositeProgram{ "opaque_composite", PostFxShaders::kFullscreenVs, OpaqueCompositeFs(),
                                kCore | kLights | kGBuffer | kWindows | kWater },
-      mLightSourcesProgram{ "light_sources", PostFxShaders::kFullscreenVs, PostFxShaders::kOpaqueCompositeFs,
+      mLightSourcesProgram{ "light_sources", PostFxShaders::kFullscreenVs, OpaqueCompositeFs(),
                             kCore | kLights | kGBuffer | kWindows | kWater, kLightSourcesDefines },
       mFogProgram{ "fog", PostFxShaders::kFullscreenVs, PostFxShaders::kFogFs,
                    kCore | kShadows | kLights | kClouds | kBeams | kWindows | kWater | kAir | kTerrain | kFloors |
@@ -718,8 +787,8 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mStirAdvectProgram{ "stir_advect", PostFxShaders::kFullscreenVs, PostFxShaders::kStirAdvectFs, 0 },
       mStirPressureProgram{ "stir_pressure", PostFxShaders::kFullscreenVs, PostFxShaders::kStirPressureFs, 0 },
       mStirProjectProgram{ "stir_project", PostFxShaders::kFullscreenVs, PostFxShaders::kStirProjectFs, 0 },
-      mWorldProgram{ "world", PostFxShaders::kFullscreenVs, PostFxShaders::kWorldFs,
-                     kCore | kShadows | kLights | kGBuffer | kWater | kTrace },
+      mWorldProgram{ "world", PostFxShaders::kFullscreenVs, WorldFs(),
+                     kCore | kShadows | kLights | kGBuffer | kWater | kTerrain | kTrace },
       mDofProgram{ "dof", PostFxShaders::kFullscreenVs, PostFxShaders::kDofFs, kCore },
       mBloomPrefilterProgram{ "bloom_prefilter", PostFxShaders::kFullscreenVs, PostFxShaders::kBloomPrefilterFs, 0 },
       mBloomDownProgram{ "bloom_down", PostFxShaders::kFullscreenVs, PostFxShaders::kBloomDownFs, 0 },
@@ -747,12 +816,16 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mTaaProgram{ "taa", PostFxShaders::kFullscreenVs, PostFxShaders::kTaaFs, kCore | kWater | kTemporal },
       mFxaaProgram{ "fxaa", PostFxShaders::kFullscreenVs, PostFxShaders::kFxaaFs, kCore },
       mSharpenProgram{ "sharpen", PostFxShaders::kFullscreenVs, PostFxShaders::kSharpenFs, kCore },
-      mWaterProgram{ "water", PostFxShaders::kWaterVs, PostFxShaders::kWaterFs,
-                     kCore | kShadows | kGBuffer | kWater | kTrace, WaterShaderDefines() },
-      mWaterBelowProgram{ "water_below", PostFxShaders::kWaterVs, PostFxShaders::kWaterFs,
+      mWaterProgram{ "water", PostFxShaders::kWaterVs, WaterFs(), kCore | kShadows | kGBuffer | kWater | kTrace,
+                     WaterShaderDefines() },
+      mWaterBelowProgram{ "water_below", PostFxShaders::kWaterVs, WaterFs(),
                           kCore | kShadows | kGBuffer | kWater | kTrace, WaterBelowShaderDefines() },
       mSpecksProgram{ "specks", PostFxShaders::kSpecksVs, PostFxShaders::kSpecksFs, kCore | kWater,
                       SpecksShaderDefines() },
+      mWaterChurnProgram{ "water_churn", PostFxShaders::kWaterVs, WaterChurnFs(),
+                          kCore | kShadows | kGBuffer | kWater | kTrace, WaterChurnShaderDefines() },
+      mFallProgram{ "fall", FallVs(), FallFs(), kCore | kLights, FallShaderDefines() },
+      mFallMistProgram{ "fall_mist", FallMistVs(), PostFxShaders::kFallMistFs, kCore, FallShaderDefines() },
       mPrograms{ &mShadowProgram,
                  &mShadowCutoutProgram,
                  &mShadowKeepProgram,
@@ -796,7 +869,10 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                  &mSharpenProgram,
                  &mWaterProgram,
                  &mWaterBelowProgram,
-                 &mSpecksProgram },
+                 &mSpecksProgram,
+                 &mWaterChurnProgram,
+                 &mFallProgram,
+                 &mFallMistProgram },
       mStartTime(std::chrono::steady_clock::now()), mDevTools(std::make_unique<PostFxDevTools>()) {
     static_assert(kUnitCount <= 27, "SavedState::boundTextures holds 27 units");
 }
@@ -1039,7 +1115,8 @@ void PostFxOGL::CompileProgram(Program& p) {
         fsBody = p.fsBody;
     }
 
-    std::string header = std::string(kVersionHeader) + kSharedDefines + p.defines;
+    std::string header = std::string(kVersionHeader) + kSharedDefines + "#define MAX_IMPACTS " +
+                         std::to_string(kPostFxMaxFallImpacts) + "\n" + p.defines;
     std::string vs = header + p.vsBody;
     std::string fs = header;
     const std::pair<Prelude, const char*> preludes[] = { { kCore, PostFxShaders::kNoise },
@@ -1817,6 +1894,7 @@ void PostFxOGL::SetViewUniforms(Program& p, const PostFxFrame& frame) {
     glUniform3fv(p.Loc("uLightColor"), 1, params->lightColor);
     glUniform3fv(p.Loc("uAmbientColor"), 1, params->ambientColor);
     glUniform1f(p.Loc("uHasSun"), params->hasSun ? 1.0f : 0.0f);
+    glUniform1f(p.Loc("uOpenSky"), params->openSky ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uDimming"), std::clamp(params->dimming, 0.0f, 1.0f));
 }
 
@@ -2028,6 +2106,7 @@ void PostFxOGL::RunOpaqueComposite(GLuint fbo, int width, int height, const Post
     glUniform1f(p.Loc("uBounceStrength"), s.bounceLight ? s.bounceStrength : 0.0f);
     glUniform1f(p.Loc("uFloatTarget"), floatTarget ? 1.0f : 0.0f);
     SetWaterUniforms(p, frame);
+    SetFallDampUniforms(p, frame);
     if (s.debugView == POSTFX_DEBUG_LIGHT_SOURCES) {
         glUniform3fv(p.Loc("uDebugLightColors"), POSTFX_MAX_POINT_LIGHTS, &kPostFxDebugLightColors[0][0]);
         glUniform1f(p.Loc("uPointShadowNear"), PointShadowNear(s));
@@ -2207,12 +2286,15 @@ GLuint PostFxOGL::RunWorldPass(const PostFxFrame& frame, const PostFxWorldPlan& 
     glUniform1f(p.Loc("uInlineHalo"), inlineHalo ? plan.halo : 0.0f);
     glUniform1f(p.Loc("uFogOn"), plan.fogPass ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uMaterialsOn"), plan.materials ? 1.0f : 0.0f);
+    glUniform1f(p.Loc("uFrontDepthValid"), mFrontDepthValid ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uWetOn"), plan.wet ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uWetness"), s.wetSurfaces ? params.wetness : 0.0f);
     glUniform1f(p.Loc("uRain"), params.rain);
     glUniform1f(p.Loc("uPuddleAmount"), s.puddleAmount);
     glUniform1f(p.Loc("uSpecks"), plan.specks);
     SetWaterUniforms(p, frame);
+    SetFallDampUniforms(p, frame);
+    SetTerrainUniforms(p);
     DrawFullscreen(dest.fbo, mWidth, mHeight);
     glBindSampler(kUnitScene, 0);
     return dest.Color().id;
@@ -2358,6 +2440,9 @@ void PostFxOGL::RunWorldStage(const FramebufferOGL& target, const PostFxFrame& f
         image = RunWorldPass(frame, plan, image, fog, mPingA);
         if (plan.specks > 0.0f) {
             DrawSpecks(frame, plan.specks, mPingA);
+        }
+        if (plan.fallMist && Ready(mFallMistProgram)) {
+            DrawFallMist(frame, MistyImpacts(frame), mPingA);
         }
     }
     if (plan.taa) {

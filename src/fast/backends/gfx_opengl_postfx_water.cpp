@@ -196,49 +196,6 @@ std::array<float, kWaveOctaves * 4> WaveOctavesFor(float k) {
     return octaves;
 }
 
-// Whether all of a run's triangles lie to one side of the view: past one of the clip volume's sides, or behind the eye
-// (w <= 0, which holds whatever the depth range)
-bool RunOutOfView(const PostFxFrame& frame, const PostFxWaterRun& run) {
-    constexpr int kPlanes = 5;
-    bool allOutside[kPlanes] = { true, true, true, true, true };
-    for (size_t v = 0; v < run.vertCount; v++) {
-        const float* p = run.verts[v].world;
-        float pos[4] = { p[0], p[1], p[2], 1.0f };
-        float clip[4] = {};
-        for (int j = 0; j < 4; j++) {
-            for (int i = 0; i < 4; i++) {
-                clip[j] += pos[i] * frame.viewProj[i][j];
-            }
-        }
-        const bool outside[kPlanes] = { clip[0]<-clip[3], clip[0]> clip[3], clip[1]<-clip[3], clip[1]> clip[3],
-                                        clip[3] <= 0.0f };
-        for (int i = 0; i < kPlanes; i++) {
-            allOutside[i] = allOutside[i] && outside[i];
-        }
-    }
-    return std::any_of(allOutside, allOutside + kPlanes, [](bool b) { return b; });
-}
-
-// The write masks of the color, and of the translucent world's view depth the game shader writes while it draws (see
-// gfx_opengl_postfx_front_depth.cpp), which the water leaves alone: its own depth goes to the depth buffer
-struct ColorMasks {
-    GLboolean color[4];
-    GLboolean translucentDepth[4];
-};
-
-ColorMasks SaveColorMasks() {
-    ColorMasks m{};
-    glGetBooleani_v(GL_COLOR_WRITEMASK, 0, m.color);
-    glGetBooleani_v(GL_COLOR_WRITEMASK, kTranslucentDepthBuffer, m.translucentDepth);
-    return m;
-}
-
-void RestoreColorMasks(const ColorMasks& m) {
-    glColorMaski(0, m.color[0], m.color[1], m.color[2], m.color[3]);
-    glColorMaski(kTranslucentDepthBuffer, m.translucentDepth[0], m.translucentDepth[1], m.translucentDepth[2],
-                 m.translucentDepth[3]);
-}
-
 // Seen from below, the circle the world above shows through ends where the view leaves the water at a right angle to
 // the surface: at the Underwater Window setting's angle from straight up, from nature's own up to nearly edge-on.
 // Bending the view less widens it.
@@ -265,6 +222,11 @@ bool AnyOnSide(const PostFxWaterRun& run, bool aboveEye) {
                        [&](const PostFxWaterBatch& b) { return b.aboveEye == aboveEye; });
 }
 
+bool HasRapids(const PostFxWaterRun& run) {
+    return std::any_of(run.batches, run.batches + run.batchCount,
+                       [](const PostFxWaterBatch& b) { return b.material.rapids; });
+}
+
 // The height of the water's surface over the eye, if it is under water (as kPreludeWater's EyeWater finds it)
 bool EyeWaterY(const PostFxFrame& frame, float& y) {
     const PostFxParams& params = *frame.params;
@@ -289,11 +251,49 @@ void SpeckLight(const PostFxParams& params, float out[3]) {
 
 } // namespace
 
-// The waves run on a clock of their own, which Wave Speed winds, so changing it changes their pace without a jump
+PostFxOGL::ColorMasks PostFxOGL::SaveColorMasks() {
+    ColorMasks m{};
+    glGetBooleani_v(GL_COLOR_WRITEMASK, 0, m.color);
+    glGetBooleani_v(GL_COLOR_WRITEMASK, kTranslucentDepthBuffer, m.translucentDepth);
+    return m;
+}
+
+void PostFxOGL::RestoreColorMasks(const ColorMasks& m) {
+    glColorMaski(0, m.color[0], m.color[1], m.color[2], m.color[3]);
+    glColorMaski(kTranslucentDepthBuffer, m.translucentDepth[0], m.translucentDepth[1], m.translucentDepth[2],
+                 m.translucentDepth[3]);
+}
+
+// Whether all of a run's triangles lie to one side of the view: past one of the clip volume's sides, or behind the eye
+// (w <= 0, which holds whatever the depth range). Corners lie stride floats apart.
+bool PostFxOutOfView(const PostFxFrame& frame, const float* firstWorld, size_t stride, size_t vertCount) {
+    constexpr int kPlanes = 5;
+    bool allOutside[kPlanes] = { true, true, true, true, true };
+    for (size_t v = 0; v < vertCount; v++) {
+        const float* p = firstWorld + v * stride;
+        float pos[4] = { p[0], p[1], p[2], 1.0f };
+        float clip[4] = {};
+        for (int j = 0; j < 4; j++) {
+            for (int i = 0; i < 4; i++) {
+                clip[j] += pos[i] * frame.viewProj[i][j];
+            }
+        }
+        const bool outside[kPlanes] = { clip[0]<-clip[3], clip[0]> clip[3], clip[1]<-clip[3], clip[1]> clip[3],
+                                        clip[3] <= 0.0f };
+        for (int i = 0; i < kPlanes; i++) {
+            allOutside[i] = allOutside[i] && outside[i];
+        }
+    }
+    return std::any_of(allOutside, allOutside + kPlanes, [](bool b) { return b; });
+}
+
+// The waves and the falls run on clocks of their own, which Wave Speed and Fall Speed wind, so changing those changes
+// their pace without a jump
 void PostFxOGL::AdvanceWaves(const PostFxFrame& frame) {
     float step = mWavesMovedAt < 0.0f ? 0.0f : std::clamp(mTime - mWavesMovedAt, 0.0f, kMaxWaveStep);
     mWavesMovedAt = mTime;
     mWaveClock += step * std::max(frame.params->settings.waveSpeed, 0.0f);
+    mFallClock += step * std::max(frame.params->settings.fallSpeed, 0.0f);
 }
 
 PostFxWaves PostFxWavesFor(float waveHeight, float waveScale) {
@@ -358,6 +358,7 @@ void PostFxOGL::SetWaterSurfaceUniforms(Program& p, const PostFxFrame& frame) {
     SetWaterUniforms(p, frame);
     glUniform1f(p.Loc("uGameTexture"), s.waterGameTexture);
     glUniform1f(p.Loc("uReflectivity"), s.waterReflectivity);
+    glUniform1f(p.Loc("uMaxOpacity"), s.waterMaxOpacity);
     glUniform1f(p.Loc("uFogOn"), frame.fogMul != 0.0f ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uWetOn"), PostFxWantsShoreWetness(params) ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uWindowIor"), WindowIor(s.underwaterWindow));
@@ -372,6 +373,8 @@ void PostFxOGL::DrawWaterBatch(Program& p, const PostFxSettings& s, const PostFx
     glUniform4fv(p.Loc("uPrim"), 1, m.prim);
     glUniform4fv(p.Loc("uEnv"), 1, m.env);
     glUniform1f(p.Loc("uPrimLod"), m.primLodFrac);
+    glUniform1f(p.Loc("uRapids"), m.rapids ? 1.0f : 0.0f);
+    glUniform1f(p.Loc("uWhiteWater"), m.rapids ? s.fallChurn : s.fallChurn * s.fallStrength);
     PostFxWaves waves = PostFxWavesFor(s.waveHeight, m.waveScale);
     std::array<float, kWaveOctaves* 4> octaves = WaveOctavesFor(waves.k);
     glUniform4fv(p.Loc("uWaveOctaves"), kWaveOctaves, octaves.data());
@@ -410,12 +413,15 @@ void PostFxOGL::DrawWaterSide(Program& p, const PostFxFrame& frame, const PostFx
 // the game draws over the water afterwards sorts against it
 void PostFxOGL::DrawPostFxWater(int fbId, const PostFxFrame& frame, const PostFxWaterRun& run) {
     FramebufferOGL* target = Framebuffer(fbId);
-    if (target == nullptr || frame.params == nullptr || run.vertCount == 0 || RunOutOfView(frame, run)) {
+    if (target == nullptr || frame.params == nullptr || run.vertCount == 0 ||
+        PostFxOutOfView(frame, run.verts->world, sizeof(PostFxWaterVertex) / sizeof(float), run.vertCount)) {
         return;
     }
     SavedState saved = SaveState();
     mDevTools->BeginPass(PostFxDevTools::kWaterPass);
-    Program& p = mWaterProgram;
+    const bool rapids = HasRapids(run);
+    const FallImpacts impacts = ChurningImpacts(frame, run, rapids);
+    Program& p = (impacts.count > 0 || rapids) && Ready(mWaterChurnProgram) ? mWaterChurnProgram : mWaterProgram;
     if (Ready(p) && EnsureWaterBuffers() && CopyWaterBehind(*target)) {
         UploadWaterRun(run);
         SetPassState();
@@ -432,6 +438,9 @@ void PostFxOGL::DrawPostFxWater(int fbId, const PostFxFrame& frame, const PostFx
         glBindSampler(kUnitWaterTex0, mWaterSampler);
         glBindSampler(kUnitWaterTex1, mWaterSampler);
         if (AnyOnSide(run, false)) {
+            glUseProgram(p.id);
+            SetImpactUniforms(p, impacts);
+            BindTexture(kUnitRunningWater, mRunningWater);
             DrawWaterSide(p, frame, run, false);
         }
         if (AnyOnSide(run, true) && Ready(mWaterBelowProgram)) {
