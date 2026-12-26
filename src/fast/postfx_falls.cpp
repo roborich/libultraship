@@ -458,54 +458,68 @@ std::vector<PostFxFallCapture::Level> PostFxFallCapture::StripLevels(const std::
     return levels;
 }
 
+// How a strip of one texture mapping lies in the world
+PostFxFallCapture::StripShape PostFxFallCapture::ShapeOf(const std::vector<int>& strips, int strip) const {
+    StripShape shape = { -1e9f, 1e9f, 0.0f, 0.0f };
+    float area = 0.0f, maxU = -1e9f;
+    for (size_t i = strip; i < mTris.size(); i++) {
+        if (strips[i] != strip) {
+            continue;
+        }
+        const TexelSpan span = SpanOf(mTris[i].corners);
+        if (span.valid) {
+            area += span.area;
+            shape.perU += Length(span.u) * span.area;
+        }
+        for (const PostFxFallCorner& c : mTris[i].corners) {
+            shape.top = std::max(shape.top, c.world[1]);
+            shape.minU = std::min(shape.minU, c.texel[0]);
+            maxU = std::max(maxU, c.texel[0]);
+        }
+    }
+    shape.perU = area > 0.0f ? shape.perU / area : 0.0f;
+    shape.width = std::max((maxU - shape.minU) * shape.perU, 1.0f);
+    return shape;
+}
+
+// The height each fall starts at, by the group its triangles are in
+std::vector<float> PostFxFallCapture::FallTops(const std::vector<int>& falls) const {
+    std::vector<float> tops(mTris.size(), -1e9f);
+    for (size_t i = 0; i < mTris.size(); i++) {
+        for (const PostFxFallCorner& c : mTris[i].corners) {
+            tops[falls[i]] = std::max(tops[falls[i]], c.world[1]);
+        }
+    }
+    return tops;
+}
+
 // Along each strip of one texture mapping: how far the water has fallen, and how far across the strip it lies. A strip
 // that starts partway down its fall starts that far fallen.
 void PostFxFallCapture::LayOutStrips(const std::vector<int>& strips, const std::vector<int>& falls) {
-    const int count = (int)mTris.size();
-    std::vector<float> fallTop(count, -1e9f);
-    for (int i = 0; i < count; i++) {
-        for (const PostFxFallCorner& c : mTris[i].corners) {
-            fallTop[falls[i]] = std::max(fallTop[falls[i]], c.world[1]);
+    const std::vector<float> fallTops = FallTops(falls);
+    for (size_t strip = 0; strip < mTris.size(); strip++) {
+        if (strips[strip] == (int)strip) {
+            LayOutStrip(strips, (int)strip, fallTops[falls[strip]]);
         }
     }
-    for (int strip = 0; strip < count; strip++) {
-        if (strips[strip] != strip) {
-            continue;
-        }
-        float area = 0.0f, perU = 0.0f, top = -1e9f, minU = 1e9f, maxU = -1e9f;
-        for (int i = strip; i < count; i++) {
-            if (strips[i] != strip) {
-                continue;
-            }
-            TexelSpan span = SpanOf(mTris[i].corners);
-            if (span.valid) {
-                area += span.area;
-                perU += Length(span.u) * span.area;
-            }
-            for (const PostFxFallCorner& c : mTris[i].corners) {
-                top = std::max(top, c.world[1]);
-                minU = std::min(minU, c.texel[0]);
-                maxU = std::max(maxU, c.texel[0]);
-            }
-        }
-        const std::vector<Level> levels = StripLevels(strips, strip);
-        const float fallen = fallTop[falls[strip]] - top;
-        perU = area > 0.0f ? perU / area : 0.0f;
-        const float width = std::max((maxU - minU) * perU, 1.0f);
-        for (int i = strip; i < count; i++) {
-            for (int c = 0; c < 3 && strips[i] == strip; c++) {
-                const PostFxFallCorner& corner = mTris[i].corners[c];
-                const Level& level =
-                    *std::min_element(levels.begin(), levels.end(), [&](const Level& a, const Level& b) {
-                        return std::fabs(a.v - corner.texel[1]) < std::fabs(b.v - corner.texel[1]);
-                    });
-                PostFxFallVertex& v = mVerts[i * 3 + c];
-                v.along = level.along + fallen;
-                v.toFoot = levels.back().along - level.along;
-                v.across = (corner.texel[0] - minU) * perU;
-                v.share = v.across / width;
-                v.width = width;
-            }
+}
+
+void PostFxFallCapture::LayOutStrip(const std::vector<int>& strips, int strip, float fallTop) {
+    const StripShape shape = ShapeOf(strips, strip);
+    const std::vector<Level> levels = StripLevels(strips, strip);
+    const float fallen = fallTop - shape.top;
+    for (size_t i = strip; i < mTris.size(); i++) {
+        for (int c = 0; c < 3 && strips[i] == strip; c++) {
+            const PostFxFallCorner& corner = mTris[i].corners[c];
+            const Level& level = *std::min_element(levels.begin(), levels.end(), [&](const Level& a, const Level& b) {
+                return std::fabs(a.v - corner.texel[1]) < std::fabs(b.v - corner.texel[1]);
+            });
+            PostFxFallVertex& v = mVerts[i * 3 + c];
+            v.along = level.along + fallen;
+            v.toFoot = levels.back().along - level.along;
+            v.across = (corner.texel[0] - shape.minU) * shape.perU;
+            v.share = v.across / shape.width;
+            v.width = shape.width;
         }
     }
 }

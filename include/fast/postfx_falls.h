@@ -75,6 +75,12 @@ class PostFxFallCapture {
         float v;
         float along;
     };
+    struct StripShape {
+        float top;   // World height of its highest corner
+        float minU;  // The texel its first side lies at
+        float perU;  // World units a texel spans across it
+        float width; // World units across it
+    };
     struct ImpactAge {
         double seen; // When it was last drawn, on mClock
         bool room;
@@ -84,7 +90,10 @@ class PostFxFallCapture {
     void AdvanceClock();
     void ForgetOldImpacts(const float eye[3]);
     std::vector<Level> StripLevels(const std::vector<int>& strips, int strip) const;
+    StripShape ShapeOf(const std::vector<int>& strips, int strip) const;
+    std::vector<float> FallTops(const std::vector<int>& falls) const;
     void LayOutStrips(const std::vector<int>& strips, const std::vector<int>& falls);
+    void LayOutStrip(const std::vector<int>& strips, int strip, float fallTop);
     void SplitBatches();
     void SinkFeet(float depth);
     Vec LeanOf(const std::vector<int>& falls, int fall) const;

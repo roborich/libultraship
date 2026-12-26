@@ -254,7 +254,7 @@ class PostFxOGL final : public PostFxBackend {
     void DisableGBufferBlend();
     void DestroyGBuffer();
     // The translucent world's depth and the front depth, in gfx_opengl_postfx_front_depth.cpp
-    bool EnsureTranslucentDepth(int width, int height, uint32_t samples);
+    bool EnsureTranslucentDepth(int width, int height, uint32_t samples, bool withShown);
     void AttachTranslucentDepth(bool attach);
     void KeepTranslucentDepthBlend();
     void DestroyTranslucentDepth();
@@ -592,6 +592,7 @@ class PostFxOGL final : public PostFxBackend {
     GLuint mWaterVbo = 0;
     GLuint mFallVao = 0;
     GLuint mFallVbo = 0;
+    GLuint mFallIbo = 0;                            // Of the mesh each of the game's triangles is split into
     GLuint mRunningWater = 0;                       // PostFxRunningWater
     std::future<PostFxRunningWater> mRunningTexels; // ...while it is made
     // Smooth and repeating: the game's textures are set to its own filtering, done in its shader
@@ -658,7 +659,9 @@ class PostFxOGL final : public PostFxBackend {
     float mTranslucentDepthLastUsed = 0.0f;
     Target mFrontDepth;
     bool mFrontDepthValid = false;
-    Target mSplitOff; // The frame drawn with the effects off, for the Shaders Off | On debug view
+    bool mShownThroughFallsValid = false; // ...and holds the share of what lies behind waterfalls that shows
+    uint32_t mFallsSeenVersion = 0;       // The floorsVersion of the scene falls were last seen in
+    Target mSplitOff;                     // The frame drawn with the effects off, for the Shaders Off | On debug view
 
     float mLightingLastRun = -1.0f; // Seconds; keeps the game framebuffer float a while after the lighting stops
     int mFloatRoundsDown = -1;      // Whether float writes round down: 1 or 0, -1 until measured

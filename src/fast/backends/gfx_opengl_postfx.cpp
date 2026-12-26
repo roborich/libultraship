@@ -2297,7 +2297,7 @@ GLuint PostFxOGL::RunWorldPass(const PostFxFrame& frame, const PostFxWorldPlan& 
     glUniform1f(p.Loc("uFogOn"), plan.fogPass ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uFallMistOn"), plan.fallMist ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uMaterialsOn"), plan.materials ? 1.0f : 0.0f);
-    glUniform1f(p.Loc("uFrontDepthValid"), mFrontDepthValid ? 1.0f : 0.0f);
+    glUniform1f(p.Loc("uShownValid"), mShownThroughFallsValid ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uWetOn"), plan.wet ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uWetness"), s.wetSurfaces ? params.wetness : 0.0f);
     glUniform1f(p.Loc("uRain"), params.rain);

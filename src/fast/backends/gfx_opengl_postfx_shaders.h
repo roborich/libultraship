@@ -1780,7 +1780,7 @@ uniform sampler2D uSceneDepth;
 // r = the scene's depth with mostly opaque translucent surfaces in it, which the fog measured to; g = the share of what
 // lies behind the waterfalls that shows
 uniform sampler2D uFrontDepth;
-uniform float uFrontDepthValid;
+uniform float uShownValid; // Whether it has the share, which only scenes with waterfalls do
 uniform sampler2D uFogTex;
 uniform sampler2D uFallMist; // Half resolution: the mist where waterfalls land, premultiplied
 uniform float uFallMistOn;
@@ -2059,7 +2059,7 @@ vec3 ApplyReflections(vec3 color, ivec2 p, Surface s, Wetness w, vec3 viewDir) {
 
 // The share of the opaque surface at p that shows through the waterfalls in front of it, which were drawn over it already
 float ShownThroughFalls(ivec2 p) {
-    return uFrontDepthValid > 0.5 ? texelFetch(uFrontDepth, p, 0).g : 1.0;
+    return uShownValid > 0.5 ? texelFetch(uFrontDepth, p, 0).g : 1.0;
 }
 
 // Only material maps, rain, and water over or near the ground change a surface. Without rain, only ground under or

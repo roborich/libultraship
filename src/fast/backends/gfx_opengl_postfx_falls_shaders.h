@@ -141,19 +141,11 @@ const float SPRAY_WIDE = 14.0;    // ...and how far past its sides it reaches
 const float LIP_ROUND = 45.0;     // World units below the lip of a tall fall where it has turned to face outward
 const float SUN_SPREAD = 60.0;    // World units shadows on it soften over
 
-// The share each of the triangle's corners has in the mesh's vertex
+// The share each of the triangle's corners has in the mesh's vertex. Row n of the mesh holds n + 1 of them (FallMesh).
 vec3 MeshCorner() {
-    int tri = gl_VertexID / 3;
-    int corner = gl_VertexID % 3;
-    int row = int(sqrt(float(tri) + 0.5));
-    int at = tri - row * row;
-    ivec2 p = ivec2(row, at / 2);
-    if ((at & 1) == 0) {
-        p += corner == 0 ? ivec2(0, 0) : corner == 1 ? ivec2(1, 0) : ivec2(1, 1);
-    } else {
-        p += corner == 0 ? ivec2(0, 0) : corner == 1 ? ivec2(1, 1) : ivec2(0, 1);
-    }
-    return vec3(float(MESH_SPLIT - p.x), float(p.x - p.y), float(p.y)) / float(MESH_SPLIT);
+    int row = int((sqrt(float(gl_VertexID * 8 + 1)) - 1.0) * 0.5 + 0.001);
+    int at = gl_VertexID - row * (row + 1) / 2;
+    return vec3(float(MESH_SPLIT - row), float(row - at), float(at)) / float(MESH_SPLIT);
 }
 
 // Falls straight down don't tell which side is out; theirs is the one the eye is on
@@ -522,7 +514,7 @@ uniform vec4 uImpactShape[MAX_IMPACTS]; // x and z of the way it falls outward, 
                                         // a fall below), its water's height
 uniform float uFallHeight[MAX_IMPACTS]; // World units each falls
 uniform float uChurnTime;
-uniform float uFallStrength;
+uniform float uFallStrength; // Weaker falls stir the water less, while rapids run as they do
 uniform float uRapids; // 1 for water drawn with a waterfall's texture, which runs away from the falls all along
 
 const float LIP_SPEED = 80.0;     // World units a second water runs over the lip of a fall
@@ -559,6 +551,29 @@ float RingSlope(float d, float drop, float bend, float footprint) {
     return slope;
 }
 
+// Where the water runs over the edge above a fall, d world units off
+void AddLip(inout Churn c, vec4 shape, float d) {
+    float near = clamp(1.0 + d / shape.z, 0.0, 1.0);
+    c.flow += shape.xy * near * LIP_SPEED;
+    c.lip = max(c.lip, near * near * uFallStrength);
+    c.moved = max(c.moved, near * uFallStrength);
+}
+
+// Where a fall lands: dir points here from there, over d world units. Returns how strong its rings are here, for
+// ChurnAt to even out where several overlap.
+float AddLanding(inout Churn c, vec4 shape, float height, vec2 dir, float d, float bend, float uneven, float footprint) {
+    float near = clamp(1.0 - d / shape.z, 0.0, 1.0);
+    float ringed = clamp(1.0 - d / (shape.z * RING_REACH), 0.0, 1.0);
+    // Close by it starts slow, or carrying it this far apart would swirl it around the fall's ends
+    c.flow += dir * min(near * (35.0 + 90.0 * AirAfter(height)), d * 0.6 / FLOW_PERIOD);
+    // Twice what the water had on its way down, as landing breaks it up
+    c.air = max(c.air, AirAfter(height * 2.0) * near * near * (0.6 + 0.8 * uneven));
+    c.moved = max(c.moved, ringed * uFallStrength);
+    float ring = ringed * ringed * (0.6 + 0.4 * AirAfter(height)) * (0.4 + 1.2 * uneven);
+    c.rings += dir * RingSlope(d, height, bend, footprint) * ring;
+    return ring;
+}
+
 Churn ChurnAt(vec2 xz, float footprint) {
     Churn c = Churn(uRapids * RAPIDS_AIR, vec2(0.0), vec2(0.0), 0.0, uRapids);
     float nearest = 1e6;
@@ -577,36 +592,20 @@ Churn ChurnAt(vec2 xz, float footprint) {
         float d = length(away);
         vec2 dir = d > 1e-3 ? away / d : vec2(0.0);
         if (shape.z < 0.0) {
-            float near = clamp(1.0 + d / shape.z, 0.0, 1.0);
-            c.flow += shape.xy * near * LIP_SPEED;
-            c.lip = max(c.lip, near * near);
-            c.moved = max(c.moved, near);
+            AddLip(c, shape, d);
             continue;
         }
-        float near = clamp(1.0 - d / shape.z, 0.0, 1.0);
-        float ringed = clamp(1.0 - d / (shape.z * RING_REACH), 0.0, 1.0);
-        float strength = 0.6 + 0.4 * AirAfter(uFallHeight[i]);
         if (d < nearest) {
             nearest = d;
             fromNearest = dir;
         }
-        // Close by it starts slow, or carrying it this far apart would swirl it around the fall's ends
-        c.flow += dir * min(near * (35.0 + 90.0 * AirAfter(uFallHeight[i])), d * 0.6 / FLOW_PERIOD);
-        // Twice what the water had on its way down, as landing breaks it up
-        c.air = max(c.air, AirAfter(uFallHeight[i] * 2.0) * near * near * (0.6 + 0.8 * uneven));
-        float ring = ringed * ringed * strength * (0.4 + 1.2 * uneven);
-        c.rings += dir * RingSlope(d, uFallHeight[i], bend, footprint) * ring;
+        float ring = AddLanding(c, shape, uFallHeight[i], dir, d, bend, uneven, footprint);
         ringSum += ring;
         ringMost = max(ringMost, ring);
-        c.moved = max(c.moved, ringed);
     }
     // A fall that lands along a bent line has an impact for each stretch of it, whose rings are one fall's
-    c.rings *= RING_STEEP * ringMost / max(ringSum, ringMost);
+    c.rings *= RING_STEEP * uFallStrength * ringMost / max(ringSum, ringMost);
     c.flow += fromNearest * min(uRapids * RAPIDS_SPEED, nearest * 0.2);
-    // Weaker falls stir the water less, while rapids run as they do
-    c.rings *= uFallStrength;
-    c.lip *= uFallStrength;
-    c.moved = max(c.moved * uFallStrength, uRapids);
     // The last of it dissolves rather than dotting the calm water
     c.air = clamp(c.air * smoothstep(0.0, 0.12, c.air) * uWhiteWater, 0.0, 1.0);
     return c;

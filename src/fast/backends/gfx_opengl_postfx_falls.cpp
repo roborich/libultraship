@@ -95,6 +95,25 @@ void PointAtTriangles(const PostFxFallBatch& batch) {
     }
 }
 
+// The triangles kFallVs splits one of the game's into, between rows of vertices each one longer than the last
+std::vector<uint16_t> FallMesh() {
+    std::vector<uint16_t> indices;
+    for (int row = 0; row < kFallMeshSplit; row++) {
+        const int above = row * (row + 1) / 2, below = above + row + 1;
+        for (int i = 0; i <= row; i++) {
+            for (int v : { above + i, below + i, below + i + 1 }) {
+                indices.push_back((uint16_t)v);
+            }
+            if (i < row) {
+                for (int v : { above + i, below + i + 1, above + i + 1 }) {
+                    indices.push_back((uint16_t)v);
+                }
+            }
+        }
+    }
+    return indices;
+}
+
 // A texture made once, with smaller copies of itself down to 1 / 2^lastMip for seeing it from afar
 GLuint MakeMippedTexture(GLenum internalFormat, GLenum format, int width, int height, GLint wrap, int lastMip,
                          const std::vector<uint8_t>& texels) {
@@ -197,6 +216,11 @@ void PostFxOGL::EnsureFallBuffers() {
     }
     glGenVertexArrays(1, &mFallVao);
     glGenBuffers(1, &mFallVbo);
+    glGenBuffers(1, &mFallIbo);
+    const std::vector<uint16_t> mesh = FallMesh();
+    glBindVertexArray(mFallVao);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mFallIbo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, mesh.size() * sizeof(uint16_t), mesh.data(), GL_STATIC_DRAW);
     mRunningWater = MakeMippedTexture(GL_RGBA8, GL_RGBA, PostFxRunningWater::kSize, PostFxRunningWater::kSize,
                                       GL_REPEAT, 8, mRunningTexels.get().texels);
 }
@@ -239,7 +263,8 @@ void PostFxOGL::DrawFallBatches(const PostFxFrame& frame, const PostFxFallRun& r
         const int layers = batch.spill || PostFxFallMist(*frame.params) <= 0.0f ? 0 : kSprayLayers;
         for (int layer = 0; layer <= layers; layer++) {
             glUniform1f(p.Loc("uSprayLayer"), (float)layer);
-            glDrawArraysInstanced(GL_TRIANGLES, 0, 3 * kFallMeshSplit * kFallMeshSplit, (GLsizei)(batch.vertCount / 3));
+            glDrawElementsInstanced(GL_TRIANGLES, 3 * kFallMeshSplit * kFallMeshSplit, GL_UNSIGNED_SHORT, nullptr,
+                                    (GLsizei)(batch.vertCount / 3));
         }
     }
 }

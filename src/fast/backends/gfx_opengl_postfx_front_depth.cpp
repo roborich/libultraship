@@ -26,30 +26,32 @@ constexpr GLfloat kNoFrontSurface = 65504.0f;
 #ifndef USE_OPENGLES
 // True when the target was rebuilt. Only the texture drawn into is made: the multisampled one with MSAA, which the
 // merge reads directly.
-bool PostFxOGL::EnsureTranslucentDepth(int width, int height, uint32_t samples) {
+bool PostFxOGL::EnsureTranslucentDepth(int width, int height, uint32_t samples, bool withShown) {
+    const GLenum format = withShown ? GL_RG16F : GL_R16F;
     samples = std::max(samples, 1u);
-    if (mTranslucentDepthSamples == samples && mTranslucentDepth.width == width && mTranslucentDepth.height == height) {
+    if (mTranslucentDepth.format == format && mTranslucentDepthSamples == samples && mTranslucentDepth.width == width &&
+        mTranslucentDepth.height == height) {
         return false;
     }
     DestroyTranslucentDepth();
     if (samples > 1) {
         glGenTextures(1, &mTranslucentDepthMsaa);
         glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, mTranslucentDepthMsaa);
-        glTexImage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, (GLsizei)samples, GL_RG16F, width, height, GL_TRUE);
+        glTexImage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, (GLsizei)samples, format, width, height, GL_TRUE);
         glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, 0);
     } else {
         GLint boundTexture;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &boundTexture);
         glGenTextures(1, &mTranslucentDepth.id);
         glBindTexture(GL_TEXTURE_2D, mTranslucentDepth.id);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RG16F, width, height, 0, GL_RG, GL_HALF_FLOAT, nullptr);
+        glTexImage2D(GL_TEXTURE_2D, 0, format, width, height, 0, withShown ? GL_RG : GL_RED, GL_HALF_FLOAT, nullptr);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         glBindTexture(GL_TEXTURE_2D, (GLuint)boundTexture);
     }
     mTranslucentDepth.width = width;
     mTranslucentDepth.height = height;
-    mTranslucentDepth.format = GL_RG16F;
+    mTranslucentDepth.format = format;
     mTranslucentDepthSamples = samples;
     return true;
 }
@@ -98,7 +100,13 @@ bool PostFxOGL::BeginPostFxTranslucentDepth(int fbId, const PostFxFrame& frame) 
         return false;
     }
     mTranslucentDepthLastUsed = Seconds();
-    bool rebuilt = EnsureTranslucentDepth((int)target->width, (int)target->height, target->msaa_level);
+    // Only waterfalls write the share that shows. Once a scene has any it stays, so turning to and from them rebuilds
+    // nothing
+    if (frame.fallImpactCount > 0) {
+        mFallsSeenVersion = frame.params->floorsVersion;
+    }
+    const bool falls = PostFxWantsFalls(*frame.params) && mFallsSeenVersion == frame.params->floorsVersion;
+    bool rebuilt = EnsureTranslucentDepth((int)target->width, (int)target->height, target->msaa_level, falls);
     bool checked = !rebuilt && mTranslucentCheckedFbo == target->fbo;
     if (checked && !mTranslucentAttaches) {
         return false;
@@ -183,7 +191,7 @@ void PostFxOGL::DestroyTranslucentDepth() {
 
 // After the world's scene is captured: the nearer of its depth and the translucent world's, into mFrontDepth
 void PostFxOGL::MergeFrontDepth(const PostFxFrame& frame) {
-    mFrontDepthValid = false;
+    mFrontDepthValid = mShownThroughFallsValid = false;
     if (!mTranslucentDepthDrawn) {
         return;
     }
@@ -193,7 +201,8 @@ void PostFxOGL::MergeFrontDepth(const PostFxFrame& frame) {
     if (!Ready(p)) {
         return;
     }
-    EnsureTarget(mFrontDepth, mWidth, mHeight, { GL_RG32F }, false);
+    const bool withShown = mTranslucentDepth.format == GL_RG16F;
+    EnsureTarget(mFrontDepth, mWidth, mHeight, { withShown ? GL_RG32F : GL_R32F }, false);
     if (!mFrontDepth.complete) {
         return;
     }
@@ -212,6 +221,7 @@ void PostFxOGL::MergeFrontDepth(const PostFxFrame& frame) {
         glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, 0);
     }
     mFrontDepthValid = true;
+    mShownThroughFallsValid = withShown;
 }
 
 // The depth the fog and depth of field measure to: the front depth when this world has one, else the scene's
