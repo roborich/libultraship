@@ -171,7 +171,7 @@ struct Line {
     float ends[2][2];
 };
 
-// Joins a line that carries straight on from another into it
+// Joins a line that carries straight on from another into it. Of two that lie over each other the longer stays.
 bool JoinLines(Line& a, const Line& b) {
     constexpr float kStraight = 0.97f;
     float la = DistanceXZ(a.ends[0], a.ends[1]), lb = DistanceXZ(b.ends[0], b.ends[1]);
@@ -184,7 +184,13 @@ bool JoinLines(Line& a, const Line& b) {
     for (int i = 0; i < 2; i++) {
         for (int j = 0; j < 2; j++) {
             if (DistanceXZ(a.ends[i], b.ends[j]) < kSamePoint * 2.0f) {
-                std::copy(b.ends[1 - j], b.ends[1 - j] + 2, a.ends[i]);
+                const bool startsAlike = i == j;
+                const bool overlap = startsAlike == (dot > 0.0f);
+                if (!overlap) {
+                    std::copy(b.ends[1 - j], b.ends[1 - j] + 2, a.ends[i]);
+                } else if (lb > la) {
+                    a = b;
+                }
                 return true;
             }
         }
@@ -238,7 +244,6 @@ Landing LandingOf(const std::vector<PostFxFallVertex>& verts, const std::vector<
         const float* world[3] = { verts[i * 3].world, verts[i * 3 + 1].world, verts[i * 3 + 2].world };
         Line line;
         if (CrossingAt(world, foot.y + 1.0f, line.ends)) {
-            landing.width += DistanceXZ(line.ends[0], line.ends[1]);
             for (const float* end : line.ends) {
                 bottom[0] += end[0], bottom[1] += end[1], bottom[2] += 1.0f;
             }
@@ -249,6 +254,9 @@ Landing LandingOf(const std::vector<PostFxFallVertex>& verts, const std::vector<
                 top[0] += w[0], top[1] += w[2], top[2] += 1.0f;
             }
         }
+    }
+    for (const Line& line : landing.lines) {
+        landing.width += DistanceXZ(line.ends[0], line.ends[1]);
     }
     landing.found = !landing.lines.empty() && top[2] > 0.0f;
     if (landing.found) {
@@ -389,7 +397,7 @@ float PostFxFallCapture::DrySide(const float* const world[3]) const {
     return (water(-1.0f) ? 1.0f : 0.0f) - (water(1.0f) ? 1.0f : 0.0f);
 }
 
-bool PostFxFallCapture::Add(const PostFxWaterMaterial& material, const PostFxFallCorner tri[3], bool room) {
+bool PostFxFallCapture::Add(const PostFxFallCorner tri[3], bool room) {
     float x = (tri[0].world[0] + tri[1].world[0] + tri[2].world[0]) / 3.0f;
     float z = (tri[0].world[2] + tri[1].world[2] + tri[2].world[2]) / 3.0f;
     float top = std::max({ tri[0].world[1], tri[1].world[1], tri[2].world[1] });
@@ -405,7 +413,7 @@ bool PostFxFallCapture::Add(const PostFxWaterMaterial& material, const PostFxFal
     if (PlaneUnder(x, z, top - kFlat, 1e9f) != nullptr && DrySide(world) == 0.0f) {
         return mWaterOn;
     }
-    mTris.push_back({ material, { tri[0], tri[1], tri[2] }, room });
+    mTris.push_back({ { tri[0], tri[1], tri[2] }, room });
     return true;
 }
 
@@ -502,16 +510,17 @@ void PostFxFallCapture::LayOutStrips(const std::vector<int>& strips, const std::
     }
 }
 
-// Falls that end just over a water box run on down into it
-void PostFxFallCapture::SinkFeet() {
+// Falls that end just over a water box run on down to depth below its surface. May run again for another depth.
+void PostFxFallCapture::SinkFeet(float depth) {
+    constexpr float kRounding = 0.01f; // Of a foot sunk before
     for (size_t i = 0; i < mVerts.size(); i++) {
         PostFxFallVertex& v = mVerts[i];
         const PostFxWaterPlane* plane =
-            PlaneUnder(v.world[0], v.world[2], v.world[1] - kRapidsHeight, v.world[1] + kFootDepth);
+            PlaneUnder(v.world[0], v.world[2], v.world[1] - kRapidsHeight, v.world[1] + kFootDepth + kRounding);
         // A low step's lip lies as close over the water as a foot may
         if (plane != nullptr && v.toFoot <= v.along) {
             v.along += std::max(v.world[1] - plane->y, 0.0f);
-            v.world[1] = plane->y - (mUnderwater ? 0.0f : kFootDepth);
+            v.world[1] = plane->y - depth;
         }
     }
 }
@@ -700,14 +709,14 @@ void PostFxFallCapture::NoteImpact(const PostFxFallImpact& impact, bool room) {
     mImpactAges.push_back({ mClock, room });
 }
 
-// Runs of triangles drawn alike
+// Runs of triangles drawn alike: spills, which write depth, and the rest
 void PostFxFallCapture::SplitBatches() {
     mBatches.clear();
     for (size_t i = 0; i < mTris.size(); i++) {
         const PostFxFallVertex& v = mVerts[i * 3];
         const bool spill = v.along + v.toFoot < kSpillDrop;
-        if (mBatches.empty() || !(mBatches.back().material == mTris[i].material) || mBatches.back().spill != spill) {
-            mBatches.push_back({ mTris[i].material, i * 3, 0, spill });
+        if (mBatches.empty() || mBatches.back().spill != spill) {
+            mBatches.push_back({ i * 3, 0, spill });
         }
         mBatches.back().vertCount += 3;
     }
@@ -718,7 +727,7 @@ PostFxFallRun PostFxFallCapture::BuildRun() {
     for (size_t i = 0; i < mTris.size(); i++) {
         for (int c = 0; c < 3; c++) {
             std::copy(mTris[i].corners[c].world, mTris[i].corners[c].world + 3, mVerts[i * 3 + c].world);
-            std::copy(mTris[i].corners[c].shade, mTris[i].corners[c].shade + 4, mVerts[i * 3 + c].shade);
+            mVerts[i * 3 + c].shown = mTris[i].corners[c].shown;
         }
     }
     const std::vector<int> falls = GroupTris(mTris, SamePoint);
@@ -726,10 +735,14 @@ PostFxFallRun PostFxFallCapture::BuildRun() {
         mTris, [](const PostFxFallCorner& a, const PostFxFallCorner& b) { return SamePoint(a, b) && SameTexel(a, b); });
     LayOutStrips(strips, falls);
     SplitBatches();
-    SinkFeet();
+    SinkFeet(kFootDepth);
     FaceOutward(falls);
     FindImpacts(falls);
     FindLips();
+    // From under water the part below its surface would show. Where falls land is found first, so it stays the same.
+    if (mUnderwater) {
+        SinkFeet(0.0f);
+    }
     return { mVerts.data(), mVerts.size(), mBatches.data(), mBatches.size() };
 }
 

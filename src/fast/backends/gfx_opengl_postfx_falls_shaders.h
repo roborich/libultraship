@@ -25,21 +25,34 @@ vec3 OnWhiteWater(vec3 light) {
 }
 )";
 
-// Running water, the same in a pool, over a lip and down a fall: clear water whose ripples and white water the flow
-// carries. How far the water has fallen sets its air, the share of its surface that is white. More air makes more of it
-// white rather than the white more solid, and it stays clear between. After kWhiteWater.
-static const char* kRunningWater = R"(
-uniform sampler2D uRunningWater; // PostFxRunningWater
-uniform float uWhiteWater; // Of the air water has, how much shows
+// What the sheet, the mist torn off it and the water below share: how the sheet is rounded, and how water whitens as it
+// falls
+static const char* kFallShape = R"(
+const float ROUND_SHARE = 0.14;   // Of its width, how far a fall's middle stands out past its sides
+const float ROUND_MOST = 80.0;    // World units, at most
+const float ROUND_LENGTH = 420.0; // World units below the lip where it has its full shape
+const float AIR_FALLEN = 420.0;   // World units of falling that turn about two thirds of the water white
 
-const float AIR_FALLEN = 420.0; // World units of falling that turn about two thirds of the water white
-const float LEVEL = 128.0 / 255.0;
-const float SLOPE_UNIT = 6.0;   // Brings the texture's slopes to about 1 on average
+// How far the sheet stands out from the rock. side: -1 to 1 across it.
+float RoundedOut(float width, float side, float fallen) {
+    return min(width * ROUND_SHARE, ROUND_MOST) * (1.0 - side * side) * smoothstep(0.0, ROUND_LENGTH, fallen);
+}
 
 // The share of water that is white once it has fallen this far
 float AirAfter(float fallen) {
     return 1.0 - exp(-max(fallen, 0.0) / AIR_FALLEN);
 }
+)";
+
+// Running water, the same in a pool, over a lip and down a fall: clear water whose ripples and white water the flow
+// carries. How far the water has fallen sets its air, the share of its surface that is white. More air makes more of it
+// white rather than the white more solid, and it stays clear between. After kWhiteWater and kFallShape.
+static const char* kRunningWater = R"(
+uniform sampler2D uRunningWater; // PostFxRunningWater
+uniform float uWhiteWater; // Of the air water has, how much shows
+
+const float LEVEL = 128.0 / 255.0;
+const float SLOPE_UNIT = 6.0; // Brings the texture's slopes to about 1 on average
 
 struct Running {
     float white; // How white the water is here
@@ -97,7 +110,7 @@ float SunAround(vec3 center, float radius) {
 )";
 
 // The falls' sheets, rounded out from the rock behind them. Each instance is one of the game's triangles, split into
-// MESH_SPLIT^2. After kSunAround.
+// MESH_SPLIT^2. After kSunAround and kFallShape.
 static const char* kFallVs = R"(
 layout(location = 0) in vec4 aCornerA; // World position and the distance fallen
 layout(location = 1) in vec4 aCornerB;
@@ -105,12 +118,9 @@ layout(location = 2) in vec4 aCornerC;
 layout(location = 3) in vec4 aLayA; // Distance across, its share, the fall's width and what is left to fall
 layout(location = 4) in vec4 aLayB;
 layout(location = 5) in vec4 aLayC;
-layout(location = 6) in vec4 aShadeA;
-layout(location = 7) in vec4 aShadeB;
-layout(location = 8) in vec4 aShadeC;
-layout(location = 9) in vec3 aOutA; // The way the sheet faces, half as long where that may be the other way around
-layout(location = 10) in vec3 aOutB;
-layout(location = 11) in vec3 aOutC;
+layout(location = 6) in vec4 aOutA; // The way the sheet faces, half as long where that may be the other way around, and
+layout(location = 7) in vec4 aOutB; // how much of it shows
+layout(location = 8) in vec4 aOutC;
 uniform mat4 uViewProj;
 uniform vec3 uEye;
 uniform float uSprayLayer; // 0 for the sheet itself, then each layer of spray around it, outward
@@ -124,9 +134,6 @@ out float vLevel; // 1 at the lip, where the water still lies level, to 0 where 
 flat out float vSpill; // 1 for water that spills over a low step, 0 for a tall fall
 flat out vec3 vAcross; // The way along the sheet in which the distance across it grows
 
-const float ROUND_SHARE = 0.14;   // Of its width, how far a fall's middle stands out past its sides
-const float ROUND_MOST = 80.0;    // World units, at most
-const float ROUND_LENGTH = 420.0; // World units below the lip where it has its full shape
 const float SPILL_OUT = 0.2;      // Of its height, how far out from its step a spill hangs
 const float SPILL_ROUND = 0.35;   // ...and how far down it has rounded the edge
 const float SPRAY_OUT = 16.0;     // World units each layer of spray hangs before the one within it
@@ -167,14 +174,14 @@ void main() {
     vec3 w = MeshCorner();
     vec4 corner = aCornerA * w.x + aCornerB * w.y + aCornerC * w.z;
     vec4 lay = aLayA * w.x + aLayB * w.y + aLayC * w.z;
-    vShown = aShadeA.a * w.x + aShadeB.a * w.y + aShadeC.a * w.z;
-    vOut = Outward(aOutA * w.x + aOutB * w.y + aOutC * w.z, corner.xyz);
+    vec4 facing = aOutA * w.x + aOutB * w.y + aOutC * w.z;
+    vShown = facing.w;
+    vOut = Outward(facing.xyz, corner.xyz);
     vLay = vec4(corner.w, lay.x, lay.y, lay.w);
     vWidth = lay.z;
 
     float side = lay.y * 2.0 - 1.0;
-    float bulge = min(vWidth * ROUND_SHARE, ROUND_MOST) * (1.0 - side * side);
-    vWorld = corner.xyz + vOut * bulge * smoothstep(0.0, 1.0, corner.w / ROUND_LENGTH);
+    vWorld = corner.xyz + vOut * RoundedOut(vWidth, side, corner.w);
     // A spill rounds the edge of its step and hangs just clear of it, or it would lie flat on the rock
     float drop = max(corner.w + lay.w, 1.0);
     vSpill = 1.0 - smoothstep(60.0, 160.0, drop);
@@ -250,6 +257,7 @@ const float SPRAY_OPACITY = 0.45;  // Of a layer of spray at its thickest
 const float SPRAY_TILE = 420.0;    // World units its texture spans across the fall
 const float SPRAY_SECONDS = 1.9;   // ...and how long it takes to drift down through it, slower than the water
 const float FARTHEST_BEHIND = 12.0; // Times the sheet's distance, how far what is behind it counts as at most
+const float BARELY_THERE = 0.15;    // ...where it hides more than this, farther the less it hides
 const float SOFT_DEPTH = 10.0;     // World units before what lies behind it over which the sheet fades out
 const float LOCAL_LIGHT = 0.7;
 
@@ -348,7 +356,8 @@ void WriteFall(vec3 color, float alpha, float hides, float dist) {
     fragColor = vec4(color, alpha);
 #ifdef FRONT_DEPTH_OUT
     float hidden = alpha * hides;
-    float behind = clamp(SceneDistance(gl_FragCoord.xy) / dist, 1.0, FARTHEST_BEHIND);
+    float farthest = FARTHEST_BEHIND / max(smoothstep(0.0, BARELY_THERE, hidden), 1e-4);
+    float behind = clamp(SceneDistance(gl_FragCoord.xy) / dist, 1.0, farthest);
     outFrontDepth = vec4(min(pow(behind, 1.0 - hidden) / gl_FragCoord.w, 65504.0), 1.0 - hidden, 0.0, 1.0);
 #endif
 }
@@ -513,6 +522,7 @@ uniform vec4 uImpactShape[MAX_IMPACTS]; // x and z of the way it falls outward, 
                                         // a fall below), its water's height
 uniform float uFallHeight[MAX_IMPACTS]; // World units each falls
 uniform float uChurnTime;
+uniform float uFallStrength;
 uniform float uRapids; // 1 for water drawn with a waterfall's texture, which runs away from the falls all along
 
 const float LIP_SPEED = 80.0;     // World units a second water runs over the lip of a fall
@@ -593,6 +603,10 @@ Churn ChurnAt(vec2 xz, float footprint) {
     // A fall that lands along a bent line has an impact for each stretch of it, whose rings are one fall's
     c.rings *= RING_STEEP * ringMost / max(ringSum, ringMost);
     c.flow += fromNearest * min(uRapids * RAPIDS_SPEED, nearest * 0.2);
+    // Weaker falls stir the water less, while rapids run as they do
+    c.rings *= uFallStrength;
+    c.lip *= uFallStrength;
+    c.moved = max(c.moved * uFallStrength, uRapids);
     // The last of it dissolves rather than dotting the calm water
     c.air = clamp(c.air * smoothstep(0.0, 0.12, c.air) * uWhiteWater, 0.0, 1.0);
     return c;
@@ -639,7 +653,7 @@ vec3 AddWhite(vec3 color, Running water, vec3 n, float sunVis) {
 )";
 
 // Mist where the falls land: soft puffs that rise from the line where the water lands, spread outward, thin out and
-// start over. PUFFS a fall is defined by the backend, which draws an instance a puff.
+// start over. PUFFS a fall is defined by the backend, which draws an instance a puff. After kFallShape.
 static const char* kFallMistVs = R"(
 uniform vec4 uImpactLine[MAX_IMPACTS];
 uniform vec4 uImpactShape[MAX_IMPACTS]; // As kChurnFs has it
@@ -687,13 +701,12 @@ Puff SidePuff(vec4 line, vec4 shape, float height, float lean, float size, float
     // More of it off the sides than off the middle
     across = mix(across, smoothstep(0.0, 1.0, across), -0.6);
     float fallen = 0.12 + 0.8 * Rand(seed + 3.0);
-    float whitened = 1.0 - exp(-fallen * height / 420.0);
+    float whitened = AirAfter(fallen * height);
     fallen = min(fallen + (1.0 - (1.0 - age) * (1.0 - age)) * 0.12, 0.98);
     float width = length(line.zw - line.xy);
     float side = across * 2.0 - 1.0;
-    // On the sheet, which leans out on its way down and is rounded (kFallVs)
-    float round = min(width * 0.14, 80.0) * (1.0 - side * side) * smoothstep(0.0, 420.0, fallen * height);
-    float outward = round - lean * (1.0 - fallen) + size * (0.1 + 0.5 * age * Rand(seed + 1.0)) * fallen;
+    // On the sheet, which leans out on its way down and is rounded
+    float outward = RoundedOut(width, side, fallen * height) - lean * (1.0 - fallen) + size * (0.1 + 0.5 * age * Rand(seed + 1.0)) * fallen;
     vec2 along = (line.zw - line.xy) / max(width, 1e-3);
     vec2 xz = mix(line.xy, line.zw, across) + shape.xy * outward;
     xz += along * side * size * 0.35 * age * fallen + uMistWind * age * life * 0.35;
@@ -773,6 +786,7 @@ vec3 AirborneLight(vec3 pos, vec3 dir, float sun) {
 }
 )";
 
+// After kFallShape
 static const char* kFallMistFs = R"(
 in vec2 vCorner;
 in vec3 vWorld;
@@ -788,10 +802,10 @@ uniform float uChurnTime;
 out vec4 fragColor;
 
 const float MIST_OPACITY = 0.6; // Of a puff's middle, at its thickest
-const float SHEET_BULGE = 80.0; // World units a fall's sheet stands out at most (ROUND_MOST) over the mist at its foot
 
 float DistanceIn(sampler2D depth) {
-    return RayThrough(gl_FragCoord.xy, texelFetch(depth, ClampPixel(ivec2(gl_FragCoord.xy)), 0).r).dist;
+    ivec2 p = ClampPixel(ivec2(gl_FragCoord.xy) * 2); // As the world pass finds the pixel it reads this one for
+    return RayThrough(vec2(p) + 0.5, texelFetch(depth, p, 0).r).dist;
 }
 
 void main() {
@@ -807,7 +821,7 @@ void main() {
 
     float dist = length(vWorld - uEye);
     // The falls' own sheets are in the front depth, but don't hide the mist that rises at their feet
-    float behind = min(DistanceIn(uSceneDepth), DistanceIn(uFrontDepth) + SHEET_BULGE);
+    float behind = min(DistanceIn(uSceneDepth), DistanceIn(uFrontDepth) + ROUND_MOST);
     // The share of the way through the round puff that lies before what stands behind it
     float halfway = vRadius * sqrt(round) + 1e-3;
     alpha *= clamp((behind - dist + halfway) / (2.0 * halfway), 0.0, 1.0);

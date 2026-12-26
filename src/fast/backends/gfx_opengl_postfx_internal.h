@@ -125,6 +125,8 @@ enum PostFxTextureUnit {
     kUnitWaterTex1 = kUnitPointShadow,
     // What running water carries, read by the water's surface and the falls
     kUnitRunningWater = kUnitWindowMap,
+    // The mist where waterfalls land, read by the world pass
+    kUnitFallMist = kUnitWindowMap,
 };
 
 // The draw buffer, and fragment output, the game shader writes the translucent world's view depth to

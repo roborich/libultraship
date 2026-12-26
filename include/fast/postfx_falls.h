@@ -46,7 +46,7 @@ class PostFxFallCapture {
     // Takes a triangle drawn with a fall's texture. False where it is left to the game's water, as rapids are,
     // which lie flat.
     // room: it is part of a room rather than an actor's.
-    bool Add(const PostFxWaterMaterial& material, const PostFxFallCorner tri[3], bool room);
+    bool Add(const PostFxFallCorner tri[3], bool room);
     bool Pending() const {
         return !mTris.empty();
     }
@@ -67,7 +67,6 @@ class PostFxFallCapture {
         }
     };
     struct Tri {
-        PostFxWaterMaterial material;
         PostFxFallCorner corners[3];
         bool room;
     };
@@ -87,7 +86,7 @@ class PostFxFallCapture {
     std::vector<Level> StripLevels(const std::vector<int>& strips, int strip) const;
     void LayOutStrips(const std::vector<int>& strips, const std::vector<int>& falls);
     void SplitBatches();
-    void SinkFeet();
+    void SinkFeet(float depth);
     Vec LeanOf(const std::vector<int>& falls, int fall) const;
     float HollowSide(const std::vector<int>& falls, int fall) const;
     Vec FacingOf(size_t tri, const Vec& lean, float hollow, float dry) const;

@@ -171,7 +171,7 @@ struct PostFxWaterRun {
 struct PostFxFallCorner {
     float world[3];
     float texel[2]; // Its place on the texture, before the texture scrolls
-    float shade[4];
+    float shown;    // How opaque the game draws it there
 };
 
 // Uploaded as is, so tightly packed floats
@@ -182,13 +182,12 @@ struct PostFxFallVertex {
     float share;  // ...as a share of the fall's width
     float width;  // World units across the fall
     float toFoot; // World units left to fall
-    float shade[4];
     float out[3]; // The way the sheet faces there
+    float shown;  // How opaque the game draws it there
 };
-static_assert(sizeof(PostFxFallVertex) == 15 * sizeof(float), "PostFxFallVertex is uploaded as packed floats");
+static_assert(sizeof(PostFxFallVertex) == 12 * sizeof(float), "PostFxFallVertex is uploaded as packed floats");
 
 struct PostFxFallBatch {
-    PostFxWaterMaterial material; // Without textures: only tells draws apart
     size_t firstVert;
     size_t vertCount;
     bool spill; // Water over a low step, whose surface hides the step from what is laid over the opaque world later

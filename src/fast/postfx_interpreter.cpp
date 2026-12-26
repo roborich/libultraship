@@ -587,24 +587,6 @@ void InterpreterPostFx::DrawWaterRun() {
     mWater.ClearRun();
 }
 
-// The combiner's state as it stands, which gives water its color
-PostFxWaterMaterial InterpreterPostFx::CombinerMaterial() const {
-    const RDP& rdp = *mGfx.mRdp;
-    PostFxWaterMaterial m{};
-    m.combineMode = rdp.combine_mode;
-    m.twoCycle = (rdp.other_mode_h & (3U << G_MDSFT_CYCLETYPE)) == G_CYC_2CYCLE;
-    const RGBA* colors[2] = { &rdp.prim_color, &rdp.env_color };
-    float* out[2] = { m.prim, m.env };
-    for (int i = 0; i < 2; i++) {
-        out[i][0] = colors[i]->r / 255.0f;
-        out[i][1] = colors[i]->g / 255.0f;
-        out[i][2] = colors[i]->b / 255.0f;
-        out[i][3] = colors[i]->a / 255.0f;
-    }
-    m.primLodFrac = rdp.prim_lod_fraction / 255.0f;
-    return m;
-}
-
 // A corner's place on texture 0 in texels, before the texture scrolls
 void InterpreterPostFx::TexelsOf(const LoadedVertex& v, float out[2]) const {
     const auto& t = mGfx.mRdp->texture_tile[mGfx.mRdp->first_tile_index];
@@ -633,15 +615,12 @@ bool InterpreterPostFx::TakeFall(const LoadedVertex* v1, const LoadedVertex* v2,
     for (int i = 0; i < 3; i++) {
         std::copy(v[i]->world, v[i]->world + 3, tri[i].world);
         TexelsOf(*v[i], tri[i].texel);
-        tri[i].shade[0] = v[i]->color.r / 255.0f;
-        tri[i].shade[1] = v[i]->color.g / 255.0f;
-        tri[i].shade[2] = v[i]->color.b / 255.0f;
-        tri[i].shade[3] = fogged ? 1.0f : v[i]->color.a / 255.0f;
+        tri[i].shown = fogged ? 1.0f : v[i]->color.a / 255.0f;
     }
     if (!mFalls.Pending()) {
         mFallState = CurrentDrawState();
     }
-    return mFalls.Add(CombinerMaterial(), tri, v1->ground && v2->ground && v3->ground);
+    return mFalls.Add(tri, v1->ground && v2->ground && v3->ground);
 }
 
 // Draws the waterfalls held back, over what the game has drawn so far
@@ -662,10 +641,22 @@ void InterpreterPostFx::DrawFalls() {
 void InterpreterPostFx::AddWater(const PostFxTriangle& tri, const bool usedTextures[2],
                                  const PostFxGroundVertex verts[3]) {
     const RenderingState& state = mGfx.mRenderingState;
-    PostFxWaterMaterial m = CombinerMaterial();
+    const RDP& rdp = *mGfx.mRdp;
+    PostFxWaterMaterial m{};
     for (int i = 0; i < 2; i++) {
         m.textures[i] = usedTextures[i] && state.mTextures[i] != nullptr ? state.mTextures[i]->second.texture_id : 0;
     }
+    m.combineMode = rdp.combine_mode;
+    m.twoCycle = (rdp.other_mode_h & (3U << G_MDSFT_CYCLETYPE)) == G_CYC_2CYCLE;
+    const RGBA* colors[2] = { &rdp.prim_color, &rdp.env_color };
+    float* out[2] = { m.prim, m.env };
+    for (int i = 0; i < 2; i++) {
+        out[i][0] = colors[i]->r / 255.0f;
+        out[i][1] = colors[i]->g / 255.0f;
+        out[i][2] = colors[i]->b / 255.0f;
+        out[i][3] = colors[i]->a / 255.0f;
+    }
+    m.primLodFrac = rdp.prim_lod_fraction / 255.0f;
     m.waveScale = tri.waveScale;
     m.rapids = DrawsFallTexture();
     PostFxWaterVertex water[3];

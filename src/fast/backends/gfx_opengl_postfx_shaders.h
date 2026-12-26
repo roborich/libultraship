@@ -1782,6 +1782,8 @@ uniform sampler2D uSceneDepth;
 uniform sampler2D uFrontDepth;
 uniform float uFrontDepthValid;
 uniform sampler2D uFogTex;
+uniform sampler2D uFallMist; // Half resolution: the mist where waterfalls land, premultiplied
+uniform float uFallMistOn;
 uniform sampler2D uKept;  // r = share of the light the opaque stage added on top of the surface: highlights and glow
 uniform float uKeptValid;
 uniform float uFogOn;
@@ -1972,11 +1974,12 @@ float ShoreHeight(vec3 pos, float waterHeight, float surfaceY) {
 // The water's banks stay damp a little way up, in any weather. Rain adds its own.
 // So does what a waterfall's spray reaches, with a film of water on the ground beside it. The opaque world is darkened
 // for the spray before the falls are drawn over it (SoakInSpray), as they would darken with it here.
-Wetness WetnessAt(Surface s, float shoreHeight, FallSpray spray, float noise) {
+Wetness WetnessAt(Surface s, float waterHeight, float surfaceY, FallSpray spray, float noise) {
     // An uneven edge, so the damp doesn't end in a level line
+    float shoreHeight = ShoreHeight(s.pos, waterHeight, surfaceY);
     shoreHeight += (ValueNoise(s.pos.xz / 40.0 + 57.0) * 2.0 - 1.0) * SHORE_NOISE;
     Wetness w = uWetness > 0.0 ? RainWetness(s, shoreHeight, noise) : Dry();
-    w.soaked = spray.damp;
+    w.soaked = waterHeight < 0.0 ? 0.0 : spray.damp; // It leaves ground under the water's level to this
     w.wet = max(max(w.wet, spray.damp), 1.0 - smoothstep(0.0, SHORE_DAMP, shoreHeight));
     w.film = max(w.film, spray.film * smoothstep(0.6, 0.95, s.n.y));
     return w;
@@ -2086,18 +2089,18 @@ vec3 ApplySurface(vec3 color, ivec2 p, vec3 viewDir, float noise) {
         return ApplySubmerged(color, p, g, pos.xyz);
     }
     Surface s = SurfaceAt(p, pos, g, color);
-    Wetness w = wetting ? WetnessAt(s, ShoreHeight(pos.xyz, waterHeight, surfaceY), spray, noise) : Dry();
+    Wetness w = wetting ? WetnessAt(s, waterHeight, surfaceY, spray, noise) : Dry();
     if (uDebugView == DEBUG_WETNESS) {
         return vec3(w.wet, w.puddle, w.film);
     }
     return ApplyReflections(color, p, s, w, viewDir);
 }
 
-// Depth-aware upsample of the half resolution fog, so it doesn't bleed across silhouettes. The fog measured to the
+// Depth-aware upsample of the half resolution fog or mist, so it doesn't bleed across silhouettes. Both measured to the
 // front depth, which holds translucent surfaces the scene's depth may not.
-vec4 FogAt(ivec2 p) {
+vec4 Upsampled(sampler2D halfRes, ivec2 p) {
     float z = PosAt(uFrontDepth, p).w;
-    ivec2 halfSize = textureSize(uFogTex, 0);
+    ivec2 halfSize = textureSize(halfRes, 0);
     vec2 f = vec2(p) * 0.5;
     ivec2 base = ivec2(floor(f));
     vec2 t = fract(f);
@@ -2110,7 +2113,7 @@ vec4 FogAt(ivec2 p) {
             float zq = LinearDepth(vec2(full) + 0.5, texelFetch(uFrontDepth, full, 0).r);
             float bilinear = (x == 0 ? 1.0 - t.x : t.x) * (y == 0 ? 1.0 - t.y : t.y);
             float w = bilinear * exp(-abs(zq - z) / max(z * 0.03, 1.0)) + 1e-5;
-            sum += texelFetch(uFogTex, q, 0) * w;
+            sum += texelFetch(halfRes, q, 0) * w;
             wSum += w;
         }
     }
@@ -2132,12 +2135,16 @@ void main() {
         color = shown > 0.01 ? mix(color, ApplySurface(color, p, ray.dir, noise), shown) : color;
     }
     if (uFogOn > 0.5) {
-        vec4 fog = FogAt(p);
+        vec4 fog = Upsampled(uFogTex, p);
         color = uDebugView == DEBUG_FOG ? fog.rgb + vec3(0.0, 0.0, 1.0 - fog.a) : color * fog.a + fog.rgb;
     }
     if (uInlineHalo > 0.0) {
         ViewRay front = RayThrough(vec2(p) + 0.5, texelFetch(uFrontDepth, p, 0).r);
         color += Halos(front.dir, front.dist) * uInlineHalo;
+    }
+    if (uFallMistOn > 0.5 && textureLod(uFallMist, (vec2(p) + 0.5) / uTexSize, 0.0).a > 0.0) {
+        vec4 mist = Upsampled(uFallMist, p);
+        color = color * (1.0 - mist.a) + mist.rgb;
     }
     fragColor = vec4(color, 1.0);
 }

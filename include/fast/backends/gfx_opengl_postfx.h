@@ -346,7 +346,7 @@ class PostFxOGL final : public PostFxBackend {
     bool CopyWaterBehind(const FramebufferOGL& target);
     void UploadWaterRun(const PostFxWaterRun& run);
     void SetWaterSurfaceUniforms(Program& p, const PostFxFrame& frame);
-    void DrawWaterBatch(Program& p, const PostFxSettings& s, const PostFxWaterBatch& batch);
+    void DrawWaterBatch(Program& p, const PostFxParams& params, const PostFxWaterBatch& batch);
     void DrawWaterSide(Program& p, const PostFxFrame& frame, const PostFxWaterRun& run, bool aboveEye);
     void DrawSpecks(const PostFxFrame& frame, float amount, const Target& dest);
     // Waterfalls, in gfx_opengl_postfx_falls.cpp
@@ -354,7 +354,7 @@ class PostFxOGL final : public PostFxBackend {
     void SetImpactUniforms(Program& p, const FallImpacts& impacts);
     void EnsureFallBuffers();
     void DrawFallBatches(const PostFxFrame& frame, const PostFxFallRun& run);
-    void DrawFallMist(const PostFxFrame& frame, const FallImpacts& impacts, const Target& dest);
+    void DrawFallMist(const PostFxFrame& frame, const FallImpacts& impacts);
     // Grass and moss grown from the ground map, in gfx_opengl_postfx_grass.cpp
     bool EnsureGroundTargets();
     bool DrawGrassCorners(const PostFxFrame& frame);
@@ -553,6 +553,7 @@ class PostFxOGL final : public PostFxBackend {
     // The opaque composite drew this frame into mLit, which holds the caustics seen through the water from above
     bool mCausticsHanded = false;
     bool mFloatLight = false;   // The game framebuffer holds this frame's lit world, unclipped
+    Target mFallMist;           // Half resolution: the mist where waterfalls land, premultiplied
     Target mFog;                // Half resolution: rgb = light scattered by the air, a = transmittance
     Target mMistMap;            // The mist around the camera from above (kMistMapFs), drawn before the fog
     float mMistMapRect[4] = {}; // World x and z of its corner, world units a texel, 1 / its size in world units

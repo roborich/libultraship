@@ -364,7 +364,8 @@ void PostFxOGL::SetWaterSurfaceUniforms(Program& p, const PostFxFrame& frame) {
     glUniform1f(p.Loc("uWindowIor"), WindowIor(s.underwaterWindow));
 }
 
-void PostFxOGL::DrawWaterBatch(Program& p, const PostFxSettings& s, const PostFxWaterBatch& batch) {
+void PostFxOGL::DrawWaterBatch(Program& p, const PostFxParams& params, const PostFxWaterBatch& batch) {
+    const PostFxSettings& s = params.settings;
     const PostFxWaterMaterial& m = batch.material;
     WaterCombiner wc = DecodeWaterCombiner(m.combineMode, m.twoCycle);
     glUniform4iv(p.Loc("uCombColor"), 2, &wc.color[0][0]);
@@ -374,7 +375,8 @@ void PostFxOGL::DrawWaterBatch(Program& p, const PostFxSettings& s, const PostFx
     glUniform4fv(p.Loc("uEnv"), 1, m.env);
     glUniform1f(p.Loc("uPrimLod"), m.primLodFrac);
     glUniform1f(p.Loc("uRapids"), m.rapids ? 1.0f : 0.0f);
-    glUniform1f(p.Loc("uWhiteWater"), m.rapids ? s.fallChurn : s.fallChurn * s.fallStrength);
+    glUniform1f(p.Loc("uWhiteWater"), PostFxFallChurn(params, m.rapids));
+    glUniform1f(p.Loc("uFallStrength"), s.fallStrength);
     PostFxWaves waves = PostFxWavesFor(s.waveHeight, m.waveScale);
     std::array<float, kWaveOctaves* 4> octaves = WaveOctavesFor(waves.k);
     glUniform4fv(p.Loc("uWaveOctaves"), kWaveOctaves, octaves.data());
@@ -404,7 +406,7 @@ void PostFxOGL::DrawWaterSide(Program& p, const PostFxFrame& frame, const PostFx
     SetWaterSurfaceUniforms(p, frame);
     for (size_t i = 0; i < run.batchCount; i++) {
         if (run.batches[i].aboveEye == aboveEye) {
-            DrawWaterBatch(p, frame.params->settings, run.batches[i]);
+            DrawWaterBatch(p, *frame.params, run.batches[i]);
         }
     }
 }

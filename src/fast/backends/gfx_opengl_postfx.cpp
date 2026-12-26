@@ -161,19 +161,21 @@ const char* WaterFs() {
 // ...with waterfalls landing in it
 const char* WaterChurnFs() {
     static const std::string source = std::string(PostFxShaders::kWaterVaryings) + PostFxShaders::kWhiteWater +
-                                      PostFxShaders::kRunningWater + PostFxShaders::kChurnFs +
-                                      PostFxShaders::kWaterOptics + PostFxShaders::kWaterFs;
+                                      PostFxShaders::kFallShape + PostFxShaders::kRunningWater +
+                                      PostFxShaders::kChurnFs + PostFxShaders::kWaterOptics + PostFxShaders::kWaterFs;
     return source.c_str();
 }
 
 const char* FallVs() {
-    static const std::string source = std::string(PostFxShaders::kSunAround) + PostFxShaders::kFallVs;
+    static const std::string source =
+        std::string(PostFxShaders::kSunAround) + PostFxShaders::kFallShape + PostFxShaders::kFallVs;
     return source.c_str();
 }
 
 const char* FallFs() {
-    static const std::string source = std::string(PostFxShaders::kWhiteWater) + PostFxShaders::kRunningWater +
-                                      PostFxShaders::kWaterOptics + PostFxShaders::kFallFs;
+    static const std::string source = std::string(PostFxShaders::kWhiteWater) + PostFxShaders::kFallShape +
+                                      PostFxShaders::kRunningWater + PostFxShaders::kWaterOptics +
+                                      PostFxShaders::kFallFs;
     return source.c_str();
 }
 
@@ -182,7 +184,12 @@ const char* FallMistVs() {
     static const std::string source = std::string(PostFxShaders::kNoise) + PostFxShaders::kPreludeCore +
                                       PostFxShaders::kPreludeLights + PostFxShaders::kWhiteWater +
                                       PostFxShaders::kSunAround + PostFxShaders::kAirborneLight +
-                                      PostFxShaders::kFallMistVs;
+                                      PostFxShaders::kFallShape + PostFxShaders::kFallMistVs;
+    return source.c_str();
+}
+
+const char* FallMistFs() {
+    static const std::string source = std::string(PostFxShaders::kFallShape) + PostFxShaders::kFallMistFs;
     return source.c_str();
 }
 
@@ -267,6 +274,7 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uHistorySurface", kUnitHistorySurface },
     { "uOpaqueImage", kUnitOpaqueImage },
     { "uRunningWater", kUnitRunningWater },
+    { "uFallMist", kUnitFallMist },
     { "uWaterTex0", kUnitWaterTex0 },
     { "uWaterTex1", kUnitWaterTex1 },
     { "uWorldImage", kUnitWorldImage },
@@ -825,7 +833,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mWaterChurnProgram{ "water_churn", PostFxShaders::kWaterVs, WaterChurnFs(),
                           kCore | kShadows | kGBuffer | kWater | kTrace, WaterChurnShaderDefines() },
       mFallProgram{ "fall", FallVs(), FallFs(), kCore | kLights, FallShaderDefines() },
-      mFallMistProgram{ "fall_mist", FallMistVs(), PostFxShaders::kFallMistFs, kCore, FallShaderDefines() },
+      mFallMistProgram{ "fall_mist", FallMistVs(), FallMistFs(), kCore, FallShaderDefines() },
       mPrograms{ &mShadowProgram,
                  &mShadowCutoutProgram,
                  &mShadowKeepProgram,
@@ -1400,12 +1408,13 @@ void PostFxOGL::ReleaseIdleTargets() {
             DestroyTarget(t);
         }
     };
-    for (Target* t : { &mOpaqueScene, &mWorldScene,      &mLighting,        &mLit,        &mFog,
-                       &mMistMap,     &mAirMap,          &mPingA,           &mPingB,      &mGroundMap,
-                       &mFloorMap,    &mCornerMap,       &mMossClumpMap,    &mLeafClaims, &mLeafKeep,
-                       &mOpaqueCopy,  &mGraded,          &mAntiAliased,     &mStir[0],    &mStir[1],
-                       &mStirWork,    &mStirPressure[0], &mStirPressure[1], &mFrontDepth, &mSplitOff,
-                       &mWaterBehind }) {
+    for (Target* t : { &mOpaqueScene, &mWorldScene,   &mLighting,        &mLit,
+                       &mFog,         &mFallMist,     &mMistMap,         &mAirMap,
+                       &mPingA,       &mPingB,        &mGroundMap,       &mFloorMap,
+                       &mCornerMap,   &mMossClumpMap, &mLeafClaims,      &mLeafKeep,
+                       &mOpaqueCopy,  &mGraded,       &mAntiAliased,     &mStir[0],
+                       &mStir[1],     &mStirWork,     &mStirPressure[0], &mStirPressure[1],
+                       &mFrontDepth,  &mSplitOff,     &mWaterBehind }) {
         release(*t);
     }
     for (Target& t : mBloomChain) {
@@ -2274,6 +2283,7 @@ GLuint PostFxOGL::RunWorldPass(const PostFxFrame& frame, const PostFxWorldPlan& 
     BindTexture(kUnitOpaqueDepth, mOpaqueScene.depth.id);
     BindTexture(kUnitFrontDepth, FrontDepth());
     BindTexture(kUnitFog, fog);
+    BindTexture(kUnitFallMist, plan.fallMist ? mFallMist.Color().id : 0);
     BindTexture(kUnitKept, mKeptValid ? mLit.colors[1].id : 0);
     SetViewUniforms(p, frame);
     SetShadowUniforms(p, frame);
@@ -2285,6 +2295,7 @@ GLuint PostFxOGL::RunWorldPass(const PostFxFrame& frame, const PostFxWorldPlan& 
     }
     glUniform1f(p.Loc("uInlineHalo"), inlineHalo ? plan.halo : 0.0f);
     glUniform1f(p.Loc("uFogOn"), plan.fogPass ? 1.0f : 0.0f);
+    glUniform1f(p.Loc("uFallMistOn"), plan.fallMist ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uMaterialsOn"), plan.materials ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uFrontDepthValid"), mFrontDepthValid ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uWetOn"), plan.wet ? 1.0f : 0.0f);
@@ -2391,10 +2402,14 @@ bool PostFxOGL::EnsureWorldTargets(const FramebufferOGL& target, const PostFxWor
         EnsureTarget(t, width, height, formats, withDepth);
         complete = complete && t.complete;
     };
-    const int halfWidth = std::max(mWidth / 2, 1), halfHeight = std::max(mHeight / 2, 1);
+    // Rounded up, so the last row and column of an odd size have a half resolution pixel too
+    const int halfWidth = (mWidth + 1) / 2, halfHeight = (mHeight + 1) / 2;
     ensure(mWorldScene, mWidth, mHeight, { target.color_format }, true);
     if (plan.fogPass) {
         ensure(mFog, halfWidth, halfHeight, { GL_RGBA16F }, false);
+    }
+    if (plan.fallMist) {
+        ensure(mFallMist, halfWidth, halfHeight, { GL_RGBA16F }, false);
     }
     if (plan.mistMap) {
         ensure(mMistMap, kMistMapSize, kMistMapSize, { GL_RG16F }, false);
@@ -2418,8 +2433,9 @@ bool PostFxOGL::EnsureWorldTargets(const FramebufferOGL& target, const PostFxWor
 
 void PostFxOGL::RunWorldStage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxWorldPlan& plan) {
     bool ready = Ready(mFinalProgram) && (!plan.fogPass || Ready(mFogProgram)) &&
-                 (plan.specks <= 0.0f || Ready(mSpecksProgram)) && (!plan.mistMap || Ready(mMistMapProgram)) &&
-                 (!plan.worldPass || Ready(mWorldProgram)) && (!plan.depthOfField || Ready(mDofProgram)) &&
+                 (plan.specks <= 0.0f || Ready(mSpecksProgram)) && (!plan.fallMist || Ready(mFallMistProgram)) &&
+                 (!plan.mistMap || Ready(mMistMapProgram)) && (!plan.worldPass || Ready(mWorldProgram)) &&
+                 (!plan.depthOfField || Ready(mDofProgram)) &&
                  (!plan.bloom || (Ready(mBloomPrefilterProgram) && Ready(mBloomDownProgram) && Ready(mBloomUpProgram)));
     if (!ready || !EnsureWorldTargets(target, plan)) {
         return;
@@ -2436,13 +2452,13 @@ void PostFxOGL::RunWorldStage(const FramebufferOGL& target, const PostFxFrame& f
         RunFog(frame, plan);
         fog = SmoothFog(frame);
     }
+    if (plan.fallMist) {
+        DrawFallMist(frame, MistyImpacts(frame));
+    }
     if (plan.worldPass) {
         image = RunWorldPass(frame, plan, image, fog, mPingA);
         if (plan.specks > 0.0f) {
             DrawSpecks(frame, plan.specks, mPingA);
-        }
-        if (plan.fallMist && Ready(mFallMistProgram)) {
-            DrawFallMist(frame, MistyImpacts(frame), mPingA);
         }
     }
     if (plan.taa) {

@@ -84,18 +84,13 @@ bool ChurnsRun(const PostFxFallImpact& impact, float reach, const PostFxWaterRun
 
 // Each instance reads all three corners of one of a batch's triangles from the bound buffer
 void PointAtTriangles(const PostFxFallBatch& batch) {
-    // World position and distance fallen; the rest of its place on the fall; shade; facing
-    const std::pair<int, size_t> attributes[] = {
-        { 4, offsetof(PostFxFallVertex, world) },
-        { 4, offsetof(PostFxFallVertex, across) },
-        { 4, offsetof(PostFxFallVertex, shade) },
-        { 3, offsetof(PostFxFallVertex, out) },
-    };
-    for (int i = 0; i < 4 * 3; i++) {
-        const auto& [size, offset] = attributes[i / 3];
+    // World position and distance fallen; the rest of its place on the fall; facing and how much shows
+    const size_t attributes[] = { offsetof(PostFxFallVertex, world), offsetof(PostFxFallVertex, across),
+                                  offsetof(PostFxFallVertex, out) };
+    for (int i = 0; i < 3 * 3; i++) {
         glEnableVertexAttribArray(i);
-        glVertexAttribPointer(i, size, GL_FLOAT, GL_FALSE, 3 * sizeof(PostFxFallVertex),
-                              (void*)(offset + (batch.firstVert + i % 3) * sizeof(PostFxFallVertex)));
+        glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, 3 * sizeof(PostFxFallVertex),
+                              (void*)(attributes[i / 3] + (batch.firstVert + i % 3) * sizeof(PostFxFallVertex)));
         glVertexAttribDivisor(i, 1);
     }
 }
@@ -123,9 +118,10 @@ GLuint MakeMippedTexture(GLenum internalFormat, GLenum format, int width, int he
 
 } // namespace
 
-// The impacts that churn a run of water. Rapids run away from the nearest one however far off it is.
+// The impacts that churn a run of water, none for falls with no strength. Rapids run away from the nearest one however
+// far off and weak it is.
 PostFxOGL::FallImpacts PostFxOGL::ChurningImpacts(const PostFxFrame& frame, const PostFxWaterRun& run, bool rapids) {
-    if (!PostFxWantsFalls(*frame.params)) {
+    if (!PostFxWantsFalls(*frame.params) || (!rapids && frame.params->settings.fallStrength <= 0.0f)) {
         return {};
     }
     return NearestImpacts(frame, [&](const PostFxFallImpact& impact, float) {
@@ -279,8 +275,8 @@ void PostFxOGL::DrawPostFxFalls(int fbId, const PostFxFrame& frame, const PostFx
     KeepTranslucentDepthBlend(); // As after the water
 }
 
-// Laid over dest, thickest under the tallest falls
-void PostFxOGL::DrawFallMist(const PostFxFrame& frame, const FallImpacts& impacts, const Target& dest) {
+// Thickest under the tallest falls, at half resolution into mFallMist, which the world pass lays over its image
+void PostFxOGL::DrawFallMist(const PostFxFrame& frame, const FallImpacts& impacts) {
     Program& p = mFallMistProgram;
     float sizes[kPostFxMaxFallImpacts], shares[kPostFxMaxFallImpacts];
     for (int i = 0; i < impacts.count; i++) {
@@ -300,8 +296,10 @@ void PostFxOGL::DrawFallMist(const PostFxFrame& frame, const FallImpacts& impact
     glUniform1fv(p.Loc("uPuffSize"), impacts.count, sizes);
     glUniform1fv(p.Loc("uImpactShare"), impacts.count, shares);
     glUniform1f(p.Loc("uFogOn"), frame.fogMul != 0.0f ? 1.0f : 0.0f);
-    BindFullscreen(dest.fbo, mWidth, mHeight);
-    glViewport(frame.viewport[0], frame.viewport[1], frame.viewport[2], frame.viewport[3]);
+    BindFullscreen(mFallMist.fbo, mFallMist.Color().width, mFallMist.Color().height);
+    const GLfloat none[4] = {};
+    glClearBufferfv(GL_COLOR, 0, none);
+    glViewport(frame.viewport[0] / 2, frame.viewport[1] / 2, (frame.viewport[2] + 1) / 2, (frame.viewport[3] + 1) / 2);
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glUniform2f(p.Loc("uMistWind"), mWind.dir[0] * mWind.strength * kMistWind,

@@ -216,7 +216,6 @@ class InterpreterPostFx {
     bool TakeFall(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3);
     void DrawFalls();
     bool DrawsFallTexture() const;
-    PostFxWaterMaterial CombinerMaterial() const;
     void TexelsOf(const LoadedVertex& v, float out[2]) const;
     bool LoadedTexturesGrowOnWalls() const;
     void ClipOffset(const float offset[3], float out[4]) const;
