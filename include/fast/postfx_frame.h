@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 #include "fast/postfx.h"
@@ -428,6 +429,17 @@ inline float PostFxGroundMapHalfSize(const PostFxSettings& s) {
         return 0.0f;
     }
     return std::max({ PostFxGrowsGrass(s) ? s.grassDistance : 0.0f, s.moss ? s.mossDistance : 0.0f, 100.0f }) * 1.15f;
+}
+
+// The map follows the camera in steps of this share of its width, and of these world units of height, so it can be kept
+// in between. Half a step fits in the map's margin past the plants.
+constexpr int kPostFxGroundMapSteps = 32;
+constexpr float kPostFxGroundMapStepY = 64.0f;
+
+inline std::array<float, 3> PostFxGroundMapCenter(const float eye[3], float halfSize) {
+    const float step = std::max(2.0f * halfSize / kPostFxGroundMapSteps, 1.0f);
+    return { std::round(eye[0] / step) * step, std::round(eye[1] / kPostFxGroundMapStepY) * kPostFxGroundMapStepY,
+             std::round(eye[2] / step) * step };
 }
 
 // How far around the camera walls are kept for the plants that grow on them, with the same margin. 0 with none.

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <utility>
 #include <vector>
 
@@ -133,6 +134,7 @@ class PostFxCapture {
     size_t mBillboardMtxBytes = 0;
     const void* mGroundMtx = nullptr;
     float mGroundReach = 0.0f;
+    std::array<float, 3> mGroundCenter = {}; // The ground map's
     float mWallReach = 0.0f;
     uint8_t mPlacedPlants = 0;
 

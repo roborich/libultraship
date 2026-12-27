@@ -186,6 +186,7 @@ void PostFxCapture::BeginWorld(const PostFxParams& params, PostFxCaps caps, cons
     mGroundMtx = params.groundMtx;
     // The map the ground is drawn into reaches a little past the plants; 0 where none grow there
     mGroundReach = PostFxGroundMapHalfSize(params.settings);
+    mGroundCenter = PostFxGroundMapCenter(eye, mGroundReach);
     mWallReach = PostFxWallReach(params.settings);
     mPlacedPlants = PostFxPlacedPlantsGrown(params.settings);
 
@@ -220,7 +221,8 @@ void PostFxCapture::EndWorld() {
     mFindingWater = false;
 }
 
-// Measured across the ground, from the eye straight above or below it. None is in reach where nothing grows.
+// Measured across the ground: walls from the eye, and the ground from its map's center, so what is kept only changes as
+// the map moves. None is in reach where nothing grows.
 bool PostFxCapture::GroundInReach(const float v1[3], const float v2[3], const float v3[3], bool wall) const {
     const float reach = wall ? mWallReach : mGroundReach;
     if (reach <= 0.0f) {
@@ -228,7 +230,7 @@ bool PostFxCapture::GroundInReach(const float v1[3], const float v2[3], const fl
     }
     float minX = std::min({ v1[0], v2[0], v3[0] }), maxX = std::max({ v1[0], v2[0], v3[0] });
     float minZ = std::min({ v1[2], v2[2], v3[2] }), maxZ = std::max({ v1[2], v2[2], v3[2] });
-    return PostFxDistanceSqXZ(minX, minZ, maxX, maxZ, mEye) <= reach * reach;
+    return PostFxDistanceSqXZ(minX, minZ, maxX, maxZ, wall ? mEye : mGroundCenter.data()) <= reach * reach;
 }
 
 void PostFxCapture::AddGround(const PostFxGroundMaterial& material, const PostFxGroundVertex tri[3]) {

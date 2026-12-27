@@ -15,6 +15,8 @@ namespace {
 
 // Texels along a side of the ground map, which covers PostFxGroundMapHalfSize around the camera
 constexpr int kGroundMapSize = 1024;
+// Its steps are of whole texels, so it doesn't shimmer as it moves
+static_assert(kGroundMapSize % kPostFxGroundMapSteps == 0);
 // Ground this far above or below the camera still lands on the map
 constexpr float kGroundMapDepthRange = 4000.0f;
 // What the map holds where no ground was drawn, and the height the grass shader takes anything under as none. Drawn
@@ -34,12 +36,11 @@ constexpr float kGrassFewerBlades[2] = { 0.25f, 0.8f };
 // for 8 bits to keep its own color.
 constexpr float kGrowthColorFloor = 0.15f;
 
-// Centered on the camera, snapped to whole texels so the map doesn't shimmer as it moves
-void SnapMapCenter(const float eye[3], float halfSize, float center[3]) {
-    float texel = 2.0f * halfSize / kGroundMapSize;
-    center[0] = std::floor(eye[0] / texel) * texel;
-    center[1] = eye[1];
-    center[2] = std::floor(eye[2] / texel) * texel;
+// Whether two materials give the ground map the same heights, whatever their colors
+bool SameGround(PostFxGroundMaterial a, const PostFxGroundMaterial& b) {
+    std::copy(b.tint, b.tint + 3, a.tint);
+    a.texture1Share = b.texture1Share;
+    return a == b;
 }
 
 // How far above the ground the tallest clump can reach: blades grow up to 1.55 times the height, in patches up to 1.65
@@ -162,9 +163,8 @@ void PostFxOGL::PreparePostFxGrass(const PostFxFrame& frame) {
     SavedState saved = SaveState();
     mDevTools->BeginPass(PostFxDevTools::kGroundMapPass);
     EnsureQuad();
-    if (ground && Ready(mGroundMapProgram) && Ready(mFloorProgram) && RenderGroundMap(frame)) {
-        MarkGroundTiles(frame);
-        mCornerMapValid = PostFxWantsWallGrass(frame.params->settings) && DrawGrassCorners(frame);
+    if (ground && Ready(mGroundMapProgram) && Ready(mFloorProgram) && UpdateGroundMap(frame)) {
+        mCornerMapValid = PostFxWantsWallGrass(frame.params->settings) && UpdateGrassCorners(frame);
         mGroundMapValid = true;
         mGroundMapFloorsVersion = frame.params->floorsVersion;
     }
@@ -238,20 +238,85 @@ bool PostFxOGL::EnsureGroundTargets() {
     return true;
 }
 
-// The ground around the camera, drawn from straight above: the floors, then the solid ground lying on them, then the
-// overlays laid over it
-bool PostFxOGL::RenderGroundMap(const PostFxFrame& frame) {
+// Draws the ground map and marks its tiles where the ones it holds are out of date
+bool PostFxOGL::UpdateGroundMap(const PostFxFrame& frame) {
     if (!EnsureGroundTargets()) {
         return false;
     }
-    mGroundMapHalfSize = PostFxGroundMapHalfSize(frame.params->settings);
-    SnapMapCenter(frame.eye, mGroundMapHalfSize, mGroundMapCenter);
+    const PostFxSettings& s = frame.params->settings;
+    GroundMapKey key;
+    key.halfSize = PostFxGroundMapHalfSize(s);
+    key.center = PostFxGroundMapCenter(frame.eye, key.halfSize);
+    key.floorsVersion = frame.params->floorsVersion;
+    key.mossForGrass = s.mossForGrass;
+    key.mossSurfaceColor = s.mossSurfaceColor;
+    const bool samePlace = key == mGroundMapKey;
+    if (samePlace && HoldsGround(frame)) {
+        return true;
+    }
+    if (!samePlace || !HoldsGroundShape(frame)) {
+        mCornerMapRadius = -1.0f;
+    }
+    mGroundMapKey = key;
+    mMappedVerts.assign(frame.groundVerts, frame.groundVerts + frame.groundVertCount * kPostFxGroundVertexFloats);
+    mMappedBatches.assign(frame.groundBatches, frame.groundBatches + frame.groundBatchCount);
+    mGroundMapHalfSize = key.halfSize;
+    std::copy(key.center.begin(), key.center.end(), mGroundMapCenter);
+    RenderGroundMap(frame);
+    MarkGroundTiles(frame);
+    return true;
+}
+
+// Whether the ground map was drawn from this ground, colors and all. Textures that scroll don't count: they are water,
+// which nothing grows on.
+bool PostFxOGL::HoldsGround(const PostFxFrame& frame) const {
+    return HoldsBatches(frame, [](const PostFxGroundMaterial& a, const PostFxGroundMaterial& b) { return a == b; }) &&
+           HoldsVertexFloats(frame, 0, 3) && HoldsVertexFloats(frame, 7, 3);
+}
+
+// Whether it was drawn from ground of this shape, though its light or colors may have changed
+bool PostFxOGL::HoldsGroundShape(const PostFxFrame& frame) const {
+    return HoldsBatches(frame, SameGround) && HoldsVertexFloats(frame, 0, 3);
+}
+
+template <typename Same> bool PostFxOGL::HoldsBatches(const PostFxFrame& frame, Same same) const {
+    return std::equal(
+        mMappedBatches.begin(), mMappedBatches.end(), frame.groundBatches, frame.groundBatches + frame.groundBatchCount,
+        [&](const PostFxGroundBatch& a, const PostFxGroundBatch& b) {
+            return a.firstVert == b.firstVert && a.vertCount == b.vertCount && same(a.material, b.material);
+        });
+}
+
+// Whether count of each vertex's floats from first on are those it was drawn with
+bool PostFxOGL::HoldsVertexFloats(const PostFxFrame& frame, size_t first, size_t count) const {
+    if (mMappedVerts.size() != frame.groundVertCount * kPostFxGroundVertexFloats) {
+        return false;
+    }
+    for (size_t v = first; v < mMappedVerts.size(); v += kPostFxGroundVertexFloats) {
+        if (!std::equal(frame.groundVerts + v, frame.groundVerts + v + count, mMappedVerts.data() + v)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The ground around the camera, drawn from straight above: the floors, then the solid ground lying on them, then the
+// overlays laid over it
+void PostFxOGL::RenderGroundMap(const PostFxFrame& frame) {
     SetPassState();
     glViewport(0, 0, kGroundMapSize, kGroundMapSize);
     DrawFloors(*frame.params);
     DrawSolidGround(frame);
     DrawGroundOverlays(frame);
-    return true;
+}
+
+// The search takes longer than drawing the ground map does, so it is kept until the ground's shape changes
+bool PostFxOGL::UpdateGrassCorners(const PostFxFrame& frame) {
+    const float radius = GrassCornerRadius(frame.params->settings);
+    if (mCornerMapRadius != radius && DrawGrassCorners(frame)) {
+        mCornerMapRadius = radius;
+    }
+    return mCornerMapRadius == radius;
 }
 
 // Where the ground drops away around the ground map's texels, within the grass's corner radius, looked for in at most

@@ -362,7 +362,13 @@ class PostFxOGL final : public PostFxBackend {
     // Grass and moss grown from the ground map, in gfx_opengl_postfx_grass.cpp
     bool EnsureGroundTargets();
     bool DrawGrassCorners(const PostFxFrame& frame);
-    bool RenderGroundMap(const PostFxFrame& frame);
+    bool UpdateGroundMap(const PostFxFrame& frame);
+    bool HoldsGround(const PostFxFrame& frame) const;
+    bool HoldsGroundShape(const PostFxFrame& frame) const;
+    template <typename Same> bool HoldsBatches(const PostFxFrame& frame, Same same) const;
+    bool HoldsVertexFloats(const PostFxFrame& frame, size_t first, size_t count) const;
+    void RenderGroundMap(const PostFxFrame& frame);
+    bool UpdateGrassCorners(const PostFxFrame& frame);
     bool PlantsMayGrow(const PostFxFrame& frame) const;
     bool GroundMapCurrent(const PostFxFrame& frame) const;
     void DrawFloors(const PostFxParams& params);
@@ -707,6 +713,18 @@ class PostFxOGL final : public PostFxBackend {
     uint32_t mGroundMapFloorsVersion = 0; // The grass floors the map was drawn with
     float mGroundMapCenter[3] = {};
     float mGroundMapHalfSize = 0.0f;
+    // What the ground map was last drawn from. It is kept until any of it changes.
+    struct GroundMapKey {
+        std::array<float, 3> center = {};
+        float halfSize = 0.0f;
+        uint32_t floorsVersion = 0;
+        bool mossForGrass = false;
+        bool mossSurfaceColor = false;
+        bool operator==(const GroundMapKey&) const = default;
+    } mGroundMapKey;
+    std::vector<float> mMappedVerts;
+    std::vector<PostFxGroundBatch> mMappedBatches;
+    float mCornerMapRadius = -1.0f; // The corner radius mCornerMap holds for the ground map's ground, -1 for none
     // The map's grid of tiles, marking those where grass and moss may grow, and the ground's height range
     struct GroundTiles {
         int first[2] = {};
