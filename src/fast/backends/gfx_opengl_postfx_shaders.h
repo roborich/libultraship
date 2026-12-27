@@ -289,6 +289,12 @@ float FogFactor(vec3 world) {
     return GameFogAt(world, uFogMul, uFogOffset);
 }
 
+// The part of a pixel's color that is the game's fog, which geometry is drawn already blended into: what is left is the
+// surface's own, dimmed by the fog in front of it. Never more than the color, as some surfaces take less fog.
+vec3 FogPart(vec3 color, float fog) {
+    return min(uFogColor * fog, color);
+}
+
 // Letterboxed or shrunk views leave the rest of the framebuffer untouched
 bool OutsideViewport(vec2 fragCoord) {
     return any(lessThan(fragCoord, uViewport.xy)) || any(greaterThanEqual(fragCoord, uViewport.xy + uViewport.zw));
@@ -995,7 +1001,7 @@ uniform vec3 uLightningLight; // Color of the strike at its current brightness
 uniform float uFloatTarget; // The target holds light brighter than white
 
 layout(location = 0) out vec4 fragColor;
-// r = share of the light that reflections leave on top: highlights and glow; g = caustics left to the water's surface
+// r = share of the surface's light, without the fog, that reflections leave on top: highlights and glow; g = caustics left to the water's surface
 layout(location = 1) out vec4 outKept;
 layout(location = 2) out vec4 outWet; // r = wet, g = film, b = puddle, for the reflections on them
 
@@ -1311,9 +1317,9 @@ vec3 LightSourcesView(vec3 lit, float depth, vec4 pos) {
 
 // Soaks the surface's own color, and evens out its highlights with the film of water it is damp with, but not where it
 // lies under water
-void SoakSurface(inout vec3 color, inout Material mat, Wetness w, float under, float fogKeep) {
-    color = mix(color, Soak(color, mat, w), fogKeep);
-    mat.alpha *= mix(1.0, WET_ROUGHNESS, w.wet * (1.0 - under) * fogKeep);
+void SoakSurface(inout vec3 color, inout Material mat, Wetness w, float under) {
+    color = Soak(color, mat, w);
+    mat.alpha *= mix(1.0, WET_ROUGHNESS, w.wet * (1.0 - under));
 }
 
 // The opaque world as seen from under water, where it lies in the water the eye is in. What lies past the water's
@@ -1344,8 +1350,11 @@ void main() {
     vec4 pos = UnprojectDepth(vec2(p) + 0.5, depth);
     Lighting l = UpsampleLighting(p, pos.w);
 
-    // Effects fade into the N64 fog the same way the geometry does
+    // The light and the water change the surface, not the game's fog in front of it, which is put back at the end. What
+    // they add of their own is dimmed by the fog as the surface is.
     float fogKeep = 1.0 - FogFactor(pos.xyz);
+    vec3 fog = FogPart(color, 1.0 - fogKeep);
+    color -= fog;
 
     // In shadow a surface keeps only its ambient share of the light
     vec3 total = uAmbientColor + uLightColor + vec3(1e-3);
@@ -1360,7 +1369,7 @@ void main() {
     if (uWetOn > 0.5 && !IsSky(depth)) {
         float under;
         Wetness w = WetnessAt(uSceneDepth, p, pos, under);
-        SoakSurface(color, s.mat, w, under, fogKeep);
+        SoakSurface(color, s.mat, w, under);
         outWet = vec4(w.wet, w.film, w.puddle, 0.0);
     }
     if (s.bumpy) {
@@ -1382,13 +1391,11 @@ void main() {
             lit *= max(1.0 + caustic, 0.0);
         }
     }
-    lit = mix(vec3(1.0), lit, fogKeep);
     LocalLight local = GatherLocalLight(s, l);
-    local.diffuse *= fogKeep;
 
-    float aoTerm = mix(1.0, l.ao, uAoStrength * fogKeep) * mix(1.0, MappedAo(g), fogKeep);
+    float aoTerm = mix(1.0, l.ao, uAoStrength) * MappedAo(g);
     // A polished metal has little diffuse color of its own; reflections stand in for it
-    float diffuse = s.mat.metal ? mix(1.0, METAL_DIFFUSE, s.mat.smoothness * fogKeep) : 1.0;
+    float diffuse = s.mat.metal ? mix(1.0, METAL_DIFFUSE, s.mat.smoothness) : 1.0;
     // The parts that glow keep their own color, whatever light reaches them and however wet they are; highlights still land on top
     float glow = s.mat.emission;
     vec3 base = mix(color * lit * aoTerm * diffuse, dry, glow);
@@ -1400,9 +1407,12 @@ void main() {
     // A float target keeps light brighter than white for the final pass to ease. Otherwise added light eases into
     // white here instead of clipping, so bright surfaces keep their texture and overlapping lights and highlights
     // don't flatten into a patch of one color.
-    vec3 result = uFloatTarget > 0.5 ? base + added : Highlight(base + added, max(Peak(base), LIGHT_KNEE));
-    vec3 indirect = l.bounce * (color + 0.05) * uBounceStrength + Subsurface(color, s.mat, l, s.v) * aoTerm;
-    indirect *= fogKeep * (1.0 - glow);
+    vec3 result = base + added + fog;
+    if (uFloatTarget < 0.5) {
+        result = Highlight(result, max(Peak(base + fog), LIGHT_KNEE));
+    }
+    vec3 indirect = l.bounce * (color + 0.05 * fogKeep) * uBounceStrength + Subsurface(color, s.mat, l, s.v) * aoTerm;
+    indirect *= 1.0 - glow;
     result += indirect;
     float kept = Luma(dry * glow + specular) / max(Luma(base + added + indirect), 1e-4);
     outKept = vec4(clamp(kept, 0.0, 1.0), CausticToKept(handedCaustic), 0.0, 0.0);
@@ -1891,8 +1901,9 @@ Reflection WetReflection(Surface s, Wetness w, vec3 viewDir) {
     return r;
 }
 
-vec3 Reflect(vec3 color, Reflection r, vec3 traced, float hit) {
-    vec3 seen = mix(r.fallback, traced, hit);
+// color is the surface's own, dimmed by the fog in front of it, which dims what it reflects too
+vec3 Reflect(vec3 color, Reflection r, vec3 traced, float hit, float fogKeep) {
+    vec3 seen = mix(r.fallback, traced, hit) * fogKeep;
     return color * (1.0 - r.amount * (1.0 - r.keep)) + seen * r.amount;
 }
 
@@ -1907,7 +1918,9 @@ bool IsSubmerged(ivec2 p, float waterHeight) {
 vec3 ApplyReflections(vec3 color, ivec2 p, Surface s, Wetness w, vec3 viewDir) {
     bool materials = uMaterialsOn > 0.5 && uDebugView == DEBUG_NONE;
     float kept = uKeptValid > 0.5 ? texelFetch(uKept, p, 0).r : s.mat.emission;
-    Reflection material = materials ? MaterialReflection(s, color, viewDir, kept) : NoReflection();
+    vec3 fog = FogPart(color, 1.0 - s.fogKeep);
+    vec3 own = color - fog;
+    Reflection material = materials ? MaterialReflection(s, own / max(s.fogKeep, 1e-3), viewDir, kept) : NoReflection();
     Reflection water = NoReflection();
     if (w.wet > 0.002) {
         water = WetReflection(s, w, viewDir);
@@ -1925,11 +1938,11 @@ vec3 ApplyReflections(vec3 color, ivec2 p, Surface s, Wetness w, vec3 viewDir) {
         hit *= smoothstep(-0.7, -0.3, dot(material.dir, viewDir));
     }
 
-    vec3 result = Reflect(color, material, traced, material.trace ? hit : 0.0);
+    vec3 result = Reflect(own, material, traced, material.trace ? hit : 0.0, s.fogKeep);
     if (w.wet > 0.002) {
-        result = Reflect(result, water, traced, water.trace ? hit : 0.0);
+        result = Reflect(result, water, traced, water.trace ? hit : 0.0, s.fogKeep);
     }
-    return mix(color, result, s.fogKeep);
+    return result + fog;
 }
 
 // The share of the opaque surface at p that shows through the waterfalls in front of it, which were drawn over it already
