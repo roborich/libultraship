@@ -123,7 +123,8 @@ Wetness WetnessAt(sampler2D depthTex, ivec2 p, vec4 pos, out float under) {
     // An uneven edge, so the damp doesn't end in a level line
     float shoreHeight = ShoreHeight(pos.xyz, waterHeight, surfaceY);
     shoreHeight += (ValueNoise(pos.xz / 40.0 + 57.0) * 2.0 - 1.0) * SHORE_NOISE;
-    vec3 n = ReconstructNormal(depthTex, p, pos);
+    // Only what lies level holds the rain, or a film of spray
+    vec3 n = uWetness > 0.0 || spray.film > 0.0 ? ReconstructNormal(depthTex, p, pos) : vec3(0.0, 1.0, 0.0);
     Wetness w = uWetness > 0.0 ? RainWetness(pos.xyz, n, ReliefAt(p), shoreHeight, FrameNoise(gl_FragCoord.xy)) : Dry();
     w.wet = max(max(w.wet, spray.damp), max(1.0 - smoothstep(0.0, SHORE_DAMP, shoreHeight), under));
     w.film = max(w.film, spray.film * smoothstep(0.6, 0.95, n.y)) * (1.0 - under);

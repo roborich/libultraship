@@ -419,22 +419,26 @@ vec3 SkyColor(vec3 dir) {
 
 // xyz = world position, w = linear view depth of a depth texture's pixel
 vec4 PosAt(sampler2D depthTex, ivec2 p) {
-    ivec2 q = clamp(p, ivec2(0), ivec2(uTexSize) - 1);
+    ivec2 q = ClampPixel(p);
     return UnprojectDepth(vec2(q) + 0.5, texelFetch(depthTex, q, 0).r);
 }
 
-// The surface normal from its depth. Picks the flatter neighbor on each axis so silhouettes don't smear normals;
-// at the edge of the texture there is only one.
+// The surface normal from its depth. Picks the flatter neighbor on each axis so silhouettes don't smear normals, by
+// view depth alone, so only the two it picks are unprojected; at the edge of the texture there is only one.
 vec3 ReconstructNormal(sampler2D depthTex, ivec2 p, vec4 center) {
     ivec2 last = ivec2(uTexSize) - 1;
-    vec4 l = PosAt(depthTex, p + ivec2(-1, 0));
-    vec4 r = PosAt(depthTex, p + ivec2(1, 0));
-    vec4 d = PosAt(depthTex, p + ivec2(0, -1));
-    vec4 u = PosAt(depthTex, p + ivec2(0, 1));
-    bool left = p.x >= last.x || (p.x > 0 && abs(l.w - center.w) < abs(r.w - center.w));
-    bool down = p.y >= last.y || (p.y > 0 && abs(d.w - center.w) < abs(u.w - center.w));
-    vec3 dx = left ? center.xyz - l.xyz : r.xyz - center.xyz;
-    vec3 dy = down ? center.xyz - d.xyz : u.xyz - center.xyz;
+    ivec2 pl = ClampPixel(p + ivec2(-1, 0)), pr = ClampPixel(p + ivec2(1, 0));
+    ivec2 pd = ClampPixel(p + ivec2(0, -1)), pu = ClampPixel(p + ivec2(0, 1));
+    float l = texelFetch(depthTex, pl, 0).r, r = texelFetch(depthTex, pr, 0).r;
+    float d = texelFetch(depthTex, pd, 0).r, u = texelFetch(depthTex, pu, 0).r;
+    bool left = p.x >= last.x || (p.x > 0 && abs(LinearDepth(vec2(pl) + 0.5, l) - center.w) <
+                                                 abs(LinearDepth(vec2(pr) + 0.5, r) - center.w));
+    bool down = p.y >= last.y || (p.y > 0 && abs(LinearDepth(vec2(pd) + 0.5, d) - center.w) <
+                                                 abs(LinearDepth(vec2(pu) + 0.5, u) - center.w));
+    vec3 x = Unproject(vec2(left ? pl : pr) + 0.5, left ? l : r);
+    vec3 y = Unproject(vec2(down ? pd : pu) + 0.5, down ? d : u);
+    vec3 dx = left ? center.xyz - x : x - center.xyz;
+    vec3 dy = down ? center.xyz - y : y - center.xyz;
     vec3 c = cross(dx, dy);
     float len2 = dot(c, c);
     if (len2 <= 0.0) {
@@ -1803,6 +1807,7 @@ out vec4 fragColor;
 
 const int SURFACE_TRACE_STEPS = 28;
 const float MIN_TRACED_REFLECTION = 0.08; // Fainter reflections only show the sky
+const float MIN_SMOOTHNESS = 0.35; // Materials no smoother than this reflect nothing
 
 // Uneven ground under a thin film of water, so its reflection breaks up instead of mirroring
 vec2 FilmSlope(vec2 xz) {
@@ -1860,7 +1865,7 @@ Reflection NoReflection() {
 Reflection MaterialReflection(Surface s, vec3 color, vec3 viewDir, float kept) {
     Reflection r = NoReflection();
     // From the roughness after anti-aliasing, so detail too fine to resolve fades the reflection out
-    float sharpness = smoothstep(0.35, 0.75, 1.0 - sqrt(s.mat.alpha)) * uSpecularStrength;
+    float sharpness = smoothstep(MIN_SMOOTHNESS, 0.75, 1.0 - sqrt(s.mat.alpha)) * uSpecularStrength;
     if (!s.mat.valid || sharpness <= 0.0) {
         return r;
     }
@@ -1963,7 +1968,8 @@ Wetness WetnessAt(ivec2 p) {
 vec3 ApplySurface(vec3 color, ivec2 p, vec3 viewDir) {
     GBufferTexel g = GBufferAt(p);
     Wetness w = WetnessAt(p);
-    if (w.wet <= 0.002 && g.material.a <= 0.0 && uDebugView != DEBUG_WETNESS) {
+    bool reflects = uMaterialsOn > 0.5 && g.material.a > 0.0 && g.material.r > MIN_SMOOTHNESS;
+    if (w.wet <= 0.002 && !reflects && uDebugView != DEBUG_WETNESS) {
         return color;
     }
     float depth = texelFetch(uOpaqueDepth, p, 0).r;
