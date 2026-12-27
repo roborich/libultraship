@@ -2467,7 +2467,7 @@ void PostFxOGL::RunWorldStage(const FramebufferOGL& target, const PostFxFrame& f
         fog = SmoothFog(frame);
     }
     if (plan.fallMist) {
-        DrawFallMist(frame, MistyImpacts(frame));
+        DrawFallMist(frame, MistyImpacts(frame), fog);
     }
     if (plan.worldPass) {
         image = RunWorldPass(frame, plan, image, fog, mPingA);

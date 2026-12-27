@@ -339,7 +339,8 @@ void PostFxOGL::DrawPostFxFalls(int fbId, const PostFxFrame& frame, const PostFx
 }
 
 // Thickest under the tallest falls, at half resolution into mFallMist, which the world pass lays over its image
-void PostFxOGL::DrawFallMist(const PostFxFrame& frame, const FallImpacts& impacts) {
+// fog: the half resolution fog the world is seen through, 0 for none
+void PostFxOGL::DrawFallMist(const PostFxFrame& frame, const FallImpacts& impacts, GLuint fog) {
     Program& p = mFallMistProgram;
     float sizes[kPostFxMaxFallImpacts], shares[kPostFxMaxFallImpacts];
     for (int i = 0; i < impacts.count; i++) {
@@ -354,10 +355,12 @@ void PostFxOGL::DrawFallMist(const PostFxFrame& frame, const FallImpacts& impact
     }
     BindTexture(kUnitDepth, mWorldScene.depth.id);
     BindTexture(kUnitFrontDepth, FrontDepth());
+    BindTexture(kUnitFog, fog);
     SetViewUniforms(p, frame);
     SetShadowUniforms(p, frame);
     SetPointLightUniforms(p, frame);
     SetImpactUniforms(p, impacts);
+    glUniform1f(p.Loc("uAirOn"), fog != 0 ? 1.0f : 0.0f);
     glUniform1fv(p.Loc("uPuffSize"), impacts.count, sizes);
     glUniform1fv(p.Loc("uImpactShare"), impacts.count, shares);
     glUniform1f(p.Loc("uFogOn"), frame.fogMul != 0.0f ? 1.0f : 0.0f);
