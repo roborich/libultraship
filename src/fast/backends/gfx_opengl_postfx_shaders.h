@@ -1837,10 +1837,22 @@ bool DepthDrawnOver(ivec2 p) {
     return texelFetch(uSceneDepth, p, 0).r < texelFetch(uOpaqueDepth, p, 0).r;
 }
 
+// A model's smooth normals turn away from the view before its few faces do, where they would mirror what lies behind it.
+// Turned back until they face the view at least this much.
+vec3 TowardView(vec3 n, vec3 v) {
+    const float MIN_FACING = 0.35;
+    float facing = dot(n, v);
+    return facing < MIN_FACING ? normalize(n + v * (MIN_FACING - facing)) : n;
+}
+
 Surface SurfaceAt(ivec2 p, vec4 pos, GBufferTexel g, vec3 color) {
     Surface s;
     s.pos = pos.xyz;
-    s.n = ReconstructNormal(uOpaqueDepth, p, pos);
+    // Lit models reflect by their own normals, as they are lit: those from depth show every face and are wrong here and
+    // there along the edges between them, which glossy materials show as bright specks
+    bool litModel;
+    s.n = HasMaps(g) ? TowardView(SurfaceNormal(uOpaqueDepth, p, pos, litModel), normalize(uEye - pos.xyz))
+                     : ReconstructNormal(uOpaqueDepth, p, pos);
     s.mapped = MappedNormal(g, s.n);
     s.fogKeep = 1.0 - FogFactor(pos.xyz);
     s.mat = MaterialFrom(g, p, color - FogPart(color, 1.0 - s.fogKeep)); // Metals take their hue from it
@@ -1879,8 +1891,10 @@ Reflection MaterialReflection(Surface s, vec3 color, vec3 viewDir, float kept) {
     vec3 fresnel = s.mat.f0 + (grazing - s.mat.f0) * FresnelWeight(dot(-viewDir, r.n));
     r.amount = clamp(fresnel * sharpness, 0.0, 1.0);
     // Off screen, rays toward the horizon would see more of the town than the sky, which the surface's own color
-    // stands in for: what is left of it under what stays on top, so a ray missing or hitting leaves highlights alike
-    r.fallback = mix(color * (1.0 - kept), SkyColor(r.dir), smoothstep(0.0, 0.5, r.dir.y));
+    // stands in for: what is left of it under what stays on top, so a ray missing or hitting leaves highlights alike.
+    // It has a metal's color already, so it is taken out of the reflection's. Indoors no ray sees the sky.
+    vec3 own = color * (1.0 - kept) * Peak(r.amount) / max(r.amount, 1e-4);
+    r.fallback = uOpenSky > 0.5 ? mix(own, SkyColor(r.dir), smoothstep(0.0, 0.5, r.dir.y)) : own;
     // What a ray heading back toward the camera would see is off screen, so those fall back too
     float facing = smoothstep(-0.7, -0.3, dot(r.dir, viewDir));
     r.trace = max(r.amount.r, max(r.amount.g, r.amount.b)) > 0.05 && facing > 0.0;
@@ -1908,10 +1922,11 @@ Reflection WetReflection(Surface s, Wetness w, vec3 viewDir) {
     return r;
 }
 
-// color is the surface's own, dimmed by the fog in front of it, which dims what it reflects too
+// color is the surface's own, dimmed by the fog in front of it, which dims what it reflects too. A metal reflects in
+// its color, but gives up all of its own alike: what it reflects least would show as the opposite color, gold as teal.
 vec3 Reflect(vec3 color, Reflection r, vec3 traced, float hit, float fogKeep) {
     vec3 seen = mix(r.fallback, traced, hit) * fogKeep;
-    return color * (1.0 - r.amount * (1.0 - r.keep)) + seen * r.amount;
+    return color * (1.0 - Peak(r.amount) * (1.0 - r.keep)) + seen * r.amount;
 }
 
 // Whether the ground at p is under water, whose surface reflects over it in its place. Ground level with the water,

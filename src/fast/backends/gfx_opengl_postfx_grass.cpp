@@ -444,6 +444,7 @@ void PostFxOGL::BindGrowthMaps(Program& p, const PostFxGroundMaterial& m) {
     }
     glUniform2f(p.Loc("uHasGrowth"), m.growth[0] != 0 ? 1.0f : 0.0f, m.growth[1] != 0 ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uShare"), m.texture1Share);
+    glUniform1f(p.Loc("uMultiplied"), m.multiplied ? 1.0f : 0.0f);
     glUniform3fv(p.Loc("uTint"), 1, m.tint);
 }
 

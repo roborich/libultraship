@@ -6,7 +6,9 @@
 #include <cmath>
 #include <condition_variable>
 #include <deque>
+#include <functional>
 #include <mutex>
+#include <numeric>
 #include <thread>
 
 #include <spdlog/spdlog.h>
@@ -201,10 +203,69 @@ float GapLine(const Fast::Texture& normal, float range) {
     return 1.0f;
 }
 
+// Averages each value with those within `radius` of it along each row, wrapping as a tiling texture does
+void BlurRows(const std::vector<float>& in, std::vector<float>& out, int width, int height, int radius) {
+    const float weight = 1.0f / (float)(2 * radius + 1);
+    std::vector<float> line((size_t)width + 2 * radius + 1);
+    for (int y = 0; y < height; y++) {
+        const float* row = &in[(size_t)y * width];
+        std::copy(row + width - radius, row + width, line.begin());
+        std::copy(row, row + width, line.begin() + radius);
+        std::copy(row, row + radius + 1, line.begin() + radius + width);
+        float sum = std::accumulate(line.begin(), line.begin() + 2 * radius + 1, 0.0f);
+        for (int x = 0; x < width; x++) {
+            out[(size_t)y * width + x] = sum * weight;
+            sum += line[(size_t)x + 2 * radius + 1] - line[x];
+        }
+    }
+}
+
+// ...and along each column, a row at a time
+void BlurColumns(const std::vector<float>& in, std::vector<float>& out, int width, int height, int radius) {
+    const float weight = 1.0f / (float)(2 * radius + 1);
+    auto row = [&](int y) { return &in[(size_t)((y + height) % height) * width]; };
+    std::vector<float> sums(width);
+    for (int y = -radius; y <= radius; y++) {
+        std::transform(sums.begin(), sums.end(), row(y), sums.begin(), std::plus<float>());
+    }
+    for (int y = 0; y < height; y++) {
+        const float *enters = row(y + radius + 1), *leaves = row(y - radius);
+        for (int x = 0; x < width; x++) {
+            out[(size_t)y * width + x] = sums[x] * weight;
+            sums[x] += enters[x] - leaves[x];
+        }
+    }
+}
+
+// Heights on a few 8-bit levels are terraces, which stretching would turn into cliffs. Smoothed over ever smaller
+// distances, never by more than the half level rounding them to 8 bits took, they slope from each level to the next.
+std::vector<float> SmoothHeights(const uint8_t* rgba, int width, int height) {
+    std::vector<float> levels((size_t)width * height);
+    for (size_t i = 0; i < levels.size(); i++) {
+        levels[i] = rgba[i * kTexelBytes + 3];
+    }
+    std::vector<float> heights = levels, rows(levels.size());
+    for (int radius = std::min(width, height) / 8; radius > 0; radius /= 2) {
+        BlurRows(heights, rows, width, height, radius);
+        BlurColumns(rows, heights, width, height, radius);
+        for (size_t i = 0; i < levels.size(); i++) {
+            heights[i] = std::clamp(heights[i], levels[i] - 0.5f, std::min(levels[i] + 0.5f, 255.0f));
+        }
+    }
+    return heights;
+}
+
 // Spreads heights that reach `range` of the full depth over the whole of it
-void StretchHeights(std::vector<uint8_t>& rgba, float range) {
+void StretchHeights(std::vector<uint8_t>& rgba, uint32_t width, uint32_t height, float range) {
+    // With more levels than this, the steps between them are small in what the map stretches to
+    constexpr float kFewLevels = 16.0f / 255.0f;
+    std::vector<float> smooth;
+    if (range <= kFewLevels) {
+        smooth = SmoothHeights(rgba.data(), (int)width, (int)height);
+    }
     for (size_t i = 3; i < rgba.size(); i += kTexelBytes) {
-        int depth = (int)std::lround((255 - rgba[i]) / range);
+        const float value = smooth.empty() ? rgba[i] : smooth[i / kTexelBytes];
+        const int depth = (int)std::lround((255.0f - value) / range);
         rgba[i] = (uint8_t)(255 - std::min(depth, 255));
     }
 }
@@ -300,7 +361,7 @@ MipChain BuildNormalMapMips(const uint8_t* rgba, uint32_t width, uint32_t height
     chain.storage.reserve(16);
     if (heightRange > 0.0f && heightRange < 1.0f) {
         chain.storage.emplace_back(rgba, rgba + (size_t)width * height * kTexelBytes);
-        StretchHeights(chain.storage.back(), heightRange);
+        StretchHeights(chain.storage.back(), width, height, heightRange);
         rgba = chain.storage.back().data();
     }
     chain.levels.push_back({ rgba, width, height });

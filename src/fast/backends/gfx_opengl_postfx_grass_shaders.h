@@ -123,6 +123,7 @@ uniform sampler2D uGrowth1;
 uniform float uHasTex1;
 uniform vec2 uHasGrowth; // Texture 0's and 1's
 uniform float uShare;
+uniform float uMultiplied;
 uniform vec3 uTint;
 uniform float uOverlay;
 uniform float uUnmappedMoss;
@@ -191,7 +192,7 @@ void main() {
     }
     vec4 t0 = texture(uGroundTex0, vUv0);
     vec4 t1 = uHasTex1 > 0.5 ? texture(uGroundTex1, vUv1) : t0;
-    vec3 albedo = mix(t0.rgb, t1.rgb, uShare) * uTint;
+    vec3 albedo = (uMultiplied > 0.5 ? t0.rgb * t1.rgb : mix(t0.rgb, t1.rgb, uShare)) * uTint;
     bool overlay = uOverlay > 0.5;
     float cover = overlay ? t0.a : 1.0;
     vec3 growth = grows ? Growth() : vec3(0.0, 0.0, uUnmappedMoss);

@@ -193,9 +193,14 @@
         gradV = (dp2perp * duv1.y + dp1perp * duv2.y) * invArea;
     }
 
-    // The size of a texture repeat, in world units
-    float WorldPerUv(vec3 gradU, vec3 gradV) {
-        return inversesqrt(max(length(gradU) * length(gradV), 1e-30));
+    // The size of a texture repeat, in world units. A texture stretched far more one way than the other counts as
+    // little larger than its narrow side makes it, or its relief would sink as deep as its long side asks and smear.
+    float WorldPerUv(vec3 gradU, vec3 gradV, vec2 size) {
+        const float MAX_STRETCH = 2.0;
+        float texelU = inversesqrt(max(dot(gradU, gradU), 1e-30)) / size.x;
+        float texelV = inversesqrt(max(dot(gradV, gradV), 1e-30)) / size.y;
+        float texel = min(sqrt(texelU * texelV), sqrt(MAX_STRETCH) * min(texelU, texelV));
+        return texel * sqrt(size.x * size.y);
     }
 
     @if(o_parallax)
@@ -332,12 +337,15 @@
             return vec3(0.0);
         }
         float tanView = sqrt(max(1.0 - facing * facing, 0.0)) / facing;
+        // About as deep as any relief is meant to be, which a texture spread over a huge repeat could sink far past
+        const float MAX_WORLD_DEPTH = 50.0;
         float worldDepth = 0.0;
         @for(i in 0..2)
             @if(o_normal_maps[i])
         float mapDepth@{i} = uParallaxDepth * uHeightRange@{i} * strength[@{i}];
-        r.share[@{i}] = ParallaxMapDepth(mapDepth@{i}, r.dx[@{i}], r.dy[@{i}], facingFade, tanView) *
-                        WorldPerUv(gradU[@{i}], gradV[@{i}]);
+        float repeat@{i} = WorldPerUv(gradU[@{i}], gradV[@{i}], vec2(textureSize(uTexNormal@{i}, 0)));
+        r.share[@{i}] = min(ParallaxMapDepth(mapDepth@{i}, r.dx[@{i}], r.dy[@{i}], facingFade, tanView) * repeat@{i},
+                            MAX_WORLD_DEPTH);
         worldDepth += r.share[@{i}];
             @end
         @end
@@ -609,8 +617,10 @@
                 NormalMapSlope(normalMap0, vTexCoordAdj0, uMaterialMirror0, gradU[0], gradV[0]),
                 NormalMapSlope(normalMap1, vTexCoordAdj1, uMaterialMirror1, gradU[1], gradV[1]),
                 normalMap0.b, normalMap1.b, layerStrengths);
-            vec2 layerDepths = layerStrengths * vec2(uHeightRange0 * WorldPerUv(gradU[0], gradV[0]),
-                                                     uHeightRange1 * WorldPerUv(gradU[1], gradV[1]));
+            vec2 layerDepths =
+                layerStrengths *
+                vec2(uHeightRange0 * WorldPerUv(gradU[0], gradV[0], vec2(textureSize(uTexNormal0, 0))),
+                     uHeightRange1 * WorldPerUv(gradU[1], gradV[1], vec2(textureSize(uTexNormal1, 0))));
             vec4 reliefOut = LayeredReliefGBuffer(normalMap0, normalMap1, layerDepths);
         @end
         @if(o_normal_map && !o_layered_normal)

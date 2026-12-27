@@ -140,6 +140,7 @@ static const char* kWallColorVs = R"(
 uniform sampler2D uGroundTex0;
 uniform sampler2D uGroundTex1;
 uniform float uHasTex1;
+uniform float uMultiplied;
 
 // Texels around a spot, as a share of its texture, whose color its blades average
 const float COLOR_SPREAD = 0.006;
@@ -154,7 +155,7 @@ vec4 WallTexel(sampler2D tex, vec2 uv) {
 vec3 WallColor(PlantSpot spot) {
     vec3 t0 = WallTexel(uGroundTex0, spot.uv0).rgb;
     vec3 t1 = uHasTex1 > 0.5 ? WallTexel(uGroundTex1, spot.uv1).rgb : t0;
-    return mix(t0, t1, uShare) * spot.light;
+    return (uMultiplied > 0.5 ? t0 * t1 : mix(t0, t1, uShare)) * spot.light;
 }
 )";
 

@@ -66,14 +66,20 @@ float UpFacing(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVerte
 }
 
 // How the game's combiner mixes and tints the ground's textures, for the forms rooms draw their ground with: one
-// texture, perhaps tinted by the primitive color, or two blended by the primitive LOD fraction
-PostFxGroundMaterial GroundMaterial(const RDP& rdp, uint32_t textures[2], bool overlay) {
+// texture, perhaps tinted by the primitive color, or two blended by the primitive LOD fraction or, where plants grow
+// by a growth map (grows), multiplied
+PostFxGroundMaterial GroundMaterial(const RDP& rdp, uint32_t textures[2], bool overlay, bool grows) {
     uint32_t rgb = (uint32_t)(rdp.combine_mode & 0xFFFF);
     uint32_t a = rgb & 0xF, b = (rgb >> 4) & 0xF, c = (rgb >> 8) & 0x1F, d = (rgb >> 13) & 7;
-    PostFxGroundMaterial m = { { textures[0], 0 }, 0.0f, { 1.0f, 1.0f, 1.0f }, overlay };
+    PostFxGroundMaterial m = { { textures[0], 0 }, 0.0f, false, { 1.0f, 1.0f, 1.0f }, overlay };
     if (a == G_CCMUX_TEXEL1 && b == G_CCMUX_TEXEL0 && c == G_CCMUX_PRIM_LOD_FRAC && d == G_CCMUX_TEXEL0) {
         m.textures[1] = textures[1];
         m.texture1Share = rdp.prim_lod_fraction / 255.0f;
+    } else if (grows && textures[1] != 0 && b == (G_CCMUX_0 & 0xF) && d == (G_CCMUX_0 & 7) &&
+               ((a == G_CCMUX_TEXEL0 && c == G_CCMUX_TEXEL1) || (a == G_CCMUX_TEXEL1 && c == G_CCMUX_TEXEL0))) {
+        m.textures[1] = textures[1];
+        m.texture1Share = 0.5f;
+        m.multiplied = true;
     } else if (a == G_CCMUX_TEXEL0 && c == G_CCMUX_PRIMITIVE) {
         m.tint[0] = rdp.prim_color.r / 255.0f;
         m.tint[1] = rdp.prim_color.g / 255.0f;
@@ -797,7 +803,8 @@ void InterpreterPostFx::AddGround(const PostFxTriangle& tri, const bool usedText
     if (textures[0] == 0) {
         return;
     }
-    PostFxGroundMaterial material = GroundMaterial(*mGfx.mRdp, textures, !tri.opaqueSurface);
+    PostFxGroundMaterial material =
+        GroundMaterial(*mGfx.mRdp, textures, !tri.opaqueSurface, growth[0] != 0 || growth[1] != 0);
     material.lit = (mGfx.mRsp->geometry_mode & G_LIGHTING) != 0;
     // Texture 1 counts only where the combiner mixes it in
     for (int i = 0; i < 2; i++) {

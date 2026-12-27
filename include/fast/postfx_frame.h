@@ -61,6 +61,7 @@ class Texture;
 struct PostFxGroundMaterial {
     uint32_t textures[2];         // 0 for a texture the combiner doesn't read
     float texture1Share;          // How much of texture 1 mixes into texture 0
+    bool multiplied;              // Its color is the textures' product instead; the share still mixes their growth
     float tint[3];                // Constant color the textures are multiplied by
     bool overlay;                 // Drawn over the ground below it, covering it by texture 0's alpha
     uint32_t growth[2];           // Each texture's growth map, 0 for none or not uploaded yet
@@ -71,11 +72,11 @@ struct PostFxGroundMaterial {
 
     bool operator==(const PostFxGroundMaterial& o) const {
         return textures[0] == o.textures[0] && textures[1] == o.textures[1] && texture1Share == o.texture1Share &&
-               tint[0] == o.tint[0] && tint[1] == o.tint[1] && tint[2] == o.tint[2] && overlay == o.overlay &&
-               growth[0] == o.growth[0] && growth[1] == o.growth[1] && wrap[0][0] == o.wrap[0][0] &&
-               wrap[0][1] == o.wrap[0][1] && wrap[1][0] == o.wrap[1][0] && wrap[1][1] == o.wrap[1][1] &&
-               growthMaps[0] == o.growthMaps[0] && growthMaps[1] == o.growthMaps[1] && placedPlants == o.placedPlants &&
-               lit == o.lit;
+               multiplied == o.multiplied && tint[0] == o.tint[0] && tint[1] == o.tint[1] && tint[2] == o.tint[2] &&
+               overlay == o.overlay && growth[0] == o.growth[0] && growth[1] == o.growth[1] &&
+               wrap[0][0] == o.wrap[0][0] && wrap[0][1] == o.wrap[0][1] && wrap[1][0] == o.wrap[1][0] &&
+               wrap[1][1] == o.wrap[1][1] && growthMaps[0] == o.growthMaps[0] && growthMaps[1] == o.growthMaps[1] &&
+               placedPlants == o.placedPlants && lit == o.lit;
     }
     bool Grows() const {
         return growth[0] != 0 || growth[1] != 0;
