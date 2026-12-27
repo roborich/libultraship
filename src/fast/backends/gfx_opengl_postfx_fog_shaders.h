@@ -630,9 +630,9 @@ vec4 MarchStretch(vec4 acc, vec3 dir, vec2 stretch, int steps, bool crowded, flo
 // so the ray is marched in up to three stretches: through the haze before the layer, through the layer, and through
 // the haze past it, each with its own steps, so the layer gets most of them wherever it lies along the ray. Without a
 // layer the first stretch ends where the shafts do.
-const int LAYER_STEPS = 14;
-const int HAZE_STEPS = 12;
-const int FAR_HAZE_STEPS = 8;
+const int LAYER_STEPS = 10;
+const int HAZE_STEPS = 9;
+const int FAR_HAZE_STEPS = 5;
 
 vec4 MarchAir(vec3 dir, vec2 air, float noise, float atlasTexel) {
     bool haze = uHaze > 0.0;
