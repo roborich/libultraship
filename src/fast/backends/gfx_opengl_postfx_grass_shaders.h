@@ -73,6 +73,21 @@ float Fullness(float amount) {
 }
 )";
 
+// The color of a surface's two textures together, as the game's combiner mixes them: blended by a share, or multiplied
+static const char* kTextureMix = R"(
+uniform float uMultiplied;
+uniform float uTexture0Alpha; // Multiplied by texture 0's alpha, not its color
+uniform vec3 uTexture1Less;   // Taken off texture 1 before it is multiplied in
+
+vec3 Texture0Color(vec4 t0) {
+    return uTexture0Alpha > 0.5 ? t0.aaa : t0.rgb;
+}
+
+vec3 MixTextures(vec3 t0, vec3 t1, float share) {
+    return uMultiplied > 0.5 ? t0 * max(t1 - uTexture1Less, vec3(0.0)) : mix(t0, t1, share);
+}
+)";
+
 // The ground seen from straight above, around the camera, where it lies on a grass floor. Higher ground is nearer, so
 // it hides what lies under it, but what stands well above the floor (a tree's branches, a bridge) is left out. The
 // floor map holds only the highest floor, so ground on a floor under another, as on a ledge under a balcony, is found
@@ -105,11 +120,12 @@ void main() {
 // map says where plants grow (a). Kinds: the shares of the plants that are town grass (r) and moss (g), and how much of
 // the texel this surface covers (a). Overlays blend their color, g and b and kinds over what is below them, so a dirt
 // path drawn over a grass floor clears the grass under it. Without a growth map, the ground must lie on a grass floor,
-// and its green texels are the grass. With one, any floor will do and the map says where grass grows; the ground's
-// color is weighted by how green it is, a little even where it isn't, so that bare ground's own color is kept and the
-// green around it outweighs it. Town grass and moss have colors of their own, so theirs is only the ground's light,
-// unless moss takes its surface's color (uMossSurfaceColor). Some scenes grow moss instead of grass where there is no
-// growth map (uUnmappedMoss).
+// and its green texels are the grass (MultipliedGrassiness where the textures are multiplied). With one, any floor will
+// do and the map says where grass grows; the ground's color is weighted by how green it is, a little even where it
+// isn't, so that bare ground's own color is kept and the green around it outweighs it. Town grass and moss have colors
+// of their own, so theirs is only the ground's light, unless moss takes its surface's color (uMossSurfaceColor). Some
+// scenes grow moss instead of grass where there is no growth map (uUnmappedMoss), and with uUnmappedPlants off nothing
+// grows there.
 static const char* kGroundMapFs = R"(
 in vec2 vUv0;
 in vec2 vUv1;
@@ -123,9 +139,9 @@ uniform sampler2D uGrowth1;
 uniform float uHasTex1;
 uniform vec2 uHasGrowth; // Texture 0's and 1's
 uniform float uShare;
-uniform float uMultiplied;
 uniform vec3 uTint;
 uniform float uOverlay;
+uniform float uUnmappedPlants;
 uniform float uUnmappedMoss;
 uniform float uMossSurfaceColor;
 uniform sampler2D uFloors;
@@ -155,14 +171,36 @@ bool OnLowerFloor(bool grows) {
     return false;
 }
 
-bool OnFloor(bool grows) {
-    vec2 floors = texelFetch(uFloors, ivec2(gl_FragCoord.xy), 0).rg;
-    return abs(vHeight - (grows ? floors.g : floors.r)) <= FLOOR_MATCH || OnLowerFloor(grows);
+// How far the ground lies from the highest grass floor (x) and from the highest floor (y)
+vec2 FloorDistances() {
+    return abs(vHeight - texelFetch(uFloors, ivec2(gl_FragCoord.xy), 0).rg);
+}
+
+// Whether the ground is another floor's, just over a grass floor: a low stone slab's top, bare but hiding the grass
+// under it
+bool IsSlab(vec2 toFloors) {
+    return toFloors.y < toFloors.x && toFloors.x <= FLOOR_MATCH;
+}
+
+// The terrain map's texels are coarse, so they only decide for ground off the highest floor: next to a grass floor they
+// would grow grass past its edge
+bool OnFloor(bool grows, vec2 toFloors) {
+    if ((grows ? toFloors.y : toFloors.x) <= FLOOR_MATCH) {
+        return true;
+    }
+    return toFloors.y > FLOOR_MATCH && OnLowerFloor(grows);
 }
 
 // On a floor the game calls grass, its green texels are the grass; dirt paths drawn over it lean red
 float Grassiness(vec3 c) {
     return smoothstep(-0.005, 0.04, c.g - max(c.r, c.b));
+}
+
+// Multiplied textures are too dark together to tell how green they are, so texture 0 tells, or texture 1 where texture 0
+// is a gray that only shades it
+float MultipliedGrassiness(vec3 t0, vec3 t1) {
+    float color = max(t0.r, max(t0.g, t0.b)) - min(t0.r, min(t0.g, t0.b));
+    return max(Grassiness(t0), Grassiness(t1) * (1.0 - smoothstep(0.02, 0.06, color)));
 }
 
 // The plants' amount (x) and the shares of it that are town grass (y) and moss (z)
@@ -187,18 +225,24 @@ vec3 Growth() {
 
 void main() {
     bool grows = uHasGrowth.x > 0.5 || uHasGrowth.y > 0.5;
-    if (!OnFloor(grows)) {
+    vec2 toFloors = FloorDistances();
+    if (!OnFloor(grows, toFloors)) {
         discard;
     }
+    bool bare = !grows && (uUnmappedPlants < 0.5 || IsSlab(toFloors));
     vec4 t0 = texture(uGroundTex0, vUv0);
     vec4 t1 = uHasTex1 > 0.5 ? texture(uGroundTex1, vUv1) : t0;
-    vec3 albedo = (uMultiplied > 0.5 ? t0.rgb * t1.rgb : mix(t0.rgb, t1.rgb, uShare)) * uTint;
+    vec3 color0 = Texture0Color(t0);
+    vec3 albedo = MixTextures(color0, t1.rgb, uShare) * uTint;
     bool overlay = uOverlay > 0.5;
     float cover = overlay ? t0.a : 1.0;
     vec3 growth = grows ? Growth() : vec3(0.0, 0.0, uUnmappedMoss);
     vec2 shares = growth.yz;
     float ownColors = shares.x + shares.y;
-    float grass = Grassiness(albedo);
+    float grass = uMultiplied > 0.5 && !grows ? MultipliedGrassiness(color0, t1.rgb) : Grassiness(albedo);
+    if (bare) {
+        grass = 0.0;
+    }
     float weight = (grows ? mix(mix(GROWTH_COLOR_FLOOR, 1.0, grass), 1.0, ownColors) : grass) * cover;
     // Plants with colors of their own keep only the light: the tint the textures are multiplied by, and the shade
     float lightOnly = shares.x + (uMossSurfaceColor > 0.5 ? 0.0 : shares.y);

@@ -66,24 +66,31 @@ float UpFacing(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVerte
 }
 
 // How the game's combiner mixes and tints the ground's textures, for the forms rooms draw their ground with: one
-// texture, perhaps tinted by the primitive color, or two blended by the primitive LOD fraction or, where plants grow
-// by a growth map (grows), multiplied
-PostFxGroundMaterial GroundMaterial(const RDP& rdp, uint32_t textures[2], bool overlay, bool grows) {
+// texture, perhaps tinted by the primitive color, or two, blended by the primitive LOD fraction or multiplied, perhaps
+// with the primitive color taken off texture 1 first or by texture 0's alpha alone
+PostFxGroundMaterial GroundMaterial(const RDP& rdp, uint32_t textures[2], bool overlay) {
     uint32_t rgb = (uint32_t)(rdp.combine_mode & 0xFFFF);
     uint32_t a = rgb & 0xF, b = (rgb >> 4) & 0xF, c = (rgb >> 8) & 0x1F, d = (rgb >> 13) & 7;
-    PostFxGroundMaterial m = { { textures[0], 0 }, 0.0f, false, { 1.0f, 1.0f, 1.0f }, overlay };
+    const float prim[3] = { rdp.prim_color.r / 255.0f, rdp.prim_color.g / 255.0f, rdp.prim_color.b / 255.0f };
+    const bool addsNothing = d == (G_CCMUX_0 & 7);
+    const bool product = b == (G_CCMUX_0 & 0xF) &&
+                         ((a == G_CCMUX_TEXEL0 && c == G_CCMUX_TEXEL1) || (a == G_CCMUX_TEXEL1 && c == G_CCMUX_TEXEL0));
+    const bool productLessPrim = a == G_CCMUX_TEXEL1 && b == G_CCMUX_PRIMITIVE && c == G_CCMUX_TEXEL0;
+    const bool productByAlpha = a == G_CCMUX_TEXEL1 && b == (G_CCMUX_0 & 0xF) && c == G_CCMUX_TEXEL0_ALPHA;
+    PostFxGroundMaterial m = { { textures[0], 0 }, 0.0f, false, false, {}, { 1.0f, 1.0f, 1.0f }, overlay };
     if (a == G_CCMUX_TEXEL1 && b == G_CCMUX_TEXEL0 && c == G_CCMUX_PRIM_LOD_FRAC && d == G_CCMUX_TEXEL0) {
         m.textures[1] = textures[1];
         m.texture1Share = rdp.prim_lod_fraction / 255.0f;
-    } else if (grows && textures[1] != 0 && b == (G_CCMUX_0 & 0xF) && d == (G_CCMUX_0 & 7) &&
-               ((a == G_CCMUX_TEXEL0 && c == G_CCMUX_TEXEL1) || (a == G_CCMUX_TEXEL1 && c == G_CCMUX_TEXEL0))) {
+    } else if (textures[1] != 0 && addsNothing && (product || productLessPrim || productByAlpha)) {
         m.textures[1] = textures[1];
         m.texture1Share = 0.5f;
         m.multiplied = true;
+        m.texture0Alpha = productByAlpha;
+        if (productLessPrim) {
+            std::copy(prim, prim + 3, m.texture1Less);
+        }
     } else if (a == G_CCMUX_TEXEL0 && c == G_CCMUX_PRIMITIVE) {
-        m.tint[0] = rdp.prim_color.r / 255.0f;
-        m.tint[1] = rdp.prim_color.g / 255.0f;
-        m.tint[2] = rdp.prim_color.b / 255.0f;
+        std::copy(prim, prim + 3, m.tint);
     }
     return m;
 }
@@ -803,8 +810,7 @@ void InterpreterPostFx::AddGround(const PostFxTriangle& tri, const bool usedText
     if (textures[0] == 0) {
         return;
     }
-    PostFxGroundMaterial material =
-        GroundMaterial(*mGfx.mRdp, textures, !tri.opaqueSurface, growth[0] != 0 || growth[1] != 0);
+    PostFxGroundMaterial material = GroundMaterial(*mGfx.mRdp, textures, !tri.opaqueSurface);
     material.lit = (mGfx.mRsp->geometry_mode & G_LIGHTING) != 0;
     // Texture 1 counts only where the combiner mixes it in
     for (int i = 0; i < 2; i++) {

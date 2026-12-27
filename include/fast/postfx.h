@@ -233,6 +233,7 @@ typedef struct PostFxSettings {
     float vineWind;            // How far the wind moves the leaves, 0 for still
     float vineStiffness;       // How quickly leaves bounce, 0 (slowly) to 1 (quickly)
     float vineBounce;          // How much leaves bounce rather than lean with the wind, 0 to 1
+    uint8_t autoPlants;        // Grass or moss grows on the game's grass floors where no growth map says what grows
     uint8_t plantSway;         // The game's own plants (flowers, bushes, tall grass) sway in the grass's wind
     float plantSwayWind;       // How far the wind sways them, 0 for still
     uint8_t wallGrass;         // Grass on walls where growth maps paint it

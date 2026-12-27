@@ -32,7 +32,8 @@ namespace {
 
 // The ground map's and the plants' shaders, put together from the parts they share
 const char* GroundMapFs() {
-    static const std::string source = std::string(PostFxShaders::kGrowthCodes) + PostFxShaders::kGroundMapFs;
+    static const std::string source =
+        std::string(PostFxShaders::kGrowthCodes) + PostFxShaders::kTextureMix + PostFxShaders::kGroundMapFs;
     return source.c_str();
 }
 
@@ -63,14 +64,16 @@ const char* GroundMossVs() {
 const char* WallMossVs() {
     static const std::string source = PlantVsBase() + PostFxShaders::kGrowthCodes + PostFxShaders::kMossClumpMapRead +
                                       PostFxShaders::kMossVs + PostFxShaders::kPlacedPlantsVs +
-                                      PostFxShaders::kWallColorVs + PostFxShaders::kWallMossVsMain;
+                                      PostFxShaders::kTextureMix + PostFxShaders::kWallColorVs +
+                                      PostFxShaders::kWallMossVsMain;
     return source.c_str();
 }
 
 const char* WallGrassVs() {
     static const std::string source = PlantVsBase() + PostFxShaders::kGrowthCodes + PostFxShaders::kGroundMapRead +
                                       PostFxShaders::kGrassBladeVs + PostFxShaders::kPlacedPlantsVs +
-                                      PostFxShaders::kWallColorVs + PostFxShaders::kWallGrassVsMain;
+                                      PostFxShaders::kTextureMix + PostFxShaders::kWallColorVs +
+                                      PostFxShaders::kWallGrassVsMain;
     return source.c_str();
 }
 

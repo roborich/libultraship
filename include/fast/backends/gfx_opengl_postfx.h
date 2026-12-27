@@ -715,6 +715,7 @@ class PostFxOGL final : public PostFxBackend {
         std::array<float, 3> center = {};
         float halfSize = 0.0f;
         uint32_t floorsVersion = 0; // Of the grass floors
+        bool autoPlants = false;
         bool mossForGrass = false;
         bool mossSurfaceColor = false;
         bool operator==(const GroundMapKey&) const = default;

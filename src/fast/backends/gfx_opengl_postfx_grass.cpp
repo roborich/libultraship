@@ -39,6 +39,7 @@ constexpr float kGrowthColorFloor = 0.15f;
 // Whether two materials give the ground map the same heights, whatever their colors
 bool SameGround(PostFxGroundMaterial a, const PostFxGroundMaterial& b) {
     std::copy(b.tint, b.tint + 3, a.tint);
+    std::copy(b.texture1Less, b.texture1Less + 3, a.texture1Less);
     a.texture1Share = b.texture1Share;
     return a == b;
 }
@@ -71,12 +72,13 @@ int BladesAt(float dist, const PostFxSettings& s) {
 
 // Moss may grow on ground whose growth maps grow it, and on unmapped ground where it grows for grass
 bool MayGrowMoss(const PostFxGroundMaterial& material, const PostFxParams& params) {
-    return (material.placedPlants & kPostFxWallMoss) != 0 || (!material.Grows() && params.settings.mossForGrass);
+    return (material.placedPlants & kPostFxWallMoss) != 0 ||
+           (!material.Grows() && params.settings.autoPlants && params.settings.mossForGrass);
 }
 
 // Grass may grow anywhere else, and on growth maps' other plants
 bool MayGrowGrass(const PostFxGroundMaterial& material, const PostFxParams& params) {
-    return material.Grows() || !params.settings.mossForGrass;
+    return material.Grows() || (params.settings.autoPlants && !params.settings.mossForGrass);
 }
 
 template <typename Pred> bool AnyGroundBatch(const PostFxFrame& frame, Pred pred) {
@@ -250,6 +252,7 @@ bool PostFxOGL::UpdateGroundMap(const PostFxFrame& frame) {
     key.halfSize = PostFxGroundMapHalfSize(s);
     key.center = PostFxGroundMapCenter(frame.eye, key.halfSize);
     key.floorsVersion = frame.params->floorsVersion;
+    key.autoPlants = s.autoPlants;
     key.mossForGrass = s.mossForGrass;
     key.mossSurfaceColor = s.mossSurfaceColor;
     const bool samePlace = key == mGroundMapKey;
@@ -445,6 +448,8 @@ void PostFxOGL::BindGrowthMaps(Program& p, const PostFxGroundMaterial& m) {
     glUniform2f(p.Loc("uHasGrowth"), m.growth[0] != 0 ? 1.0f : 0.0f, m.growth[1] != 0 ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uShare"), m.texture1Share);
     glUniform1f(p.Loc("uMultiplied"), m.multiplied ? 1.0f : 0.0f);
+    glUniform1f(p.Loc("uTexture0Alpha"), m.texture0Alpha ? 1.0f : 0.0f);
+    glUniform3fv(p.Loc("uTexture1Less"), 1, m.texture1Less);
     glUniform3fv(p.Loc("uTint"), 1, m.tint);
 }
 
@@ -461,6 +466,7 @@ void PostFxOGL::DrawGroundBatches(const PostFxFrame& frame, bool overlays) {
         BindGrowthMaps(p, m);
         glUniform1f(p.Loc("uHasTex1"), m.textures[1] != 0 ? 1.0f : 0.0f);
         glUniform1f(p.Loc("uOverlay"), m.overlay ? 1.0f : 0.0f);
+        glUniform1f(p.Loc("uUnmappedPlants"), frame.params->settings.autoPlants ? 1.0f : 0.0f);
         glUniform1f(p.Loc("uUnmappedMoss"), frame.params->settings.mossForGrass ? 1.0f : 0.0f);
         glUniform1f(p.Loc("uMossSurfaceColor"), frame.params->settings.mossSurfaceColor ? 1.0f : 0.0f);
         glDrawArrays(GL_TRIANGLES, (GLint)batch.firstVert, (GLsizei)batch.vertCount);
