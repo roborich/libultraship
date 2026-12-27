@@ -166,7 +166,6 @@ void PostFxOGL::PreparePostFxGrass(const PostFxFrame& frame) {
     if (ground && Ready(mGroundMapProgram) && Ready(mFloorProgram) && UpdateGroundMap(frame)) {
         mCornerMapValid = PostFxWantsWallGrass(frame.params->settings) && UpdateGrassCorners(frame);
         mGroundMapValid = true;
-        mGroundMapFloorsVersion = frame.params->floorsVersion;
     }
     DrawMossClumpMaps(frame, mGroundMapValid && mGroundTiles.anyMoss, wallMoss);
     if (leaves) {
@@ -206,6 +205,9 @@ void PostFxOGL::DrawPostFxGrass(int fbId, const PostFxFrame& frame) {
 }
 
 bool PostFxOGL::EnsureGroundTargets() {
+    if (mGroundMap.fbo == 0) {
+        mGroundMapKey = {}; // Freed while idle, with the ground it held
+    }
     EnsureTarget(mGroundMap, kGroundMapSize, kGroundMapSize, { GL_RGBA8, GL_RGBA16F, GL_RGBA8 }, true);
     EnsureTarget(mFloorMap, kGroundMapSize, kGroundMapSize, { GL_RG16F }, false);
     if (!mGroundMap.complete || !mFloorMap.complete) {
@@ -260,8 +262,6 @@ bool PostFxOGL::UpdateGroundMap(const PostFxFrame& frame) {
     mGroundMapKey = key;
     mMappedVerts.assign(frame.groundVerts, frame.groundVerts + frame.groundVertCount * kPostFxGroundVertexFloats);
     mMappedBatches.assign(frame.groundBatches, frame.groundBatches + frame.groundBatchCount);
-    mGroundMapHalfSize = key.halfSize;
-    std::copy(key.center.begin(), key.center.end(), mGroundMapCenter);
     RenderGroundMap(frame);
     MarkGroundTiles(frame);
     return true;
@@ -312,21 +312,26 @@ void PostFxOGL::RenderGroundMap(const PostFxFrame& frame) {
 
 // The search takes longer than drawing the ground map does, so it is kept until the ground's shape changes
 bool PostFxOGL::UpdateGrassCorners(const PostFxFrame& frame) {
-    const float radius = GrassCornerRadius(frame.params->settings);
-    if (mCornerMapRadius != radius && DrawGrassCorners(frame)) {
-        mCornerMapRadius = radius;
+    if (mCornerMap.fbo == 0) {
+        mCornerMapRadius = -1.0f; // Freed while idle
     }
-    return mCornerMapRadius == radius;
-}
-
-// Where the ground drops away around the ground map's texels, within the grass's corner radius, looked for in at most
-// kGrassCornerMaxSteps steps however far that is. False where it can't be drawn.
-bool PostFxOGL::DrawGrassCorners(const PostFxFrame& frame) {
+    // Every frame, so it isn't freed while it is read
     EnsureTarget(mCornerMap, kGroundMapSize, kGroundMapSize, { GL_RG16F }, false);
     if (!mCornerMap.complete || !Ready(mGrassCornerProgram)) {
         return false;
     }
-    const float texelWorld = 2.0f * mGroundMapHalfSize / kGroundMapSize;
+    const float radius = GrassCornerRadius(frame.params->settings);
+    if (mCornerMapRadius != radius) {
+        DrawGrassCorners(frame);
+        mCornerMapRadius = radius;
+    }
+    return true;
+}
+
+// Where the ground drops away around the ground map's texels, within the grass's corner radius, looked for in at most
+// kGrassCornerMaxSteps steps however far that is
+void PostFxOGL::DrawGrassCorners(const PostFxFrame& frame) {
+    const float texelWorld = 2.0f * mGroundMapKey.halfSize / kGroundMapSize;
     const float radius = GrassCornerRadius(frame.params->settings);
     const float reachTexels = radius / texelWorld;
     const int stride = std::max((int)std::ceil(reachTexels / kGrassCornerMaxSteps), 1);
@@ -340,7 +345,6 @@ bool PostFxOGL::DrawGrassCorners(const PostFxFrame& frame) {
     // The ground map's overlays may have left channels masked
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     DrawFullscreen(mCornerMap.fbo, kGroundMapSize, kGroundMapSize);
-    return true;
 }
 
 // Whether the next world may draw any plants from what this one captured: the ground's, the walls' or flowers
@@ -350,7 +354,7 @@ bool PostFxOGL::PlantsMayGrow(const PostFxFrame& frame) const {
 }
 
 bool PostFxOGL::GroundMapCurrent(const PostFxFrame& frame) const {
-    return mGroundMapValid && mGroundMapFloorsVersion == frame.params->floorsVersion;
+    return mGroundMapValid && mGroundMapKey.floorsVersion == frame.params->floorsVersion;
 }
 
 // The floors' heights, the highest where they overlap. They are uploaded again only when they change.
@@ -366,8 +370,8 @@ void PostFxOGL::DrawFloors(const PostFxParams& params) {
     }
     Program& p = mFloorProgram;
     glUseProgram(p.id);
-    glUniform3fv(p.Loc("uMapCenter"), 1, mGroundMapCenter);
-    glUniform1f(p.Loc("uMapHalfSize"), mGroundMapHalfSize);
+    glUniform3fv(p.Loc("uMapCenter"), 1, mGroundMapKey.center.data());
+    glUniform1f(p.Loc("uMapHalfSize"), mGroundMapKey.halfSize);
     glUniform1f(p.Loc("uNoFloor"), kNoGroundHeight);
     glBindVertexArray(mFloorVao);
     glEnable(GL_BLEND);
@@ -393,8 +397,8 @@ void PostFxOGL::DrawSolidGround(const PostFxFrame& frame) {
                  GL_STREAM_DRAW);
     Program& p = mGroundMapProgram;
     glUseProgram(p.id);
-    glUniform3fv(p.Loc("uMapCenter"), 1, mGroundMapCenter);
-    glUniform1f(p.Loc("uMapHalfSize"), mGroundMapHalfSize);
+    glUniform3fv(p.Loc("uMapCenter"), 1, mGroundMapKey.center.data());
+    glUniform1f(p.Loc("uMapHalfSize"), mGroundMapKey.halfSize);
     glUniform1f(p.Loc("uMapDepthRange"), kGroundMapDepthRange);
     BindTexture(kUnitFloors, mFloorMap.Color().id);
     SetTerrainUniforms(p);
@@ -466,9 +470,9 @@ void PostFxOGL::DrawGroundBatches(const PostFxFrame& frame, bool overlays) {
 // the height range of the ground
 void PostFxOGL::MarkGroundTiles(const PostFxFrame& frame) {
     GroundTiles& t = mGroundTiles;
-    t.first[0] = (int)std::floor((mGroundMapCenter[0] - mGroundMapHalfSize) / kGrassTileSize);
-    t.first[1] = (int)std::floor((mGroundMapCenter[2] - mGroundMapHalfSize) / kGrassTileSize);
-    t.count = (int)std::ceil(2.0f * mGroundMapHalfSize / kGrassTileSize) + 1;
+    t.first[0] = (int)std::floor((mGroundMapKey.center[0] - mGroundMapKey.halfSize) / kGrassTileSize);
+    t.first[1] = (int)std::floor((mGroundMapKey.center[2] - mGroundMapKey.halfSize) / kGrassTileSize);
+    t.count = (int)std::ceil(2.0f * mGroundMapKey.halfSize / kGrassTileSize) + 1;
     t.hasGrass.assign((size_t)t.count * t.count, 0);
     t.hasMoss.assign((size_t)t.count * t.count, 0);
     t.anyMoss = false;
@@ -607,8 +611,8 @@ void PostFxOGL::SetPlantUniforms(Program& p, const PostFxFrame& frame, float rea
 // And every plant grown from the ground map
 void PostFxOGL::SetGroundPlantUniforms(Program& p, const PostFxFrame& frame, float reach) {
     SetPlantUniforms(p, frame, reach);
-    glUniform3fv(p.Loc("uMapCenter"), 1, mGroundMapCenter);
-    glUniform1f(p.Loc("uMapHalfSize"), mGroundMapHalfSize);
+    glUniform3fv(p.Loc("uMapCenter"), 1, mGroundMapKey.center.data());
+    glUniform1f(p.Loc("uMapHalfSize"), mGroundMapKey.halfSize);
 }
 
 // And every moss, grown from the ground map or on walls

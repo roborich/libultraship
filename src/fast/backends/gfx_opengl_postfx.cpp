@@ -2160,6 +2160,9 @@ bool PostFxOGL::MeasureFloatRounding(GLenum format) {
     const float value = 0.5f + 0.75f / 128.0f;
     const float texel[4] = { value, value, value, 1.0f };
     GLuint source = 0, dest = 0, fbo = 0;
+    GLint scene = 0; // The caller's, which its pass is about to read
+    glActiveTexture(GL_TEXTURE0 + kUnitScene);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &scene);
     glGenTextures(1, &source);
     glBindTexture(GL_TEXTURE_2D, source);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, 1, 1, 0, GL_RGBA, GL_FLOAT, texel);
@@ -2177,6 +2180,7 @@ bool PostFxOGL::MeasureFloatRounding(GLenum format) {
     glDeleteFramebuffers(1, &fbo);
     glDeleteTextures(1, &source);
     glDeleteTextures(1, &dest);
+    BindTexture(kUnitScene, (GLuint)scene);
     bool roundsDown = written[0] < 0.5f + 0.5f / 128.0f;
     SPDLOG_INFO("PostFx: float target writes {} ({} for {})", roundsDown ? "round down" : "round to nearest",
                 written[0], value);

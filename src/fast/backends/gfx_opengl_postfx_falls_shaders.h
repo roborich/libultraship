@@ -455,9 +455,8 @@ void main() {
 )";
 
 // How damp a waterfall's spray keeps what lies around it: soaked beside where it lands, drying with distance and
-// height, and wet up the rock it runs down. Read by what decides how wet
-// surfaces are (kSurfaceWetness). MAX_IMPACTS (kPostFxMaxFallImpacts) is defined
-// for every shader.
+// height, and wet up the rock it runs down. Read by what decides how wet surfaces are (kSurfaceWetness). MAX_IMPACTS
+// (kPostFxMaxFallImpacts) is defined for every shader.
 static const char* kFallDamp = R"(
 uniform int uFallCount;
 uniform vec4 uFallLine[MAX_IMPACTS];   // Where each lands: x and z of both ends

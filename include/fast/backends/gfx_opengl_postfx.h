@@ -361,7 +361,7 @@ class PostFxOGL final : public PostFxBackend {
     void DrawFallMist(const PostFxFrame& frame, const FallImpacts& impacts, GLuint fog);
     // Grass and moss grown from the ground map, in gfx_opengl_postfx_grass.cpp
     bool EnsureGroundTargets();
-    bool DrawGrassCorners(const PostFxFrame& frame);
+    void DrawGrassCorners(const PostFxFrame& frame);
     bool UpdateGroundMap(const PostFxFrame& frame);
     bool HoldsGround(const PostFxFrame& frame) const;
     bool HoldsGroundShape(const PostFxFrame& frame) const;
@@ -710,14 +710,11 @@ class PostFxOGL final : public PostFxBackend {
     float mLeafRoom = 0.0f; // The room the maps were made for, 0 where there are none
     bool mGroundMapValid = false;
     bool mCornerMapValid = false; // mCornerMap was drawn with the ground map, for grass rounding the tops of walls
-    uint32_t mGroundMapFloorsVersion = 0; // The grass floors the map was drawn with
-    float mGroundMapCenter[3] = {};
-    float mGroundMapHalfSize = 0.0f;
-    // What the ground map was last drawn from. It is kept until any of it changes.
+    // Where the ground map lies and what it was last drawn from. It is kept until any of it changes.
     struct GroundMapKey {
         std::array<float, 3> center = {};
         float halfSize = 0.0f;
-        uint32_t floorsVersion = 0;
+        uint32_t floorsVersion = 0; // Of the grass floors
         bool mossForGrass = false;
         bool mossSurfaceColor = false;
         bool operator==(const GroundMapKey&) const = default;

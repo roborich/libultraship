@@ -105,8 +105,8 @@ float ShoreHeight(vec3 pos, float waterHeight, float surfaceY) {
     return max(waterHeight, 0.0) + ShoreDistance(pos, surfaceY) * (SHORE_DAMP + SHORE_NOISE) / SHORE_REACH;
 }
 
-// What lies under water is soaked through, and the water's banks stay damp a little way up, in any weather. Rain adds its
-// own, and so does what a waterfall's spray reaches, with a film of water on the ground beside it. under is how far
+// What lies under water is soaked through, and the water's banks stay damp a little way up, in any weather. Rain adds
+// its own, and so does what a waterfall's spray reaches, with a film of water on the ground beside it. under is how far
 // beneath the water's level the surface lies, up to 1 for wholly: ground level with the water, which rounding puts over
 // or under it from one view to the next, eases from one to the other.
 Wetness WetnessAt(sampler2D depthTex, ivec2 p, vec4 pos, out float under) {

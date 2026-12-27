@@ -351,8 +351,8 @@ PostFxOGL::PlacedPlant PostFxOGL::WallGrassPlant(const PostFxSettings& s) {
 // current.
 void PostFxOGL::SetWallGrassUniforms(Program& p, const PostFxFrame& frame) {
     const bool ground = GroundMapCurrent(frame);
-    glUniform3fv(p.Loc("uMapCenter"), 1, mGroundMapCenter);
-    glUniform1f(p.Loc("uMapHalfSize"), mGroundMapHalfSize);
+    glUniform3fv(p.Loc("uMapCenter"), 1, mGroundMapKey.center.data());
+    glUniform1f(p.Loc("uMapHalfSize"), mGroundMapKey.halfSize);
     glUniform1f(p.Loc("uHasGroundMap"), ground ? 1.0f : 0.0f);
     BindTexture(kUnitGroundData, ground ? mGroundMap.colors[1].id : 0);
     SetGrassBladeUniforms(p, frame.params->settings);

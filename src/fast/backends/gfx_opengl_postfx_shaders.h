@@ -1005,7 +1005,8 @@ uniform vec3 uLightningLight; // Color of the strike at its current brightness
 uniform float uFloatTarget; // The target holds light brighter than white
 
 layout(location = 0) out vec4 fragColor;
-// r = share of the surface's light, without the fog, that reflections leave on top: highlights and glow; g = caustics left to the water's surface
+// r = share of the surface's light, without the fog, that reflections leave on top: highlights and glow; g = caustics
+// left to the water's surface
 layout(location = 1) out vec4 outKept;
 layout(location = 2) out vec4 outWet; // r = wet, g = film, b = puddle, for the reflections on them
 
@@ -1400,7 +1401,8 @@ void main() {
     float aoTerm = mix(1.0, l.ao, uAoStrength) * MappedAo(g);
     // A polished metal has little diffuse color of its own; reflections stand in for it
     float diffuse = s.mat.metal ? mix(1.0, METAL_DIFFUSE, s.mat.smoothness) : 1.0;
-    // The parts that glow keep their own color, whatever light reaches them and however wet they are; highlights still land on top
+    // The parts that glow keep their own color, whatever light reaches them and however wet they are; highlights still
+    // land on top
     float glow = s.mat.emission;
     vec3 base = mix(color * lit * aoTerm * diffuse, dry, glow);
     vec3 specular = vec3(0.0);
@@ -1840,8 +1842,8 @@ Surface SurfaceAt(ivec2 p, vec4 pos, GBufferTexel g, vec3 color) {
     s.pos = pos.xyz;
     s.n = ReconstructNormal(uOpaqueDepth, p, pos);
     s.mapped = MappedNormal(g, s.n);
-    s.mat = MaterialFrom(g, p, color);
     s.fogKeep = 1.0 - FogFactor(pos.xyz);
+    s.mat = MaterialFrom(g, p, color - FogPart(color, 1.0 - s.fogKeep)); // Metals take their hue from it
     return s;
 }
 
@@ -1912,8 +1914,9 @@ vec3 Reflect(vec3 color, Reflection r, vec3 traced, float hit, float fogKeep) {
     return color * (1.0 - r.amount * (1.0 - r.keep)) + seen * r.amount;
 }
 
-// Whether the ground at p is under water, whose surface reflects over it in its place. Ground level with the water, which rounding puts over or under it from one
-// view to the next, is only where the surface is drawn over it, and a shore like any other elsewhere.
+// Whether the ground at p is under water, whose surface reflects over it in its place. Ground level with the water,
+// which rounding puts over or under it from one view to the next, is only where the surface is drawn over it, and a
+// shore like any other elsewhere.
 bool IsSubmerged(ivec2 p, float waterHeight) {
     return waterHeight < -SHORE_DIP || (waterHeight < 0.0 && DepthDrawnOver(p));
 }
@@ -1956,7 +1959,7 @@ float ShownThroughFalls(ivec2 p) {
 }
 
 // How wet the opaque stage found the surface at p, which it darkened for that already
-Wetness WetnessAt(ivec2 p) {
+Wetness KeptWetness(ivec2 p) {
     if (uWetOn < 0.5) {
         return Dry();
     }
@@ -1967,7 +1970,7 @@ Wetness WetnessAt(ivec2 p) {
 // Material maps and the water on wet surfaces reflect
 vec3 ApplySurface(vec3 color, ivec2 p, vec3 viewDir) {
     GBufferTexel g = GBufferAt(p);
-    Wetness w = WetnessAt(p);
+    Wetness w = KeptWetness(p);
     bool reflects = uMaterialsOn > 0.5 && g.material.a > 0.0 && g.material.r > MIN_SMOOTHNESS;
     if (w.wet <= 0.002 && !reflects && uDebugView != DEBUG_WETNESS) {
         return color;
