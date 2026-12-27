@@ -385,12 +385,12 @@ vec3 Reflection(vec3 hitPos, vec3 dir, vec3 n, float amount) {
 
 // The water's own color, scattered back from within it: lighter on slopes turned toward the light and toward the crests,
 // darker in the troughs, and lit through the crests by a sun ahead of the view. Without a sun the light falls from a
-// fixed side.
+// fixed side. Darkness dims it as it does the surfaces around it.
 vec3 WaterBody(vec3 n, float height, vec3 dir, float sunVis) {
     vec2 side = uHasSun > 0.5 && length(uLightDir.xz) > 0.01 ? normalize(uLightDir.xz) : vec2(0.6, 0.8);
     vec3 l = normalize(vec3(side.x, 0.8, side.y));
     float crest = height / max(uCrest, 1e-3);
-    vec3 body = WaterTint() * max(1.0 + (dot(n, l) - l.y) * WAVE_SHADE + crest * CREST_GLOW, 0.2);
+    vec3 body = WaterTint() * DarknessKept() * max(1.0 + (dot(n, l) - l.y) * WAVE_SHADE + crest * CREST_GLOW, 0.2);
     if (uHasSun > 0.5 && uLightDir.y > 0.0 && length(dir.xz) > 1e-3) {
         float ahead = max(dot(normalize(dir.xz), side), 0.0);
         float through = ahead * ahead * ahead * clamp(crest, 0.0, 1.0) * sunVis;
@@ -539,7 +539,7 @@ void main() {
     color *= max(1.0 + caustics, 0.0);
     if (uGameTexture > 0.0) {
         vec4 game = GameTexture(PlaneUvHere(), hitPos.xz);
-        color = mix(color, game.rgb, game.a * uGameTexture);
+        color = mix(color, game.rgb * DarknessKept(), game.a * uGameTexture);
     }
 
     float wet = 1.0; // White water breaks up what the water mirrors
