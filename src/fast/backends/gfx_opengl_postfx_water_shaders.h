@@ -206,7 +206,6 @@ uniform float uShortestWave; // World units of the shortest wave shown in full, 
 uniform float uCrest;        // World units the highest crest would rise above the water's rest
 uniform float uGameTexture;  // How much of the game's own water texture shows over the surface
 uniform float uFogOn;
-uniform float uWetOn; // Wet Surfaces soak the ground under the water
 uniform sampler2D uKept; // g: the caustics the lit opaque world left to the surface
 
 // The waves: sharp-crested (the exponent of a sine), each shorter and lower than the one before. They tilt and shade
@@ -307,17 +306,6 @@ struct Beneath {
     bool sky;
 };
 
-// The ground at q, which the ray meets, soaked through like ground under water where the surface isn't drawn over it
-// (ApplySubmerged). What a bent view finds above the water's level, past its edge, stays dry.
-vec3 SoakedGround(ivec2 q, ViewRay ray) {
-    vec3 color = texelFetch(uSceneColor, q, 0).rgb;
-    vec3 pos = uEye + ray.dir * ray.dist;
-    if (uWetOn < 0.5 || ray.dist >= NO_SURFACE || pos.y >= vWorld.y) {
-        return color;
-    }
-    return SoakedUnderWater(color, GBufferAt(q), q, pos);
-}
-
 // How far the view travels through the water is taken from the depth where the view meets the ground, the same from
 // every angle, so the water's edge holds still as the view turns. A view along the surface would otherwise see deep
 // water where a view down onto it sees none. The depth is measured straight on: a bent view can land on nearer ground,
@@ -333,7 +321,7 @@ Beneath SeenBeneath(vec3 n, float hitDist, float groundDist, float depth) {
     }
     ivec2 q = ClampPixel(ivec2(bent));
     Beneath b;
-    b.color = SoakedGround(q, ray);
+    b.color = texelFetch(uSceneColor, q, 0).rgb;
     b.through = max(depth, 0.0) * VIEW_SLANT;
     b.sky = groundDist >= NO_SURFACE;
     b.pixel = q;

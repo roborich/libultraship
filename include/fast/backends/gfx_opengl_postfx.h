@@ -351,6 +351,7 @@ class PostFxOGL final : public PostFxBackend {
     void DrawSpecks(const PostFxFrame& frame, float amount, const Target& dest);
     // Waterfalls, in gfx_opengl_postfx_falls.cpp
     void SetFallDampUniforms(Program& p, const PostFxFrame& frame);
+    void SetWetnessUniforms(Program& p, const PostFxFrame& frame, bool on);
     void SetImpactUniforms(Program& p, const FallImpacts& impacts);
     void EnsureFallBuffers();
     void DrawFallBatches(const PostFxFrame& frame, const PostFxFallRun& run);
@@ -549,8 +550,10 @@ class PostFxOGL final : public PostFxBackend {
     Target mWorldScene;  // color + depth copy at the world stage
     // Half resolution MRT: lightning, sun and depth, bounce and AO, point light shadows, and window light while any
     Target mLighting;
-    Target mLit;             // The lit opaque world, and the share of its light that reflections leave on top
+    // The lit opaque world, the share of its light that reflections leave on top, and how wet it is while any of it is
+    Target mLit;
     bool mKeptValid = false; // mLit's share is from this frame
+    bool mWetValid = false;  // ...and how wet its surfaces are
     // The opaque composite drew this frame into mLit, which holds the caustics seen through the water from above
     bool mCausticsHanded = false;
     bool mFloatLight = false;   // The game framebuffer holds this frame's lit world, unclipped

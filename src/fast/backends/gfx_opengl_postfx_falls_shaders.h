@@ -455,8 +455,8 @@ void main() {
 )";
 
 // How damp a waterfall's spray keeps what lies around it: soaked beside where it lands, drying with distance and
-// height, and wet up the rock it runs down. Read by the opaque world as it is lit
-// (kOpaqueCompositeFs) and by the world stage's wet surfaces (kWorldFs). MAX_IMPACTS (kPostFxMaxFallImpacts) is defined
+// height, and wet up the rock it runs down. Read by what decides how wet
+// surfaces are (kSurfaceWetness). MAX_IMPACTS (kPostFxMaxFallImpacts) is defined
 // for every shader.
 static const char* kFallDamp = R"(
 uniform int uFallCount;

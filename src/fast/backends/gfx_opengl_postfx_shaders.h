@@ -750,27 +750,19 @@ struct Wetness {
     float wet;    // Soaked
     float film;   // Thin water over uneven ground
     float puddle; // Level, rippling water
-    float soaked; // Of wet, the share the opaque world was already darkened for as it was lit
 };
 
 Wetness Dry() {
-    return Wetness(0.0, 0.0, 0.0, 0.0);
+    return Wetness(0.0, 0.0, 0.0);
 }
 
 // Soaked surfaces are darker and a little richer, standing water darker still. With a material map, porous surfaces
 // soak up more and darken further, while dense ones stay lighter and metals, which can't soak, don't darken.
 vec3 Soak(vec3 color, Material mat, Wetness w) {
     float soaked = !mat.valid ? 0.6 : mat.metal ? 1.0 : mix(0.9, 0.45, mat.porosity);
-    float wet = max(w.wet - w.soaked, 0.0);
-    vec3 result = color * mix(1.0, soaked, wet) * mix(1.0, 0.85, w.film) * mix(1.0, 0.75, w.puddle);
+    vec3 result = color * mix(1.0, soaked, w.wet) * mix(1.0, 0.85, w.film) * mix(1.0, 0.75, w.puddle);
     float richer = mat.metal ? 0.0 : 0.2;
-    return max(mix(vec3(Luma(result)), result, 1.0 + richer * wet), 0.0);
-}
-
-// The opaque surface at p, at pos under water, soaked through. It fades into the game's fog as the geometry does.
-vec3 SoakedUnderWater(vec3 color, GBufferTexel g, ivec2 p, vec3 pos) {
-    vec3 soaked = Soak(color, MaterialFrom(g, p, color), Wetness(1.0, 0.0, 0.0, 0.0));
-    return mix(color, soaked, 1.0 - FogFactor(pos));
+    return max(mix(vec3(Luma(result)), result, 1.0 + richer * w.wet), 0.0);
 }
 
 // GGX reflectance toward v of light arriving along l, with Schlick fresnel and Smith visibility. The light's own
@@ -1000,12 +992,12 @@ uniform float uPointGain;     // How much more local lights stand out in this sc
 uniform int uPointSlot[MAX_POINT_LIGHTS]; // Row in uPointShadowTex's channels, -1 without a shadow
 uniform bool uAnyPointShadow;             // Some light has a row in uPointShadowTex
 uniform vec3 uLightningLight; // Color of the strike at its current brightness
-uniform vec3 uLightningDir;
 uniform float uFloatTarget; // The target holds light brighter than white
 
 layout(location = 0) out vec4 fragColor;
 // r = share of the light that reflections leave on top: highlights and glow; g = caustics left to the water's surface
 layout(location = 1) out vec4 outKept;
+layout(location = 2) out vec4 outWet; // r = wet, g = film, b = puddle, for the reflections on them
 
 const float LIGHT_KNEE = 0.7;  // Where added light starts easing into white
 const float WET_ROUGHNESS = 0.55; // Of a material's roughness, what is left of it soaked
@@ -1317,14 +1309,11 @@ vec3 LightSourcesView(vec3 lit, float depth, vec4 pos) {
 }
 #endif
 
-// What a waterfall's spray keeps damp darkens as rain darkens it, and its film of water evens out its highlights
-void SoakInSpray(inout vec3 color, inout Material mat, vec3 pos, float fogKeep) {
-    float damp = FallSprayAt(pos).damp * fogKeep;
-    if (damp <= 0.0 || WaterHeightAt(pos) < 0.0) {
-        return;
-    }
-    color = Soak(color, mat, Wetness(damp, 0.0, 0.0, 0.0));
-    mat.alpha *= mix(1.0, WET_ROUGHNESS, damp);
+// Soaks the surface's own color, and evens out its highlights with the film of water it is damp with, but not where it
+// lies under water
+void SoakSurface(inout vec3 color, inout Material mat, Wetness w, float under, float fogKeep) {
+    color = mix(color, Soak(color, mat, w), fogKeep);
+    mat.alpha *= mix(1.0, WET_ROUGHNESS, w.wet * (1.0 - under) * fogKeep);
 }
 
 // The opaque world as seen from under water, where it lies in the water the eye is in. What lies past the water's
@@ -1342,6 +1331,7 @@ void main() {
     vec3 color = texelFetch(uSceneColor, p, 0).rgb;
     float depth = texelFetch(uSceneDepth, p, 0).r;
     outKept = vec4(0.0, CausticToKept(0.0), 0.0, 0.0);
+    outWet = vec4(0.0);
     if (OutsideViewport(gl_FragCoord.xy)) {
         fragColor = vec4(color, 1.0);
         return;
@@ -1366,7 +1356,13 @@ void main() {
     GBufferTexel g = GBufferAt(p);
     bool windowLit = any(greaterThan(l.window, vec4(0.0)));
     Surface s = SurfaceAt(p, pos, g, color, uPointCount > 0 || l.lightning > 0.0 || windowLit);
-    SoakInSpray(color, s.mat, pos.xyz, fogKeep);
+    vec3 dry = color;
+    if (uWetOn > 0.5 && !IsSky(depth)) {
+        float under;
+        Wetness w = WetnessAt(uSceneDepth, p, pos, under);
+        SoakSurface(color, s.mat, w, under, fogKeep);
+        outWet = vec4(w.wet, w.film, w.puddle, 0.0);
+    }
     if (s.bumpy) {
         // Ambient light comes mostly from the sky above, so bumps facing up catch more of it; direct sun follows its
         // direction instead
@@ -1393,9 +1389,9 @@ void main() {
     float aoTerm = mix(1.0, l.ao, uAoStrength * fogKeep) * mix(1.0, MappedAo(g), fogKeep);
     // A polished metal has little diffuse color of its own; reflections stand in for it
     float diffuse = s.mat.metal ? mix(1.0, METAL_DIFFUSE, s.mat.smoothness * fogKeep) : 1.0;
-    // The parts that glow keep their own color, whatever light reaches them; highlights still land on top
+    // The parts that glow keep their own color, whatever light reaches them and however wet they are; highlights still land on top
     float glow = s.mat.emission;
-    vec3 base = mix(color * lit * aoTerm * diffuse, color, glow);
+    vec3 base = mix(color * lit * aoTerm * diffuse, dry, glow);
     vec3 specular = vec3(0.0);
     if (s.mat.valid) {
         specular = (SunSpecular(s, l) + local.specular) * uSpecularStrength * aoTerm * fogKeep;
@@ -1408,7 +1404,7 @@ void main() {
     vec3 indirect = l.bounce * (color + 0.05) * uBounceStrength + Subsurface(color, s.mat, l, s.v) * aoTerm;
     indirect *= fogKeep * (1.0 - glow);
     result += indirect;
-    float kept = Luma(color * glow + specular) / max(Luma(base + added + indirect), 1e-4);
+    float kept = Luma(dry * glow + specular) / max(Luma(base + added + indirect), 1e-4);
     outKept = vec4(clamp(kept, 0.0, 1.0), CausticToKept(handedCaustic), 0.0, 0.0);
     if (uDebugView == DEBUG_NONE) {
         result = InWaterSeen(result, depth);
@@ -1619,6 +1615,7 @@ vec3 ThroughWater(vec3 color, vec3 dir, float dist) {
 }
 
 const float NO_WATER = 1e6;
+const float SHORE_DIP = 1.0;      // Ground less far under the water's level than this may be level with it
 const float SHORE_SIDEWAYS = 0.5; // Past a water box's edge, the height each unit out counts as
 
 // How far above the water a point lies, negative under it. Past a water box's edge the distance out counts as height
@@ -1789,28 +1786,13 @@ uniform float uKeptValid;
 uniform float uFogOn;
 uniform float uInlineHalo; // Halos drawn here when there is no fog pass to carry them
 uniform float uMaterialsOn;
+uniform sampler2D uWet; // How wet the opaque stage found and darkened each surface: r = wet, g = film, b = puddle
 uniform float uWetOn;
-uniform float uWetness;
-uniform float uPuddleAmount;
 
 out vec4 fragColor;
 
 const int SURFACE_TRACE_STEPS = 28;
 const float MIN_TRACED_REFLECTION = 0.08; // Fainter reflections only show the sky
-const float WATER_EDGE = 0.06;            // Of a relief's height, how far water takes to cover the ground
-const float PUDDLE_SHORE = 0.05;          // Of standing water, how far before a puddle it rises through a relief
-const float SHORE_DAMP = 16.0;            // How far above the water its banks stay damp
-const float SHORE_FLOOD = 5.0;            // In rain, how far above it the water stands in pools along the edge
-const float SHORE_REACH = 70.0;           // ...and how far from it across the ground
-const float SHORE_DIP = 1.0;              // Ground less far under the water's level than this may be level with it
-const float SHORE_NOISE = 3.0;            // How far the shore's edge wanders up and down
-
-// How much water stands on the ground here, fixed in the world: broad pools with finer patches through them
-float StandingWater(vec2 xz) {
-    vec2 p = xz / 320.0;
-    float broad = ValueNoise(p) * 0.6 + ValueNoise(p * 2.3 + 17.0) * 0.3 + ValueNoise(p * 5.1 + 3.0) * 0.1;
-    return broad * 0.8 + ValueNoise(xz / 45.0 + 9.0) * 0.2;
-}
 
 // Uneven ground under a thin film of water, so its reflection breaks up instead of mirroring
 vec2 FilmSlope(vec2 xz) {
@@ -1825,8 +1807,6 @@ struct Surface {
     vec3 n;      // Without the normal map
     vec3 mapped; // With it
     Material mat;
-    float ground;  // Height within the normal map's relief, from 0 at its deepest to 1 at its top or without one
-    float gapLine; // Of the relief, the height its gaps lie under
     float fogKeep;
 };
 
@@ -1846,9 +1826,6 @@ Surface SurfaceAt(ivec2 p, vec4 pos, GBufferTexel g, vec3 color) {
     s.n = ReconstructNormal(uOpaqueDepth, p, pos);
     s.mapped = MappedNormal(g, s.n);
     s.mat = MaterialFrom(g, p, color);
-    vec2 relief = ReliefAt(p);
-    s.ground = 1.0 - relief.x;
-    s.gapLine = relief.y;
     s.fogKeep = 1.0 - FogFactor(pos.xyz);
     return s;
 }
@@ -1893,98 +1870,6 @@ Reflection MaterialReflection(Surface s, vec3 color, vec3 viewDir, float kept) {
     return r;
 }
 
-// How far under water standing at `level` the ground is, both as heights within the surface's relief, eased in
-// over the water's edge
-float Submerged(float level, float ground) {
-    return clamp((level - ground) / WATER_EDGE, 0.0, 1.0);
-}
-
-// Rain soaks surfaces open to the sky. Where water stands on the ground it reflects: a thin, uneven film around the
-// edges and rippling puddles in the deepest spots, which with a normal map's heights are its low points. Fewer
-// puddles shrink both into scattered patches. Along the water's edge it pools as the ground nears the water.
-Wetness RainWetness(Surface s, float shoreHeight, float noise) {
-    // Rain is tested from well above the surface, so people and other low things don't leave dry spots under them;
-    // roofs and awnings are higher. Covered ground still stays half damp from splashes.
-    float exposure =
-        uRainMapValid > 0.5 ? SkyVisibility(0, s.pos + s.n * 6.0 + vec3(0.0, 150.0, 0.0), 2.5, noise) : 1.0;
-    Wetness w = Dry();
-    w.wet = uWetness * mix(0.5, 1.0, exposure) * mix(0.25, 1.0, smoothstep(-0.2, 0.9, s.n.y));
-    // Water only stands on ground that is close to level
-    if (s.n.y > 0.6) {
-        float flood = 1.0 - smoothstep(0.0, SHORE_FLOOD, shoreHeight);
-        float water = max(StandingWater(s.pos.xz), flood);
-        float puddleStart = mix(0.85, 0.45, uPuddleAmount);
-        float filmStart = puddleStart - mix(0.06, 0.22, uPuddleAmount);
-        float soak = exposure * smoothstep(0.4, 1.0, uWetness);
-        // A normal map's gaps fill first, soon after rain starts, and dry last. Like puddles, they hold more water
-        // where it stands: just their deepest spots away from it, filling as puddles near, until along a puddle's
-        // shore the water rises out of them and over the top of the relief where the puddle is.
-        float shoreStart = puddleStart - PUDDLE_SHORE;
-        // Finer patches break the gaps' water up, so some stretches away from puddles hold a little too
-        float gapWater = water + (ValueNoise(s.pos.xz / 24.0 + 31.0) - 0.5) * 0.12;
-        float gapFill = smoothstep(shoreStart - mix(0.06, 0.18, uPuddleAmount), shoreStart, gapWater);
-        float gaps = s.gapLine * gapFill * exposure * smoothstep(0.2, 0.6, uWetness) * smoothstep(0.75, 0.95, s.n.y);
-        float pool = smoothstep(shoreStart, puddleStart, water) +
-                     WATER_EDGE * smoothstep(puddleStart, puddleStart + 0.04, water);
-        w.puddle = max(Submerged(pool, s.ground) * smoothstep(0.96, 0.995, s.n.y) * soak, Submerged(gaps, s.ground));
-        w.film = smoothstep(filmStart, puddleStart, water) * smoothstep(0.6, 0.95, s.n.y) * soak;
-    }
-    return w;
-}
-
-// How far across the ground from pos open water starts, SHORE_REACH if none is that near. Water boxes run on under the
-// land, so standing just over one's surface doesn't make a shore: the ground has to dip SHORE_DIP below it, as some of
-// it lies level with it. Heights here are told from there.
-float ShoreDistance(vec3 pos, float surfaceY) {
-    if (uTerrainOn < 0.5) {
-        return 0.0;
-    }
-    const int DIRECTIONS = 8;
-    const int STEPS = 3;
-    float bed = surfaceY - SHORE_DIP;
-    float here = max(pos.y - bed, 0.0);
-    float best = SHORE_REACH;
-    for (int i = 0; i < DIRECTIONS; i++) {
-        float angle = (float(i) + 0.5) * 2.0 * PI / float(DIRECTIONS);
-        vec2 dir = vec2(cos(angle), sin(angle));
-        float before = here;
-        for (int j = 1; j <= STEPS; j++) {
-            float height = TerrainAt(pos.xz + dir * SHORE_REACH * float(j) / float(STEPS)).y - bed;
-            if (height < 0.0) {
-                // Between the two steps, where the ground dips
-                float crossing = float(j - 1) + before / max(before - height, 1e-3);
-                best = min(best, crossing * SHORE_REACH / float(STEPS));
-                break;
-            }
-            before = height;
-        }
-    }
-    return best;
-}
-
-// The height over the water that tells how wet a point is: it dries as fast with distance from open water as with
-// height over it
-float ShoreHeight(vec3 pos, float waterHeight, float surfaceY) {
-    if (waterHeight > SHORE_DAMP + SHORE_NOISE) {
-        return waterHeight;
-    }
-    return max(waterHeight, 0.0) + ShoreDistance(pos, surfaceY) * (SHORE_DAMP + SHORE_NOISE) / SHORE_REACH;
-}
-
-// The water's banks stay damp a little way up, in any weather. Rain adds its own.
-// So does what a waterfall's spray reaches, with a film of water on the ground beside it. The opaque world is darkened
-// for the spray before the falls are drawn over it (SoakInSpray), as they would darken with it here.
-Wetness WetnessAt(Surface s, float waterHeight, float surfaceY, FallSpray spray, float noise) {
-    // An uneven edge, so the damp doesn't end in a level line
-    float shoreHeight = ShoreHeight(s.pos, waterHeight, surfaceY);
-    shoreHeight += (ValueNoise(s.pos.xz / 40.0 + 57.0) * 2.0 - 1.0) * SHORE_NOISE;
-    Wetness w = uWetness > 0.0 ? RainWetness(s, shoreHeight, noise) : Dry();
-    w.soaked = waterHeight < 0.0 ? 0.0 : spray.damp; // It leaves ground under the water's level to this
-    w.wet = max(max(w.wet, spray.damp), 1.0 - smoothstep(0.0, SHORE_DAMP, shoreHeight));
-    w.film = max(w.film, spray.film * smoothstep(0.6, 0.95, s.n.y));
-    return w;
-}
-
 // The water on a wet surface mirrors the scene. Puddles lie level and ripple; the film follows the bumps of the
 // ground beneath it. Merely damp surfaces keep only a faint glancing sheen, stronger on dense materials.
 Reflection WetReflection(Surface s, Wetness w, vec3 viewDir) {
@@ -2011,17 +1896,7 @@ vec3 Reflect(vec3 color, Reflection r, vec3 traced, float hit) {
     return color * (1.0 - r.amount * (1.0 - r.keep)) + seen * r.amount;
 }
 
-// Ground under water shows no reflections of its own, since the water's surface reflects over it. Wet surfaces soak
-// it through. Where the surface is drawn over it, even as thin as along its edge, the surface soaked what it shows of
-// it (kWaterFs).
-vec3 ApplySubmerged(vec3 color, ivec2 p, GBufferTexel g, vec3 pos) {
-    if (uDebugView == DEBUG_WETNESS) {
-        return vec3(1.0, 0.0, 0.0);
-    }
-    return uWetOn > 0.5 && !DepthDrawnOver(p) ? SoakedUnderWater(color, g, p, pos) : color;
-}
-
-// Whether the ground at p is under water. Ground level with the water, which rounding puts over or under it from one
+// Whether the ground at p is under water, whose surface reflects over it in its place. Ground level with the water, which rounding puts over or under it from one
 // view to the next, is only where the surface is drawn over it, and a shore like any other elsewhere.
 bool IsSubmerged(ivec2 p, float waterHeight) {
     return waterHeight < -SHORE_DIP || (waterHeight < 0.0 && DepthDrawnOver(p));
@@ -2052,7 +1927,7 @@ vec3 ApplyReflections(vec3 color, ivec2 p, Surface s, Wetness w, vec3 viewDir) {
 
     vec3 result = Reflect(color, material, traced, material.trace ? hit : 0.0);
     if (w.wet > 0.002) {
-        result = Reflect(Soak(result, s.mat, w), water, traced, water.trace ? hit : 0.0);
+        result = Reflect(result, water, traced, water.trace ? hit : 0.0);
     }
     return mix(color, result, s.fogKeep);
 }
@@ -2062,38 +1937,34 @@ float ShownThroughFalls(ivec2 p) {
     return uShownValid > 0.5 ? texelFetch(uFrontDepth, p, 0).g : 1.0;
 }
 
-// Only material maps, rain, and water over or near the ground change a surface. Without rain, only ground under or
-// near water, or in the thick of a waterfall's spray, is wet; what is merely damp from it was darkened as it was lit.
-vec3 ApplySurface(vec3 color, ivec2 p, vec3 viewDir, float noise) {
+// How wet the opaque stage found the surface at p, which it darkened for that already
+Wetness WetnessAt(ivec2 p) {
+    if (uWetOn < 0.5) {
+        return Dry();
+    }
+    vec3 w = texelFetch(uWet, p, 0).rgb;
+    return Wetness(w.r, w.g, w.b);
+}
+
+// Material maps and the water on wet surfaces reflect
+vec3 ApplySurface(vec3 color, ivec2 p, vec3 viewDir) {
     GBufferTexel g = GBufferAt(p);
-    if (uWetOn < 0.5 && g.material.a <= 0.0) {
+    Wetness w = WetnessAt(p);
+    if (w.wet <= 0.002 && g.material.a <= 0.0 && uDebugView != DEBUG_WETNESS) {
         return color;
     }
     float depth = texelFetch(uOpaqueDepth, p, 0).r;
-    if (IsSky(depth)) {
+    vec4 pos = UnprojectDepth(vec2(p) + 0.5, FiniteDepth(depth));
+    if (IsSky(depth) || !SurfaceShows(p, pos)) {
         return uDebugView == DEBUG_WETNESS ? vec3(0.0) : color;
     }
-    vec4 pos = UnprojectDepth(vec2(p) + 0.5, depth);
-    float surfaceY;
-    float waterHeight = WaterHeightAt(pos.xyz, surfaceY);
-    FallSpray spray = FallSprayAt(pos.xyz);
-    bool wetting = uWetOn > 0.5 && (uWetness > 0.0 || spray.film > 0.0 || uDebugView == DEBUG_WETNESS ||
-                                    waterHeight < SHORE_DAMP + SHORE_NOISE);
-    if (!wetting && g.material.a <= 0.0) {
-        return color;
-    }
-    if (!SurfaceShows(p, pos)) {
-        return uDebugView == DEBUG_WETNESS ? vec3(0.0) : color;
-    }
-    if (IsSubmerged(p, waterHeight)) {
-        return ApplySubmerged(color, p, g, pos.xyz);
-    }
-    Surface s = SurfaceAt(p, pos, g, color);
-    Wetness w = wetting ? WetnessAt(s, waterHeight, surfaceY, spray, noise) : Dry();
     if (uDebugView == DEBUG_WETNESS) {
         return vec3(w.wet, w.puddle, w.film);
     }
-    return ApplyReflections(color, p, s, w, viewDir);
+    if (IsSubmerged(p, WaterHeightAt(pos.xyz))) {
+        return color;
+    }
+    return ApplyReflections(color, p, SurfaceAt(p, pos, g, color), w, viewDir);
 }
 
 // Depth-aware upsample of the half resolution fog or mist, so it doesn't bleed across silhouettes. Both measured to the
@@ -2128,11 +1999,10 @@ void main() {
         return;
     }
     ViewRay ray = RayThrough(vec2(p) + 0.5, texelFetch(uOpaqueDepth, p, 0).r);
-    float noise = FrameNoise(gl_FragCoord.xy);
 
     if (uMaterialsOn > 0.5 || uWetOn > 0.5) {
         float shown = ShownThroughFalls(p);
-        color = shown > 0.01 ? mix(color, ApplySurface(color, p, ray.dir, noise), shown) : color;
+        color = shown > 0.01 ? mix(color, ApplySurface(color, p, ray.dir), shown) : color;
     }
     if (uFogOn > 0.5) {
         vec4 fog = Upsampled(uFogTex, p);
