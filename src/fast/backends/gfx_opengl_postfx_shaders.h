@@ -2123,25 +2123,12 @@ void main() {
 }
 )";
 
-// World stage, final pass: bloom, grading, vignette, written back into the game framebuffer
-static const char* kFinalFs = R"(
-uniform sampler2D uSceneColor;
-uniform sampler2D uBloom;
-uniform float uBloomOn;
-uniform float uBloomStrength;
-uniform float uGradingOn;
-uniform float uExposure;
-uniform float uContrast;
-uniform float uSaturation;
-uniform float uWarmth;
-uniform float uVignetteOn;
-uniform float uVignetteStrength;
-uniform float uHighlightKnee; // Where the image starts easing into white, 0 when it can't pass white
-uniform float uFloatTarget;   // The target is R11F_G11F_B10F
-uniform float uRoundsDown;    // The GPU rounds down when it writes that format
-uniform sampler2D uShadowRaw;
-
-out vec4 fragColor;
+// The image as each of the last passes writes it. Only the one drawing into the game framebuffer dithers, so that
+// FXAA and sharpening work on the image without its noise.
+static const char* kPreludeOutput = R"(
+uniform float uLastPass;    // The target is the game framebuffer
+uniform float uFloatTarget; // ...which is R11F_G11F_B10F
+uniform float uRoundsDown;  // The GPU rounds down when it writes that format
 
 // R11F_G11F_B10F's step at each channel's value: 6 mantissa bits for red and green, 5 for blue
 vec3 FloatStep(vec3 c) {
@@ -2159,6 +2146,29 @@ vec3 Dither(vec3 c, float noise) {
     }
     return c + (noise - 0.5) * step + lost;
 }
+
+vec3 Output(vec3 c) {
+    return uLastPass > 0.5 ? Dither(c, Hash12(gl_FragCoord.xy + float(uFrame % 64))) : c;
+}
+)";
+
+// World stage, final pass: bloom, grading, vignette, written back into the game framebuffer
+static const char* kFinalFs = R"(
+uniform sampler2D uSceneColor;
+uniform sampler2D uBloom;
+uniform float uBloomOn;
+uniform float uBloomStrength;
+uniform float uGradingOn;
+uniform float uExposure;
+uniform float uContrast;
+uniform float uSaturation;
+uniform float uWarmth;
+uniform float uVignetteOn;
+uniform float uVignetteStrength;
+uniform float uHighlightKnee; // Where the image starts easing into white, 0 when it can't pass white
+uniform sampler2D uShadowRaw;
+
+out vec4 fragColor;
 
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
@@ -2199,7 +2209,7 @@ void main() {
         }
     }
 
-    fragColor = vec4(Dither(c, Hash12(gl_FragCoord.xy + float(uFrame % 64))), 1.0);
+    fragColor = vec4(Output(c), 1.0);
 }
 )";
 

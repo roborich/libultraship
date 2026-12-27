@@ -114,7 +114,8 @@ class PostFxOGL final : public PostFxBackend {
         kAir = 1 << 10,
         kFloors = 1 << 11, // Needs kCore, kWater and kTerrain
         kTerrain = 1 << 12,
-        kTrace = 1 << 13, // Needs kCore
+        kTrace = 1 << 13,  // Needs kCore
+        kOutput = 1 << 14, // Needs kCore
     };
 
     struct Program {
@@ -312,8 +313,9 @@ class PostFxOGL final : public PostFxBackend {
     GLuint SmoothFog(const PostFxFrame& frame);
     void KeepOpaqueImage(const FramebufferOGL& target);
     GLuint RunTaa(const PostFxFrame& frame, GLuint source);
-    void RunFxaa(const PostFxFrame& frame, GLuint source, GLuint fbo);
-    void RunSharpen(const PostFxFrame& frame, GLuint source, GLuint fbo);
+    void SetOutputUniforms(Program& p, const FramebufferOGL& target, GLuint fbo);
+    void RunFxaa(const FramebufferOGL& target, const PostFxFrame& frame, GLuint source, GLuint fbo);
+    void RunSharpen(const FramebufferOGL& target, const PostFxFrame& frame, GLuint source, GLuint fbo);
     bool FloatWritesRoundDown(GLenum format);
     bool MeasureFloatRounding(GLenum format);
     bool EnsureWorldTargets(const FramebufferOGL& target, const PostFxWorldPlan& plan);

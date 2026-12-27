@@ -153,17 +153,19 @@ GLuint PostFxOGL::RunTaa(const PostFxFrame& frame, GLuint source) {
     return history.write->Color().id;
 }
 
-void PostFxOGL::RunFxaa(const PostFxFrame& frame, GLuint source, GLuint fbo) {
+void PostFxOGL::RunFxaa(const FramebufferOGL& target, const PostFxFrame& frame, GLuint source, GLuint fbo) {
     Program& p = mFxaaProgram;
     BindTexture(kUnitScene, source);
     SetViewUniforms(p, frame);
+    SetOutputUniforms(p, target, fbo);
     DrawFullscreen(fbo, mWidth, mHeight);
 }
 
-void PostFxOGL::RunSharpen(const PostFxFrame& frame, GLuint source, GLuint fbo) {
+void PostFxOGL::RunSharpen(const FramebufferOGL& target, const PostFxFrame& frame, GLuint source, GLuint fbo) {
     Program& p = mSharpenProgram;
     BindTexture(kUnitScene, source);
     SetViewUniforms(p, frame);
+    SetOutputUniforms(p, target, fbo);
     glUniform1f(p.Loc("uSharpness"), std::clamp(frame.params->settings.sharpness, 0.0f, 1.0f));
     DrawFullscreen(fbo, mWidth, mHeight);
 }

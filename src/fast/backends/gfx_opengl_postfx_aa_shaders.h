@@ -469,10 +469,11 @@ float LumaAt(vec2 uv) {
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
     vec3 color = texelFetch(uSceneColor, p, 0).rgb;
-    fragColor = vec4(color, 1.0);
     if (OutsideViewport(gl_FragCoord.xy)) {
+        fragColor = vec4(color, 1.0);
         return;
     }
+    fragColor = vec4(Output(color), 1.0);
     vec2 texel = 1.0 / uTexSize;
     vec2 uv = gl_FragCoord.xy * texel;
 
@@ -543,7 +544,7 @@ void main() {
     float blend = max(edgeBlend, subpixel);
 
     vec2 offset = (isHorizontal ? vec2(0.0, stepLength) : vec2(stepLength, 0.0)) * blend;
-    fragColor = vec4(textureLod(uSceneColor, uv + offset, 0.0).rgb, 1.0);
+    fragColor = vec4(Output(textureLod(uSceneColor, uv + offset, 0.0).rgb), 1.0);
 }
 )";
 
@@ -587,7 +588,7 @@ void main() {
     vec3 amount = sqrt(clamp(min(lo, 2.0 - hi) / max(hi, vec3(1e-4)), 0.0, 1.0));
     vec3 weight = amount * (-1.0 / mix(SOFTEST, SHARPEST, uSharpness));
     vec3 result = (c + (n + s + e + w) * weight) / (1.0 + 4.0 * weight);
-    fragColor = vec4(max(result, 0.0), 1.0);
+    fragColor = vec4(Output(max(result, 0.0)), 1.0);
 }
 )";
 

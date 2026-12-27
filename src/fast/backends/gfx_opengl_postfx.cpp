@@ -800,7 +800,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mBloomPrefilterProgram{ "bloom_prefilter", PostFxShaders::kFullscreenVs, PostFxShaders::kBloomPrefilterFs, 0 },
       mBloomDownProgram{ "bloom_down", PostFxShaders::kFullscreenVs, PostFxShaders::kBloomDownFs, 0 },
       mBloomUpProgram{ "bloom_up", PostFxShaders::kFullscreenVs, PostFxShaders::kBloomUpFs, 0 },
-      mFinalProgram{ "final", PostFxShaders::kFullscreenVs, PostFxShaders::kFinalFs, kCore },
+      mFinalProgram{ "final", PostFxShaders::kFullscreenVs, PostFxShaders::kFinalFs, kCore | kOutput },
       mCopyProgram{ "copy", PostFxShaders::kFullscreenVs, PostFxShaders::kCopyFs, 0 },
       mGroundMapProgram{ "ground_map", PostFxShaders::kGroundMapVs, GroundMapFs(), kTerrain, GrassShaderDefines() },
       mGrassProgram{ "grass", GrassVs(), PostFxShaders::kGrassFs, 0, GrassShaderDefines() },
@@ -821,8 +821,8 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mSmoothFogProgram{ "smooth_fog", PostFxShaders::kFullscreenVs, PostFxShaders::kSmoothTermsFs, kCore | kTemporal,
                          PostFxShaders::kSmoothFogDefines },
       mTaaProgram{ "taa", PostFxShaders::kFullscreenVs, PostFxShaders::kTaaFs, kCore | kWater | kTemporal },
-      mFxaaProgram{ "fxaa", PostFxShaders::kFullscreenVs, PostFxShaders::kFxaaFs, kCore },
-      mSharpenProgram{ "sharpen", PostFxShaders::kFullscreenVs, PostFxShaders::kSharpenFs, kCore },
+      mFxaaProgram{ "fxaa", PostFxShaders::kFullscreenVs, PostFxShaders::kFxaaFs, kCore | kOutput },
+      mSharpenProgram{ "sharpen", PostFxShaders::kFullscreenVs, PostFxShaders::kSharpenFs, kCore | kOutput },
       mWaterProgram{ "water", PostFxShaders::kWaterVs, WaterFs(), kCore | kShadows | kWater | kTrace,
                      WaterShaderDefines() },
       mWaterBelowProgram{ "water_below", PostFxShaders::kWaterVs, WaterFs(), kCore | kShadows | kWater | kTrace,
@@ -1141,7 +1141,8 @@ void PostFxOGL::CompileProgram(Program& p) {
                                                          { kFloors, PostFxShaders::kPreludeFloors },
                                                          { kCover, PostFxShaders::kPreludeCover },
                                                          { kTemporal, PostFxShaders::kPreludeTemporal },
-                                                         { kTrace, PostFxShaders::kPreludeTrace } };
+                                                         { kTrace, PostFxShaders::kPreludeTrace },
+                                                         { kOutput, PostFxShaders::kPreludeOutput } };
     if (p.preludes & kWindows) {
         fs += WindowShaderDefines();
     }
@@ -2360,11 +2361,19 @@ GLuint PostFxOGL::RunBloom(GLuint source, float threshold) {
     return mBloomChain[0].Color().id;
 }
 
-// Bloom, grading and vignette, drawn into fbo, which has the game framebuffer's size and format
+// Whether a pass drawing into fbo is the last one, into the game framebuffer, whose format it dithers for
+void PostFxOGL::SetOutputUniforms(Program& p, const FramebufferOGL& target, GLuint fbo) {
+    bool roundsDown = HoldsFloat(target) && FloatWritesRoundDown(target.color_format);
+    glUseProgram(p.id); // Measuring it may have used another
+    glUniform1f(p.Loc("uLastPass"), fbo == target.fbo ? 1.0f : 0.0f);
+    glUniform1f(p.Loc("uFloatTarget"), HoldsFloat(target) ? 1.0f : 0.0f);
+    glUniform1f(p.Loc("uRoundsDown"), roundsDown ? 1.0f : 0.0f);
+}
+
+// Bloom, grading and vignette, drawn into fbo, which has the game framebuffer's size
 void PostFxOGL::RunFinal(const FramebufferOGL& target, GLuint fbo, const PostFxFrame& frame,
                          const PostFxWorldPlan& plan, GLuint source, GLuint bloom) {
     const PostFxSettings& s = frame.params->settings;
-    bool roundsDown = HoldsFloat(target) && FloatWritesRoundDown(target.color_format);
     Program& p = mFinalProgram;
     BindTexture(kUnitScene, source);
     BindTexture(kUnitBloom, bloom);
@@ -2383,8 +2392,7 @@ void PostFxOGL::RunFinal(const FramebufferOGL& target, GLuint fbo, const PostFxF
     glUniform1f(p.Loc("uVignetteOn"), s.vignette ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uVignetteStrength"), s.vignetteStrength);
     glUniform1f(p.Loc("uHighlightKnee"), plan.highlightKnee);
-    glUniform1f(p.Loc("uFloatTarget"), HoldsFloat(target) ? 1.0f : 0.0f);
-    glUniform1f(p.Loc("uRoundsDown"), roundsDown ? 1.0f : 0.0f);
+    SetOutputUniforms(p, target, fbo);
     DrawFullscreen(fbo, target.width, target.height);
     glBindSampler(kUnitShadowRaw, 0);
 }
@@ -2393,19 +2401,20 @@ void PostFxOGL::RunFinal(const FramebufferOGL& target, GLuint fbo, const PostFxF
 // one's source, the last into the game framebuffer.
 void PostFxOGL::FinishImage(const FramebufferOGL& target, const PostFxFrame& frame, const PostFxWorldPlan& plan,
                             GLuint source, GLuint bloom) {
-    // The same format as the game framebuffer, so the final pass's dither suits it
+    // The graded image no longer passes white. Finer steps than the game framebuffer's keep it from banding before the
+    // last pass dithers it.
     auto ensure = [&](Target& t) {
-        EnsureTarget(t, mWidth, mHeight, { target.color_format }, false);
+        EnsureTarget(t, mWidth, mHeight, { GL_RGB10_A2 }, false);
         return t.complete;
     };
     bool fxaa = plan.fxaa && Ready(mFxaaProgram) && ensure(mGraded);
     bool sharpen = plan.sharpen && Ready(mSharpenProgram) && ensure(fxaa ? mAntiAliased : mGraded);
     RunFinal(target, fxaa || sharpen ? mGraded.fbo : target.fbo, frame, plan, source, bloom);
     if (fxaa) {
-        RunFxaa(frame, mGraded.Color().id, sharpen ? mAntiAliased.fbo : target.fbo);
+        RunFxaa(target, frame, mGraded.Color().id, sharpen ? mAntiAliased.fbo : target.fbo);
     }
     if (sharpen) {
-        RunSharpen(frame, (fxaa ? mAntiAliased : mGraded).Color().id, target.fbo);
+        RunSharpen(target, frame, (fxaa ? mAntiAliased : mGraded).Color().id, target.fbo);
     }
 }
 
