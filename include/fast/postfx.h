@@ -353,7 +353,7 @@ typedef struct PostFxParams {
     float lightDir[3]; // Unit vector pointing toward the sun/moon, world space
     float lightColor[3];
     float ambientColor[3];
-    uint8_t hasSun;      // Outdoors with a sky light; gates shadows and the haze
+    uint8_t hasSun;      // Outdoors with a sky light; gates shadows and the shafts in the haze
     float focusDistance; // World units from the eye to the focus point (DoF)
 
     int32_t numWaterPlanes;

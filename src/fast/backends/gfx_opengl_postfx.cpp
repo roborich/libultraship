@@ -677,8 +677,8 @@ struct PostFxWorldPlan {
 
 // wetValid: the opaque stage kept how wet its surfaces are
 // floatLight: the game framebuffer holds the lit world, brighter than white where the light is
-static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsValid, bool windowMapsValid, bool mapsValid,
-                                      bool wetValid, bool floatLight) {
+static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool windowMapsValid, bool mapsValid, bool wetValid,
+                                      bool floatLight) {
     const PostFxParams& params = *frame.params;
     const PostFxSettings& s = params.settings;
     bool localLights = s.pointLights && frame.numPointLights > 0;
@@ -693,7 +693,7 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
     plan.fallMist = PostFxOGL::MistyImpacts(frame).count > 0;
     plan.wet = wetValid;
     plan.materials = mapsValid && frame.specularMaps && s.specularStrength > 0.0f;
-    plan.haze = s.haze && shadowsValid && params.hasSun && s.hazeStrength > 0.0f;
+    plan.haze = s.haze && s.hazeStrength > 0.0f;
     plan.mist = mist > kMinMist ? mist : 0.0f;
     plan.coverAmount = coverAmount > kMinCover ? coverAmount : 0.0f;
     plan.cover = plan.coverAmount > 0.0f ? std::max(s.coverDensity, 0.0f) : 0.0f;
@@ -726,7 +726,7 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
 
 // The fog and depth of field measure to the front depth (gfx_opengl_postfx_front_depth.cpp)
 bool PostFxOGL::WorldStageReadsFrontDepth(const PostFxFrame& frame) const {
-    PostFxWorldPlan plan = PlanWorldStage(frame, mShadowsValid, mWindowMapsValid, mMapsValid, mWetValid, mFloatLight);
+    PostFxWorldPlan plan = PlanWorldStage(frame, mWindowMapsValid, mMapsValid, mWetValid, mFloatLight);
     const bool surfacesBehindFalls = (plan.wet || plan.materials) && PostFxHasWaterfalls(frame);
     return plan.fogPass || plan.depthOfField || plan.specks > 0.0f || plan.fallMist || surfacesBehindFalls;
 }
@@ -2548,8 +2548,7 @@ void PostFxOGL::Apply(const FramebufferOGL& target, const PostFxFrame& frame) {
         }
     } else if (frame.stage == POSTFX_STAGE_WORLD_END) {
         // Light brighter than white is only shown by the final pass, so a frame with float light always runs it
-        PostFxWorldPlan plan =
-            PlanWorldStage(frame, mShadowsValid, mWindowMapsValid, mMapsValid, mWetValid, mFloatLight);
+        PostFxWorldPlan plan = PlanWorldStage(frame, mWindowMapsValid, mMapsValid, mWetValid, mFloatLight);
         if (plan.run) {
             SavedState saved = BeginStage(frame);
             RunWorldStage(target, frame, plan);
