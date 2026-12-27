@@ -187,10 +187,17 @@ struct PostFxFallVertex {
 };
 static_assert(sizeof(PostFxFallVertex) == 12 * sizeof(float), "PostFxFallVertex is uploaded as packed floats");
 
+enum class PostFxFallKind {
+    Sheet,
+    Spill, // Water over a low step, whose surface hides the step from what is laid over the opaque world later
+    Bell,  // A fountain's falling water, all around its middle
+    Jet,   // ...and the water that rises within it
+};
+
 struct PostFxFallBatch {
     size_t firstVert;
     size_t vertCount;
-    bool spill; // Water over a low step, whose surface hides the step from what is laid over the opaque world later
+    PostFxFallKind kind;
 };
 
 struct PostFxFallRun {
@@ -209,6 +216,7 @@ struct PostFxFallImpact {
     float lean;   // World units it moves outward from its lip to where it lands
     float drop;   // World units it falls
     float reach;  // World units around it the water churns
+    float round;  // World units from the line's one point to where a fountain lands all around it, else 0
     bool inWater;
     bool lip;
 };
@@ -274,6 +282,12 @@ inline bool PostFxWantsLightningMap(const PostFxParams& p) {
 
 inline bool PostFxWantsSunShadowMap(const PostFxParams& p) {
     return (p.settings.shadows || p.settings.haze) && p.hasSun;
+}
+
+// Whether any of the scene's falls are more than fountains, which only raise mist
+inline bool PostFxHasWaterfalls(const PostFxFrame& frame) {
+    return std::any_of(frame.fallImpacts, frame.fallImpacts + frame.fallImpactCount,
+                       [](const PostFxFallImpact& impact) { return impact.round <= 0.0f; });
 }
 
 inline bool PostFxWantsFalls(const PostFxParams& p) {

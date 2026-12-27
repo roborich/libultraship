@@ -102,7 +102,7 @@ bool PostFxOGL::BeginPostFxTranslucentDepth(int fbId, const PostFxFrame& frame) 
     mTranslucentDepthLastUsed = Seconds();
     // Only waterfalls write the share that shows. Once a scene has any it stays, so turning to and from them rebuilds
     // nothing
-    if (frame.fallImpactCount > 0) {
+    if (PostFxHasWaterfalls(frame)) {
         mFallsSeenVersion = frame.params->floorsVersion;
     }
     const bool falls = PostFxWantsFalls(*frame.params) && mFallsSeenVersion == frame.params->floorsVersion;

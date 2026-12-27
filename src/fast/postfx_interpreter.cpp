@@ -502,7 +502,7 @@ PostFxTriangle InterpreterPostFx::ClassifyTriangle(const LoadedVertex* v1, const
                                                    const LoadedVertex* v3) {
     CasterKind caster = ClassifyCaster(mGfx.mRsp->geometry_mode, mGfx.mRdp->other_mode_l);
     PostFxTriangle tri;
-    tri.fall = TakeFall(v1, v2, v3);
+    tri.fall = InsideFountain(v1, v2, v3) || TakeFall(v1, v2, v3);
     if (tri.fall) {
         BreakWaterRun();
         return tri;
@@ -621,6 +621,12 @@ bool InterpreterPostFx::TakeFall(const LoadedVertex* v1, const LoadedVertex* v2,
         mFallState = CurrentDrawState();
     }
     return mFalls.Add(tri, v1->ground && v2->ground && v3->ground);
+}
+
+// A room's triangle that stands in a fountain's water, which has a jet of its own
+bool InterpreterPostFx::InsideFountain(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3) const {
+    const float* const world[3] = { v1->world, v2->world, v3->world };
+    return mFalls.On() && v1->ground && v2->ground && v3->ground && !DrawsFallTexture() && mFalls.InsideFountain(world);
 }
 
 // Draws the waterfalls held back, over what the game has drawn so far

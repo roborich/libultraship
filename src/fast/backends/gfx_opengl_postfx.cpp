@@ -194,8 +194,7 @@ const char* FallMistFs() {
 }
 
 const char* FallShaderDefines() {
-    static const std::string defines = "#define MESH_SPLIT " + std::to_string(kFallMeshSplit) + "\n#define PUFFS " +
-                                       std::to_string(kFallPuffs) + "\n#define SIDE_PUFFS " +
+    static const std::string defines = "#define PUFFS " + std::to_string(kFallPuffs) + "\n#define SIDE_PUFFS " +
                                        std::to_string(kFallSidePuffs) + "\n#define ALL_PUFFS " +
                                        std::to_string(kFallAllPuffs) + "\n"
 #ifndef USE_OPENGLES
@@ -726,7 +725,7 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
 // The fog and depth of field measure to the front depth (gfx_opengl_postfx_front_depth.cpp)
 bool PostFxOGL::WorldStageReadsFrontDepth(const PostFxFrame& frame) const {
     PostFxWorldPlan plan = PlanWorldStage(frame, mShadowsValid, mWindowMapsValid, mMapsValid, mFloatLight);
-    const bool surfacesBehindFalls = (plan.wet || plan.materials) && frame.fallImpactCount > 0;
+    const bool surfacesBehindFalls = (plan.wet || plan.materials) && PostFxHasWaterfalls(frame);
     return plan.fogPass || plan.depthOfField || plan.specks > 0.0f || plan.fallMist || surfacesBehindFalls;
 }
 

@@ -7,6 +7,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "fast/postfx_fountain.h"
 #include "fast/postfx_frame.h"
 
 namespace Fast {
@@ -47,6 +48,8 @@ class PostFxFallCapture {
     // which lie flat.
     // room: it is part of a room rather than an actor's.
     bool Add(const PostFxFallCorner tri[3], bool room);
+    // Whether a room's triangle stands inside a fountain, whose own jet is drawn in its place
+    bool InsideFountain(const float* const world[3]) const;
     bool Pending() const {
         return !mTris.empty();
     }
@@ -94,6 +97,10 @@ class PostFxFallCapture {
     std::vector<float> FallTops(const std::vector<int>& falls) const;
     void LayOutStrips(const std::vector<int>& strips, const std::vector<int>& falls);
     void LayOutStrip(const std::vector<int>& strips, int strip, float fallTop);
+    std::vector<PostFxFallCorner> CornersOf(const std::vector<int>& falls, int fall) const;
+    std::vector<int> TakeFountains();
+    void NoteFountain(const PostFxFountain& fountain, bool room);
+    void AddFountains();
     void SplitBatches();
     void SinkFeet(float depth);
     Vec LeanOf(const std::vector<int>& falls, int fall) const;
@@ -128,6 +135,9 @@ class PostFxFallCapture {
     // The room's flat triangles drawn with a fall's texture, three corners each: the rapids' true outline, which their
     // water box only surrounds. Kept from one world to the next, as falls may draw before them.
     std::vector<std::array<float, 9>> mRapids;
+    std::vector<PostFxFountain> mFountains;    // Those the scene's rooms have drawn, whose jets draw before them
+    std::vector<PostFxFountain> mRunFountains; // Those in this run
+    float mEye[3] = {};
 };
 
 } // namespace Fast

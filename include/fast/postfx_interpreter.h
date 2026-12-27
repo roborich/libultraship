@@ -214,6 +214,7 @@ class InterpreterPostFx {
     void BreakWaterRun();
     void DrawWaterRun();
     bool TakeFall(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3);
+    bool InsideFountain(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3) const;
     void DrawFalls();
     bool DrawsFallTexture() const;
     void TexelsOf(const LoadedVertex& v, float out[2]) const;

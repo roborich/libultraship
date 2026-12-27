@@ -152,6 +152,7 @@ constexpr int kFallLandingPuffs = 48;
 constexpr int kFallAllPuffs = kFallPuffs + kFallSidePuffs + kFallLandingPuffs;
 // Each of the game's triangles in a fall is split into this many squared
 constexpr int kFallMeshSplit = 14;
+constexpr int kFountainMeshSplit = 1; // ...but not those of a fountain, which come round already
 
 // Whether a run of triangles, whose corners lie stride floats apart, lies wholly out of view
 bool PostFxOutOfView(const PostFxFrame& frame, const float* firstWorld, size_t stride, size_t vertCount);

@@ -302,12 +302,14 @@ void PostFxFallCapture::BeginWorld(const PostFxParams& params, const float eye[3
     AdvanceClock();
     if (params.floorsVersion != mFloorsVersion || !mOn) {
         mRapids.clear();
+        mFountains.clear();
         mImpacts.clear();
         mImpactAges.clear();
         mFloorsVersion = params.floorsVersion;
     }
     mNumPlanes = std::clamp(params.numWaterPlanes, 0, POSTFX_MAX_WATER_PLANES);
     std::copy(params.waterPlanes, params.waterPlanes + mNumPlanes, mPlanes);
+    std::copy(eye, eye + 3, mEye);
     UpdateTextures(params);
     ForgetOldImpacts(eye);
     ClearRun();
@@ -415,6 +417,11 @@ bool PostFxFallCapture::Add(const PostFxFallCorner tri[3], bool room) {
     }
     mTris.push_back({ { tri[0], tri[1], tri[2] }, room });
     return true;
+}
+
+bool PostFxFallCapture::InsideFountain(const float* const world[3]) const {
+    return std::any_of(mFountains.begin(), mFountains.end(),
+                       [&](const PostFxFountain& f) { return PostFxInsideFountain(f, world); });
 }
 
 // The texture's lines across a strip that corners lie on, down the fall, and the world units from the first to each.
@@ -723,20 +730,78 @@ void PostFxFallCapture::NoteImpact(const PostFxFallImpact& impact, bool room) {
     mImpactAges.push_back({ mClock, room });
 }
 
+std::vector<PostFxFallCorner> PostFxFallCapture::CornersOf(const std::vector<int>& falls, int fall) const {
+    std::vector<PostFxFallCorner> corners;
+    for (size_t i = fall; i < mTris.size(); i++) {
+        if (falls[i] == fall) {
+            corners.insert(corners.end(), mTris[i].corners, mTris[i].corners + 3);
+        }
+    }
+    return corners;
+}
+
+// Takes the fountains' triangles out of the run, as they are drawn as a shape of their own. Returns the falls the
+// triangles left are in.
+std::vector<int> PostFxFallCapture::TakeFountains() {
+    mRunFountains.clear();
+    std::vector<int> falls = GroupTris(mTris, SamePoint);
+    std::vector<uint8_t> taken(mTris.size());
+    for (size_t i = 0; i < mTris.size(); i++) {
+        PostFxFountain fountain;
+        if (falls[i] != (int)i) {
+            taken[i] = taken[falls[i]];
+        } else if (PostFxFountainOf(CornersOf(falls, (int)i), fountain)) {
+            NoteFountain(fountain, mTris[i].room);
+            taken[i] = true;
+        }
+    }
+    if (mRunFountains.empty()) {
+        return falls;
+    }
+    std::vector<Tri> rest;
+    for (size_t i = 0; i < mTris.size(); i++) {
+        if (!taken[i]) {
+            rest.push_back(mTris[i]);
+        }
+    }
+    mTris = std::move(rest);
+    return GroupTris(mTris, SamePoint);
+}
+
+void PostFxFallCapture::NoteFountain(const PostFxFountain& fountain, bool room) {
+    mRunFountains.push_back(fountain);
+    if (room && std::find(mFountains.begin(), mFountains.end(), fountain) == mFountains.end()) {
+        mFountains.push_back(fountain);
+    }
+    NoteImpact(PostFxFountainImpact(fountain), room);
+}
+
+// The farthest first, as they write no depth
+void PostFxFallCapture::AddFountains() {
+    const float eye[2] = { mEye[0], mEye[2] };
+    std::sort(mRunFountains.begin(), mRunFountains.end(), [&](const PostFxFountain& a, const PostFxFountain& b) {
+        return DistanceXZ(a.center, eye) > DistanceXZ(b.center, eye);
+    });
+    for (const PostFxFountain& fountain : mRunFountains) {
+        PostFxAddFountain(fountain, mEye, mVerts, mBatches);
+    }
+}
+
 // Runs of triangles drawn alike: spills, which write depth, and the rest
 void PostFxFallCapture::SplitBatches() {
     mBatches.clear();
     for (size_t i = 0; i < mTris.size(); i++) {
         const PostFxFallVertex& v = mVerts[i * 3];
-        const bool spill = v.along + v.toFoot < kSpillDrop;
-        if (mBatches.empty() || mBatches.back().spill != spill) {
-            mBatches.push_back({ i * 3, 0, spill });
+        const PostFxFallKind kind = v.along + v.toFoot < kSpillDrop ? PostFxFallKind::Spill : PostFxFallKind::Sheet;
+        if (mBatches.empty() || mBatches.back().kind != kind) {
+            mBatches.push_back({ i * 3, 0, kind });
         }
         mBatches.back().vertCount += 3;
     }
 }
 
 PostFxFallRun PostFxFallCapture::BuildRun() {
+    const std::vector<int> falls = TakeFountains();
     mVerts.assign(mTris.size() * 3, {});
     for (size_t i = 0; i < mTris.size(); i++) {
         for (int c = 0; c < 3; c++) {
@@ -744,7 +809,6 @@ PostFxFallRun PostFxFallCapture::BuildRun() {
             mVerts[i * 3 + c].shown = mTris[i].corners[c].shown;
         }
     }
-    const std::vector<int> falls = GroupTris(mTris, SamePoint);
     const std::vector<int> strips = GroupTris(
         mTris, [](const PostFxFallCorner& a, const PostFxFallCorner& b) { return SamePoint(a, b) && SameTexel(a, b); });
     LayOutStrips(strips, falls);
@@ -757,6 +821,7 @@ PostFxFallRun PostFxFallCapture::BuildRun() {
     if (mUnderwater) {
         SinkFeet(0.0f);
     }
+    AddFountains();
     return { mVerts.data(), mVerts.size(), mBatches.data(), mBatches.size() };
 }
 

@@ -17,18 +17,34 @@ namespace Fast {
 
 namespace {
 
-constexpr float kMistWind = 26.0f;       // World units a second the wind carries the mist, at its usual strength
-constexpr float kMistReach = 6000.0f;    // World units from the eye the mist is drawn within
-constexpr float kFullMistDrop = 260.0f;  // Falls this high raise as thick a mist as any
-constexpr float kFullMistWidth = 450.0f; // ...and this wide, whose puffs lie farther apart
+constexpr float kMistWind = 26.0f;            // World units a second the wind carries the mist, at its usual strength
+constexpr float kMistReach = 6000.0f;         // World units from the eye the mist is drawn within
+constexpr float kFountainMistReach = 2500.0f; // ...and a fountain's
+constexpr float kFullMistDrop = 260.0f;       // Falls this high raise as thick a mist as any
+constexpr float kFullMistWidth = 450.0f;      // ...and this wide, whose puffs lie farther apart
 constexpr float kSmallestPuff = 14.0f;
 constexpr float kLargestPuff = 170.0f;
-constexpr float kRingReach = 2.2f;  // As kChurnFs has it (RING_REACH)
-constexpr int kSprayLayers = 2;     // Around the sheet of a tall fall
-constexpr float kSprayPuffs = 5.5f; // Puffs' sizes from where a fall lands that its spray wets
+constexpr float kRingReach = 2.2f;        // As kChurnFs has it (RING_REACH)
+constexpr int kSprayLayers = 2;           // Around the sheet of a tall fall
+constexpr float kSprayPuffs = 5.5f;       // Puffs' sizes from where a fall lands that its spray wets
+constexpr float kFountainStrength = 0.5f; // Of a waterfall's, as Fall Strength scales both
+
+bool IsFountain(PostFxFallKind kind) {
+    return kind == PostFxFallKind::Bell || kind == PostFxFallKind::Jet;
+}
+
+// How much of a fountain's water its nozzle has whitened
+float StirredShare(PostFxFallKind kind) {
+    return kind == PostFxFallKind::Jet ? 0.55f : kind == PostFxFallKind::Bell ? 0.2f : 0.0f;
+}
 
 float ImpactWidth(const PostFxFallImpact& impact) {
-    return std::hypot(impact.line[2] - impact.line[0], impact.line[3] - impact.line[1]);
+    constexpr float kAround = 6.2831853f;
+    return std::hypot(impact.line[2] - impact.line[0], impact.line[3] - impact.line[1]) + impact.round * kAround;
+}
+
+float MistReach(const PostFxFallImpact& impact) {
+    return impact.round > 0.0f ? kFountainMistReach : kMistReach;
 }
 
 // World units across half of a puff of its mist as it forms
@@ -154,15 +170,17 @@ PostFxOGL::FallImpacts PostFxOGL::MistyImpacts(const PostFxFrame& frame) {
         PostFxFallMist(*frame.params) <= 0.0f) {
         return {};
     }
-    return NearestImpacts(
-        frame, [](const PostFxFallImpact& impact, float distance) { return !impact.lip && distance < kMistReach; });
+    return NearestImpacts(frame, [](const PostFxFallImpact& impact, float distance) {
+        return !impact.lip && distance < MistReach(impact);
+    });
 }
 
 PostFxOGL::FallImpacts PostFxOGL::DampingImpacts(const PostFxFrame& frame) {
     if (!PostFxWantsFallDamp(*frame.params)) {
         return {};
     }
-    return NearestImpacts(frame, [](const PostFxFallImpact& impact, float) { return !impact.lip; });
+    return NearestImpacts(frame,
+                          [](const PostFxFallImpact& impact, float) { return !impact.lip && impact.round <= 0.0f; });
 }
 
 void PostFxOGL::SetFallDampUniforms(Program& p, const PostFxFrame& frame) {
@@ -193,7 +211,7 @@ void PostFxOGL::SetImpactUniforms(Program& p, const FallImpacts& impacts) {
         shapes[i * 4 + 2] = std::max(impact.reach, 1.0f) * (impact.lip ? -1.0f : 1.0f);
         shapes[i * 4 + 3] = impact.y;
         heights[i] = impact.drop;
-        leans[i] = impact.lean;
+        leans[i] = impact.round > 0.0f ? -impact.round : impact.lean; // As kFallMistVs has it
     }
     glUniform1f(p.Loc("uChurnTime"), mFallClock);
     glUniform1i(p.Loc("uImpactCount"), impacts.count);
@@ -242,31 +260,51 @@ void PostFxOGL::DrawFallBatches(const PostFxFrame& frame, const PostFxFallRun& r
     SetViewUniforms(p, frame);
     SetShadowUniforms(p, frame);
     SetPointLightUniforms(p, frame);
-    BindTexture(kUnitScene, mWaterBehind.Color().id);
-    BindTexture(kUnitOpaqueDepth, mWaterBehind.depth.id);
     BindTexture(kUnitRunningWater, mRunningWater);
     glUniform1f(p.Loc("uClarity"), std::max(s.waterClarity, 1.0f));
     glUniform1f(p.Loc("uReflectivity"), s.waterReflectivity);
     glUniform1f(p.Loc("uMaxOpacity"), s.waterMaxOpacity);
-    glUniform1f(p.Loc("uWhiteWater"), PostFxFallChurn(*frame.params, false));
     glUniform1f(p.Loc("uSprayAmount"), PostFxFallMist(*frame.params));
-    glUniform1f(p.Loc("uFallTime"), mFallClock);
     glUniform1f(p.Loc("uFogOn"), frame.fogMul != 0.0f ? 1.0f : 0.0f);
     glBindVertexArray(mFallVao);
     glBindBuffer(GL_ARRAY_BUFFER, mFallVbo);
     glBufferData(GL_ARRAY_BUFFER, run.vertCount * sizeof(PostFxFallVertex), run.verts, GL_STREAM_DRAW);
     for (size_t i = 0; i < run.batchCount; i++) {
         const PostFxFallBatch& batch = run.batches[i];
-        glDepthMask(batch.spill ? GL_TRUE : GL_FALSE);
+        const bool fountain = IsFountain(batch.kind);
+        const int split = fountain ? kFountainMeshSplit : kFallMeshSplit;
+        glDepthMask(batch.kind == PostFxFallKind::Spill ? GL_TRUE : GL_FALSE);
+        glUniform1i(p.Loc("uMeshSplit"), split);
+        glUniform1f(p.Loc("uFountain"), fountain ? 1.0f : 0.0f);
+        glUniform1f(p.Loc("uWhiteWater"),
+                    PostFxFallChurn(*frame.params, false) * (fountain ? kFountainStrength : 1.0f));
+        glUniform1f(p.Loc("uStirred"), StirredShare(batch.kind));
+        glUniform1f(p.Loc("uFallTime"), batch.kind == PostFxFallKind::Jet ? -mFallClock : mFallClock);
         PointAtTriangles(batch);
         // A tall fall's spray hangs around its sheet in layers, the outermost last
-        const int layers = batch.spill || PostFxFallMist(*frame.params) <= 0.0f ? 0 : kSprayLayers;
+        const int layers =
+            batch.kind != PostFxFallKind::Sheet || PostFxFallMist(*frame.params) <= 0.0f ? 0 : kSprayLayers;
         for (int layer = 0; layer <= layers; layer++) {
             glUniform1f(p.Loc("uSprayLayer"), (float)layer);
-            glDrawElementsInstanced(GL_TRIANGLES, 3 * kFallMeshSplit * kFallMeshSplit, GL_UNSIGNED_SHORT, nullptr,
+            // The mesh's first rows make up a coarser one
+            glDrawElementsInstanced(GL_TRIANGLES, 3 * split * split, GL_UNSIGNED_SHORT, nullptr,
                                     (GLsizei)(batch.vertCount / 3));
         }
     }
+}
+
+// What stands behind the falls. Clear sheets bend all of it, so it is copied as drawn so far. Fountains blend with it
+// instead and need only the opaque world, which the lighting leaves behind.
+bool PostFxOGL::BindBehindFalls(const FramebufferOGL& target, const PostFxFallRun& run) {
+    const bool onlyFountains = std::all_of(run.batches, run.batches + run.batchCount,
+                                           [](const PostFxFallBatch& batch) { return IsFountain(batch.kind); });
+    const bool lit = onlyFountains && mKeptValid;
+    if (!lit && !CopyWaterBehind(target)) {
+        return false;
+    }
+    BindTexture(kUnitScene, lit ? mLit.Color().id : mWaterBehind.Color().id);
+    BindTexture(kUnitOpaqueDepth, lit ? mOpaqueScene.depth.id : mWaterBehind.depth.id);
+    return true;
 }
 
 // Blended over what the game drew so far, depth tested but writing none, as the game draws its own, but for spills
@@ -279,7 +317,7 @@ void PostFxOGL::DrawPostFxFalls(int fbId, const PostFxFrame& frame, const PostFx
     }
     SavedState saved = SaveState();
     mDevTools->BeginPass(PostFxDevTools::kFallPass);
-    if (CanDrawPostFxFalls() && CopyWaterBehind(*target)) {
+    if (CanDrawPostFxFalls() && BindBehindFalls(*target, run)) {
         SetPassState();
         glBindFramebuffer(GL_FRAMEBUFFER, target->fbo);
         glViewport(frame.viewport[0], frame.viewport[1], frame.viewport[2], frame.viewport[3]);
@@ -308,9 +346,11 @@ void PostFxOGL::DrawFallMist(const PostFxFrame& frame, const FallImpacts& impact
         const PostFxFallImpact& impact = *impacts.nearest[i];
         const float distance = PostFxDistanceToImpact(impact, frame.eye);
         sizes[i] = PuffSize(impact);
-        shares[i] = PostFxFallMist(*frame.params) * std::sqrt(std::min(impact.drop / kFullMistDrop, 1.0f)) *
+        const float reach = MistReach(impact);
+        shares[i] = PostFxFallMist(*frame.params) * (impact.round > 0.0f ? kFountainStrength : 1.0f) *
+                    std::sqrt(std::min(impact.drop / kFullMistDrop, 1.0f)) *
                     std::clamp(ImpactWidth(impact) / kFullMistWidth, 0.3f, 1.0f) *
-                    std::clamp((kMistReach - distance) / (kMistReach * 0.25f), 0.0f, 1.0f);
+                    std::clamp((reach - distance) / (reach * 0.25f), 0.0f, 1.0f);
     }
     BindTexture(kUnitDepth, mWorldScene.depth.id);
     BindTexture(kUnitFrontDepth, FrontDepth());

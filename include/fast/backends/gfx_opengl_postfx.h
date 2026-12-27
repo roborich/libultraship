@@ -354,6 +354,7 @@ class PostFxOGL final : public PostFxBackend {
     void SetImpactUniforms(Program& p, const FallImpacts& impacts);
     void EnsureFallBuffers();
     void DrawFallBatches(const PostFxFrame& frame, const PostFxFallRun& run);
+    bool BindBehindFalls(const FramebufferOGL& target, const PostFxFallRun& run);
     void DrawFallMist(const PostFxFrame& frame, const FallImpacts& impacts);
     // Grass and moss grown from the ground map, in gfx_opengl_postfx_grass.cpp
     bool EnsureGroundTargets();

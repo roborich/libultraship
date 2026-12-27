@@ -110,7 +110,7 @@ float SunAround(vec3 center, float radius) {
 )";
 
 // The falls' sheets, rounded out from the rock behind them. Each instance is one of the game's triangles, split into
-// MESH_SPLIT^2. After kSunAround and kFallShape.
+// uMeshSplit^2. After kSunAround and kFallShape.
 static const char* kFallVs = R"(
 layout(location = 0) in vec4 aCornerA; // World position and the distance fallen
 layout(location = 1) in vec4 aCornerB;
@@ -123,6 +123,8 @@ layout(location = 7) in vec4 aOutB; // how much of it shows
 layout(location = 8) in vec4 aOutC;
 uniform mat4 uViewProj;
 uniform vec3 uEye;
+uniform int uMeshSplit;
+uniform float uFountain;   // 1 for a fountain's water, which stands free and is round already
 uniform float uSprayLayer; // 0 for the sheet itself, then each layer of spray around it, outward
 out vec3 vWorld;
 out vec4 vLay; // Distance fallen and across, share of the way across, distance left to fall
@@ -145,7 +147,7 @@ const float SUN_SPREAD = 60.0;    // World units shadows on it soften over
 vec3 MeshCorner() {
     int row = int((sqrt(float(gl_VertexID * 8 + 1)) - 1.0) * 0.5 + 0.001);
     int at = gl_VertexID - row * (row + 1) / 2;
-    return vec3(float(MESH_SPLIT - row), float(row - at), float(at)) / float(MESH_SPLIT);
+    return vec3(float(uMeshSplit - row), float(row - at), float(at)) / float(uMeshSplit);
 }
 
 // Falls straight down don't tell which side is out; theirs is the one the eye is on
@@ -154,11 +156,11 @@ vec3 Outward(vec3 facing, vec3 pos) {
     return normalize(eitherWay && dot(facing, uEye - pos) < 0.0 ? -facing : facing);
 }
 
-// The way along the sheet in which the share of the way across it grows
+// The way along the sheet in which the distance across it grows
 vec3 AcrossSheet(vec3 facing) {
     vec3 across = normalize(cross(facing, vec3(0.0, 1.0, 0.0)) + vec3(1e-4));
-    float grows = dot(across, aCornerB.xyz - aCornerA.xyz) * (aLayB.y - aLayA.y) +
-                  dot(across, aCornerC.xyz - aCornerA.xyz) * (aLayC.y - aLayA.y);
+    float grows = dot(across, aCornerB.xyz - aCornerA.xyz) * (aLayB.x - aLayA.x) +
+                  dot(across, aCornerC.xyz - aCornerA.xyz) * (aLayC.x - aLayA.x);
     return grows < 0.0 ? -across : across;
 }
 
@@ -173,10 +175,10 @@ void main() {
     vWidth = lay.z;
 
     float side = lay.y * 2.0 - 1.0;
-    vWorld = corner.xyz + vOut * RoundedOut(vWidth, side, corner.w);
+    vWorld = corner.xyz + vOut * RoundedOut(vWidth, side, corner.w) * (1.0 - uFountain);
     // A spill rounds the edge of its step and hangs just clear of it, or it would lie flat on the rock
     float drop = max(corner.w + lay.w, 1.0);
-    vSpill = 1.0 - smoothstep(60.0, 160.0, drop);
+    vSpill = (1.0 - smoothstep(60.0, 160.0, drop)) * (1.0 - uFountain);
     float straight = 1.0 - clamp(corner.w / (drop * SPILL_ROUND), 0.0, 1.0);
     vWorld += vOut * vSpill * drop * SPILL_OUT * sqrt(1.0 - straight * straight);
     // It leaves the lip level with the water above and turns over it to face outward
@@ -214,7 +216,9 @@ flat in vec3 vAcross;
 uniform sampler2D uSceneColor; // What the game drew behind it
 uniform sampler2D uOpaqueDepth;
 uniform float uClarity;
-uniform float uFallTime; // Seconds the falls have run, at Fall Speed
+uniform float uFallTime; // Seconds the falls have run, at Fall Speed; running back where water rises
+uniform float uFountain; // As kFallVs has it
+uniform float uStirred;  // The share of the water a fountain's nozzle has whitened before it falls
 uniform float uFogOn;
 uniform float uSprayLayer;  // 0 for the sheet itself, then each layer of spray around it, outward
 uniform float uSprayAmount; // How thick the spray is, from Fall Mist
@@ -238,6 +242,7 @@ const float LIP_AIR = 0.26;        // The share that is white however short the 
 const float LANDING_AIR = 0.35;    // Of the water still clear, how much turns white as it lands
 const float LANDING_SHARE = 0.16;  // ...over this much of the fall
 const float THICKNESS = 9.0;       // World units of water in the sheet, which color it as they would a pool
+const float FOUNTAIN_THICKNESS = 2.0; // ...and in each side of a fountain
 const float SHEET_GLOW = 0.3;      // Of the light on it, what the clear water scatters back
 const float RIPPLES = 0.3;         // How steep the ripples are
 const float REFRACT_PIXELS = 8.0;  // How far an average ripple bends what stands behind
@@ -341,7 +346,15 @@ float FallAir() {
     float drop = vLay.x + vLay.w;
     float landing = 1.0 - smoothstep(0.0, max(drop * LANDING_SHARE, 1.0), vLay.w);
     float air = LIP_AIR * smoothstep(0.0, 14.0, vLay.x) + (1.0 - LIP_AIR) * AirAfter(vLay.x);
-    return clamp((air + (1.0 - air) * landing * LANDING_AIR * AirAfter(drop * 4.0)) * uWhiteWater, 0.0, 1.0);
+    air += (1.0 - air) * landing * LANDING_AIR * AirAfter(drop * 4.0);
+    return clamp(mix(air, 1.0, uStirred) * uWhiteWater, 0.0, 1.0);
+}
+
+// Turned to be seen from along dir, as both sides of a fountain are
+vec3 TowardEye(vec3 n, vec3 dir) {
+    const float GRAZING = 0.15;
+    n = dot(n, dir) > 0.0 ? -n : n;
+    return normalize(n - dir * max(dot(n, dir) + GRAZING, 0.0));
 }
 
 void WriteFall(vec3 color, float alpha, float hides, float dist) {
@@ -401,6 +414,11 @@ void main() {
     vec3 facing = normalize(mix(vOut, vec3(0.0, 1.0, 0.0), vLevel));
     vec3 slope = vec3(0.0, water.slope.y, 0.0) - vAcross * water.slope.x;
     vec3 n = normalize(facing + slope * RIPPLES);
+    vec3 steady = normalize(facing + slope * RIPPLES * STEADY);
+    if (uFountain > 0.5) {
+        n = TowardEye(n, dir);
+        steady = TowardEye(steady, dir);
+    }
     vec3 light = FallLight(n, dir);
 
     // Strands of it come loose at the sides, more of them the farther it has fallen
@@ -409,21 +427,30 @@ void main() {
     float veil = air * air * VEIL * (0.5 + 0.5 * SprayClouds(0.0));
     float white = 1.0 - (1.0 - water.white) * (1.0 - veil);
 
-    float cover = WaterOpacity(THICKNESS * (1.0 + 2.0 * air), uClarity);
-    vec3 color = mix(SeenThrough(water.slope, dist, inside), light * SHEET_GLOW, cover);
+    float cover = WaterOpacity(mix(THICKNESS, FOUNTAIN_THICKNESS, uFountain) * (1.0 + 2.0 * air), uClarity);
+    // A fountain's sides and jet show through each other, which are not in the scene behind them, so it blends instead
+    vec3 behind = uFountain > 0.5 ? vec3(0.0) : SeenThrough(water.slope, dist, inside);
+    vec3 color = mix(behind, light * SHEET_GLOW, cover);
     color = mix(color, WhiteColor(light, mix(water.body, 0.5, veil)), white);
 
     float fresnel = WaterFresnel(dir, n);
     float wet = mix(1.0, WHITE_SHEEN, white);
     float mirror = clamp(uReflectivity * fresnel, 0.0, 1.0) * wet;
-    vec3 steady = normalize(facing + slope * RIPPLES * STEADY);
     color = mix(color, Mirrored(reflect(dir, n), reflect(dir, steady)), mirror) + Glints(dir, n, fresnel) * wet;
+    // The share of what stands behind that it hides, which is fogged already
+    float solid = uFountain > 0.5 ? 1.0 - (1.0 - cover) * (1.0 - white) * (1.0 - mirror)
+                                  : max(white, max(cover, mirror));
     if (uFogOn > 0.5) {
-        // What shows through it is fogged already
-        color = mix(color, uFogColor, FogFactor(vWorld) * max(white, max(cover, mirror)));
+        float fog = FogFactor(vWorld);
+        color = uFountain > 0.5 ? mix(color, uFogColor * solid, fog) : mix(color, uFogColor, fog * solid);
     }
     float soft = clamp((SceneDistance(gl_FragCoord.xy) - dist) / SOFT_DEPTH, 0.0, 1.0);
-    WriteFall(color, inside * vShown * max(soft * Facing(dir), vSpill), max(white, max(cover, mirror)), dist);
+    float shown = inside * vShown * max(soft * Facing(dir), vSpill);
+    if (uFountain > 0.5) {
+        WriteFall(color / max(solid, 0.02), shown * solid, 1.0, dist);
+        return;
+    }
+    WriteFall(color, shown, solid, dist);
 }
 )";
 
@@ -659,7 +686,7 @@ uniform vec4 uImpactShape[MAX_IMPACTS]; // As kChurnFs has it
 uniform float uPuffSize[MAX_IMPACTS]; // World units across half of each one's puffs as they form
 uniform float uImpactShare[MAX_IMPACTS]; // How much of its mist shows
 uniform float uFallHeight[MAX_IMPACTS]; // World units each falls
-uniform float uFallLean[MAX_IMPACTS];   // ...and moves outward on the way
+uniform float uFallLean[MAX_IMPACTS];   // ...and moves outward on the way, negative where it lands all around its point
 uniform float uChurnTime;
 uniform vec2 uMistWind; // World units a second the wind carries it, along x and z
 out vec2 vCorner;
@@ -731,14 +758,22 @@ void main() {
     vec4 line = uImpactLine[fall];
     vec4 shape = uImpactShape[fall];
     float size = uPuffSize[fall];
+    float lean = uFallLean[fall];
     float life = (2.4 + 2.0 * Rand(id + 0.3)) * (atSide ? 0.7 : 0.6 + size / 170.0);
     life = landing ? 0.3 + 0.25 * Rand(id + 0.3) : life;
     float cycle = uChurnTime / life + Rand(id + 5.7);
     float age = fract(cycle);
     float seed = id * 7.31 + mod(floor(cycle), 97.0) * 3.17;
 
+    if (lean < 0.0) {
+        // Each puff comes from a place of its own on the ring
+        float angle = 6.2832 * Rand(seed + 7.0);
+        shape.xy = vec2(cos(angle), sin(angle));
+        lean = -lean;
+        line += shape.xyxy * lean;
+    }
     Puff puff = landing  ? LandingPuff(line, shape, size, seed, age)
-                : atSide ? SidePuff(line, shape, uFallHeight[fall], uFallLean[fall], size, seed, age, life)
+                : atSide ? SidePuff(line, shape, uFallHeight[fall], lean, size, seed, age, life)
                          : PlungePuff(line, shape, size, seed, age, life);
     vChurn = landing ? 1.0 : 0.0;
     vec3 center = puff.center;
