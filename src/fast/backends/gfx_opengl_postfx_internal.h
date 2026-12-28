@@ -190,10 +190,11 @@ inline bool PostFxWantsShoreWetness(const PostFxParams& params) {
 
 // Falling snow (gfx_opengl_postfx_snow.cpp)
 const char* SnowVs();
+const char* SnowFs();
 const char* SnowShaderDefines();
 // The wind, and how far the mist reaches
 const char* FogShaderDefines();
-// Share of the air's motion the ground cover's streaks move with, which carries what Link stirs of it along too
+// Share of the air's motion the ground cover's banks move with, which carries what Link stirs of it along too
 constexpr float kFogShare = 0.5f;
 // World units a second the steady wind carries the air the cover drifts in, at Fog Drift 1. The gusts that bend the
 // plants carry it back and forth on top of that, this many times as far at Fog Sway 1, so that it shows.

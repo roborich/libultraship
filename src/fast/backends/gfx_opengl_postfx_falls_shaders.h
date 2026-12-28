@@ -830,26 +830,11 @@ flat in vec3 vLight;
 flat in float vChurn;
 uniform sampler2D uSceneDepth;
 uniform sampler2D uFrontDepth;
-uniform sampler2D uFogTex; // The haze, mist and ground cover the world is seen through, at this resolution too
-uniform float uAirOn;
 uniform float uChurnTime;
 
 out vec4 fragColor;
 
 const float MIST_OPACITY = 0.6; // Of a puff's middle, at its thickest
-const float AIR_REACH = 10000.0; // The air is no thicker toward what lies farther than this
-
-// A puff seen through the air before it. The mist is laid over a world that has all of its air already, so it takes the
-// share that lies before it, as if the air were even along the way.
-vec3 ThroughAir(vec3 light, float dist, float behind) {
-    if (uAirOn < 0.5) {
-        return light;
-    }
-    vec4 air = texelFetch(uFogTex, ivec2(gl_FragCoord.xy), 0);
-    float share = clamp(dist / max(min(behind, AIR_REACH), 1.0), 0.0, 1.0);
-    float shows = pow(air.a, share);
-    return light * shows + air.rgb * (air.a < 0.999 ? (1.0 - shows) / (1.0 - air.a) : share);
-}
 
 float DistanceIn(sampler2D depth) {
     ivec2 p = ClampPixel(ivec2(gl_FragCoord.xy) * 2); // As the world pass finds the pixel it reads this one for
@@ -875,7 +860,7 @@ void main() {
     float halfway = vRadius * sqrt(round) + 1e-3;
     alpha *= clamp((behind - dist + halfway) / (2.0 * halfway), 0.0, 1.0);
 
-    fragColor = vec4(ThroughAir(vLight, dist, front) * alpha, alpha);
+    fragColor = vec4(ThroughAir(vLight, ivec2(gl_FragCoord.xy), dist, front) * alpha, alpha);
 }
 )";
 

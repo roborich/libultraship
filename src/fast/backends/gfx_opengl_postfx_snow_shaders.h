@@ -6,8 +6,8 @@
 namespace Fast::PostFxShaders {
 
 // One flake in some of the cells of three grids around the eye, each reaching farther than the last with its flakes
-// farther apart, so that a few near ones fall in front of many far ones. The grids move with the falling snow and flakes
-// are told apart by their cells, so they need no state. Needs kAirRead. SNOW_GRID comes from the backend.
+// farther apart, so that a few near ones fall in front of many far ones. The grids move with the falling snow and
+// flakes are told apart by their cells, so they need no state. Needs kAirRead. SNOW_GRID comes from the backend.
 static const char* kSnowVs = R"(
 uniform mat4 uViewProj;
 uniform sampler2DShadow uSkyMap; // The rain's half of it, the view straight down (kPreludeShadows)
@@ -138,12 +138,14 @@ void main() {
 }
 )";
 
+// Needs kThroughAir
 static const char* kSnowFs = R"(
 in vec2 vCorner;
 in float vDist;
 in float vOpacity;
 in float vShade;
 uniform sampler2D uFrontDepth;
+uniform float uFogOn; // The game's own fog
 
 out vec4 fragColor;
 
@@ -153,11 +155,12 @@ const float SNOW_SOFT = 6.0; // World units over which a flake fades out into wh
 
 void main() {
     ivec2 p = ClampPixel(ivec2(gl_FragCoord.xy));
-    float sceneDist = RayThrough(gl_FragCoord.xy, texelFetch(uFrontDepth, p, 0).r).dist;
+    ViewRay ray = RayThrough(gl_FragCoord.xy, texelFetch(uFrontDepth, p, 0).r);
     float shape = 1.0 - smoothstep(0.3, 1.0, length(vCorner));
-    float alpha = shape * vOpacity * SNOW_OPACITY * clamp((sceneDist - vDist) / SNOW_SOFT, 0.0, 1.0);
-    vec3 light = uAmbientColor + (uHasSun > 0.5 ? uLightColor * SNOW_SUN : vec3(0.0));
-    fragColor = vec4(light * vShade * alpha, alpha);
+    float alpha = shape * vOpacity * SNOW_OPACITY * clamp((ray.dist - vDist) / SNOW_SOFT, 0.0, 1.0);
+    vec3 light = (uAmbientColor + (uHasSun > 0.5 ? uLightColor * SNOW_SUN : vec3(0.0))) * vShade;
+    light = uFogOn > 0.5 ? mix(light, uFogColor, FogFactor(uEye + ray.dir * vDist)) : light;
+    fragColor = vec4(ThroughAir(light, p / 2, vDist, ray.dist) * alpha, alpha);
 }
 )";
 

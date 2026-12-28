@@ -353,7 +353,7 @@ class PostFxOGL final : public PostFxBackend {
     void DrawWaterSide(Program& p, const PostFxFrame& frame, const PostFxWaterRun& run, bool aboveEye);
     void DrawSpecks(const PostFxFrame& frame, float amount, const Target& dest);
     void StepSnow(const PostFxSettings& s);
-    GLuint DrawSnow(const PostFxFrame& frame, float amount, GLuint image);
+    GLuint DrawSnow(const PostFxFrame& frame, float amount, GLuint image, GLuint fog);
     // Waterfalls, in gfx_opengl_postfx_falls.cpp
     void SetFallDampUniforms(Program& p, const PostFxFrame& frame);
     void SetWetnessUniforms(Program& p, const PostFxFrame& frame, bool on);
@@ -639,7 +639,7 @@ class PostFxOGL final : public PostFxBackend {
     int mPointShadowSlot[POSTFX_MAX_POINT_LIGHTS] = {};    // Atlas row per light, -1 without a shadow
     float mPointShadowBias[POSTFX_MAX_POINT_SHADOWS] = {}; // Depth bias per atlas row, for its near and far planes
 
-    // Two orthographic depth views side by side: [0] straight down, for where rain reaches, and [1] from the
+    // Two orthographic depth views side by side: [0] straight down, for where rain and snow reach, and [1] from the
     // current lightning strike
     DepthAtlas mSkyAtlas;
     DepthAtlas mWarmAtlas; // A single texel (WarmCasters)

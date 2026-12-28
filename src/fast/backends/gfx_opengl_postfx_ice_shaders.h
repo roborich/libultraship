@@ -7,9 +7,10 @@
 namespace Fast::PostFxShaders {
 
 // A crystal is a small flat card of ice standing off its surface, leaning some way: a row of spikes that overlap at
-// their feet and part into a jagged edge, some with a barb split off them. Where the growth map paints less, fewer grow,
-// in patches, and they are smaller with thinner spikes, down to fine hairs. An instance (aClumps: triangle, patch, first,
-// count) draws uInstanceClumps of the count crystals on a patch of a triangle, from its first on. They never move.
+// their feet and part into a jagged edge, some with a barb split off them. Where the growth map paints less, fewer
+// grow, in patches, and they are smaller with thinner spikes, down to fine hairs. An instance (aClumps: triangle,
+// patch, first, count) draws uInstanceClumps of the count crystals on a patch of a triangle, from its first on. They
+// never move.
 static const char* kIceVsMain = R"(
 uniform vec2 uIce; // Coverage and size
 uniform int uInstanceClumps;

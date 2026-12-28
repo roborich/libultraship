@@ -167,7 +167,7 @@ vec3 CoverFloor(vec3 p, float above) {
     return water > ground.x ? vec3(water, EDGE_REACH, EDGE_REACH) : ground;
 }
 
-// How far the air has carried the ground cover's streaks, which move with a share of it (FOG_SHARE): on with the
+// How far the air has carried the ground cover's banks, which move with a share of it (FOG_SHARE): on with the
 // steady wind, and back and forth with the gusts that bend the grass. Link's stirring sweeps them on top of that
 // (Air.swept).
 vec2 FogCarried(Air air) {

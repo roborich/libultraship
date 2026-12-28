@@ -2,6 +2,7 @@
 
 #include "fast/backends/gfx_opengl_postfx.h"
 #include "gfx_opengl_postfx_internal.h"
+#include "gfx_opengl_postfx_shaders.h"
 #include "gfx_opengl_postfx_air_shaders.h"
 #include "gfx_opengl_postfx_snow_shaders.h"
 
@@ -17,8 +18,8 @@ namespace {
 // Cells along each side of each of the grids of flakes around the eye (kSnowVs), and how many grids there are
 constexpr int kSnowGrid = 30;
 constexpr int kSnowLayers = 3;
-// World units a second snow falls at Snow Fall Speed 1, and the usual wind blows it along at Snow Wind 1. The gusts that bend the plants
-// carry it this many times as far as they do the air on top of that.
+// World units a second snow falls at Snow Fall Speed 1, and the usual wind blows it along at Snow Wind 1. The gusts
+// that bend the plants carry it this many times as far as they do the air on top of that.
 constexpr float kSnowFall = 55.0f;
 constexpr float kSnowSteadyWind = kPostFxWindSpeed * 0.7f;
 constexpr float kSnowGusts = 0.5f;
@@ -29,6 +30,11 @@ constexpr float kMaxSnowStep = 0.1f;
 
 const char* SnowVs() {
     static const std::string source = std::string(PostFxShaders::kAirRead) + PostFxShaders::kSnowVs;
+    return source.c_str();
+}
+
+const char* SnowFs() {
+    static const std::string source = std::string(PostFxShaders::kThroughAir) + PostFxShaders::kSnowFs;
     return source.c_str();
 }
 
@@ -52,8 +58,8 @@ void PostFxOGL::StepSnow(const PostFxSettings& s) {
 }
 
 // Lays the snow over an image and returns the texture that then holds both, which is always mPingA's: TAA goes on from
-// its own image next frame, which must not have the snow in it
-GLuint PostFxOGL::DrawSnow(const PostFxFrame& frame, float amount, GLuint image) {
+// its own image next frame, which must not have the snow in it. fog: the air it falls in, 0 for none.
+GLuint PostFxOGL::DrawSnow(const PostFxFrame& frame, float amount, GLuint image, GLuint fog) {
     if (image != mPingA.Color().id) {
         glUseProgram(mCopyProgram.id);
         BindTexture(kUnitScene, image);
@@ -63,11 +69,14 @@ GLuint PostFxOGL::DrawSnow(const PostFxFrame& frame, float amount, GLuint image)
     StepSnow(s);
     Program& p = mSnowProgram;
     BindTexture(kUnitFrontDepth, FrontDepth());
+    BindTexture(kUnitFog, fog);
     SetViewUniforms(p, frame);
     SetAirUniforms(p);
     SetShadowUniforms(p, frame);
     glUniform2fv(p.Loc("uJitter"), 1, frame.jitter);
     glUniform2f(p.Loc("uViewportSize"), (float)frame.viewport[2], (float)frame.viewport[3]);
+    glUniform1f(p.Loc("uAirOn"), fog != 0 ? 1.0f : 0.0f);
+    glUniform1f(p.Loc("uFogOn"), frame.fogMul != 0.0f ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uSnow"), amount);
     glUniform1f(p.Loc("uSnowSize"), std::max(s.snowSize, 0.1f));
     glUniform1f(p.Loc("uSnowFlurry"), std::max(s.snowFlurry, 0.0f));

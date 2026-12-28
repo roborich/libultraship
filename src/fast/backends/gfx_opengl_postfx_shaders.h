@@ -2057,6 +2057,26 @@ void main() {
 }
 )";
 
+// Something drawn over a world that already has all of its air, seen through the air before it: it takes the share that
+// lies before it, as if the air were even along the way.
+static const char* kThroughAir = R"(
+uniform sampler2D uFogTex; // The haze, mist and ground cover the world is seen through, at half resolution
+uniform float uAirOn;
+
+const float AIR_REACH = 10000.0; // The air is no thicker toward what lies farther than this
+
+// p: the pixel of uFogTex; behind: how far off what stands behind it is
+vec3 ThroughAir(vec3 light, ivec2 p, float dist, float behind) {
+    if (uAirOn < 0.5) {
+        return light;
+    }
+    vec4 air = texelFetch(uFogTex, p, 0);
+    float share = clamp(dist / max(min(behind, AIR_REACH), 1.0), 0.0, 1.0);
+    float shows = pow(air.a, share);
+    return light * shows + air.rgb * (air.a < 0.999 ? (1.0 - shows) / (1.0 - air.a) : share);
+}
+)";
+
 // World stage, pass 2: depth of field (background and foreground blur around the focus distance)
 static const char* kDofFs = R"(
 uniform sampler2D uSceneColor;

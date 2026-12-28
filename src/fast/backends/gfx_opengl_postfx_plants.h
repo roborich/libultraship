@@ -1,6 +1,7 @@
 #pragma once
 
-// The clump layout grass and moss share, on the ground and on walls
+// The clump layout grass and moss share, on the ground and on walls, and the triangles plants and ice crystals are
+// placed over
 
 #include "gfx_opengl_postfx_internal.h"
 

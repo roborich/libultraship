@@ -459,15 +459,19 @@ inline uint8_t PostFxPlacedPlantsGrown(const PostFxSettings& s) {
            (PostFxWantsIceCrystals(s) ? kPostFxIceCrystals : 0);
 }
 
-// How far around the camera the ground is kept, and mapped for grass and moss: the furthest reach of what grows, with a
-// margin for the camera to move by before the next frame's plants read the map. 0 with neither.
+// How far around the camera the ground is mapped for grass and moss: the further reach of those that grow, with a
+// margin for the camera to move by before the next frame's plants read the map. 0 with nothing on the ground.
 inline float PostFxGroundMapHalfSize(const PostFxSettings& s) {
     if (!PostFxWantsGroundPlants(s)) {
         return 0.0f;
     }
-    return std::max({ PostFxGrowsGrass(s) ? s.grassDistance : 0.0f, s.moss ? s.mossDistance : 0.0f, PostFxIceReach(s),
-                      100.0f }) *
-           1.15f;
+    return std::max({ PostFxGrowsGrass(s) ? s.grassDistance : 0.0f, s.moss ? s.mossDistance : 0.0f, 100.0f }) * 1.15f;
+}
+
+// How far around the map's center the ground is kept: all of the map, and as far as ice crystals grow, which don't read
+// it, so that their reach doesn't make it coarser
+inline float PostFxGroundReach(const PostFxSettings& s) {
+    return std::max(PostFxGroundMapHalfSize(s), PostFxIceReach(s) * 1.15f);
 }
 
 // The map follows the camera in steps of this share of its width, and of these world units of height, so it can be kept
@@ -573,7 +577,7 @@ inline float PostFxWaveScale(const PostFxWaterPlane& p) {
     return std::clamp(width / kFullWaveWidth, kMinWaveScale, 1.0f);
 }
 
-// Whether grass, moss or vines may grow, which all need the scene's floors
+// Whether any plants or ice crystals may grow, which all need the scene's floors
 inline bool PostFxWantsPlants(const PostFxParams& p) {
     return (PostFxWantsGroundPlants(p.settings) || PostFxWantsWallPlants(p.settings)) && p.groundMtx != nullptr &&
            p.numFloorTris > 0;

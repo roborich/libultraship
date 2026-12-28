@@ -349,11 +349,10 @@ void PostFxOGL::DrawGrassCorners(const PostFxFrame& frame) {
     DrawFullscreen(mCornerMap.fbo, kGroundMapSize, kGroundMapSize);
 }
 
-// Whether the next world may draw any plants from what this one captured: the ground's, the walls', flowers or
-// ice crystals
+// Whether the next world may draw any plants from what this one captured: the ground's, the walls' or flowers
 bool PostFxOGL::PlantsMayGrow(const PostFxFrame& frame) const {
     return PostFxWantsPlants(*frame.params) &&
-           (GroundPlantsMayGrow(frame) || frame.wallBatchCount > 0 || WantsFlowers(frame) || WantsIceCrystals(frame));
+           (GroundPlantsMayGrow(frame) || frame.wallBatchCount > 0 || WantsFlowers(frame));
 }
 
 bool PostFxOGL::GroundMapCurrent(const PostFxFrame& frame) const {

@@ -197,7 +197,8 @@ const char* FallMistVs() {
 }
 
 const char* FallMistFs() {
-    static const std::string source = std::string(PostFxShaders::kFallShape) + PostFxShaders::kFallMistFs;
+    static const std::string source =
+        std::string(PostFxShaders::kFallShape) + PostFxShaders::kThroughAir + PostFxShaders::kFallMistFs;
     return source.c_str();
 }
 
@@ -844,7 +845,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                           WaterBelowShaderDefines() },
       mSpecksProgram{ "specks", PostFxShaders::kSpecksVs, PostFxShaders::kSpecksFs, kCore | kWater,
                       SpecksShaderDefines() },
-      mSnowProgram{ "snow", SnowVs(), PostFxShaders::kSnowFs, kCore, SnowShaderDefines() },
+      mSnowProgram{ "snow", SnowVs(), SnowFs(), kCore, SnowShaderDefines() },
       mWaterChurnProgram{ "water_churn", PostFxShaders::kWaterVs, WaterChurnFs(), kCore | kShadows | kWater | kTrace,
                           WaterChurnShaderDefines() },
       mFallProgram{ "fall", FallVs(), FallFs(), kCore | kLights, FallShaderDefines() },
@@ -1715,7 +1716,9 @@ void PostFxOGL::RenderShadowInputs(const PostFxFrame& frame, const PostFxOpaqueP
         RenderSkyMaps(frame, plan.rainMap, plan.lightningMap);
     }
     if (plan.sunShadowMap) {
-        WarmCasters(frame);
+        if (!mRainMapValid && !mLightningMapValid) {
+            WarmCasters(frame); // The sky maps' draws do as well
+        }
         RenderShadowMap(frame);
     }
     if (plan.pointShadowMaps) {
@@ -2529,7 +2532,7 @@ void PostFxOGL::RunWorldStage(const FramebufferOGL& target, const PostFxFrame& f
         image = RunTaa(frame, image);
     }
     if (plan.snow > 0.0f && Ready(mSnowProgram) && Ready(mCopyProgram)) {
-        image = DrawSnow(frame, plan.snow, image);
+        image = DrawSnow(frame, plan.snow, image, fog);
     }
     if (plan.depthOfField) {
         image = RunDof(frame, image, image == mPingA.Color().id ? mPingB : mPingA);
@@ -2591,7 +2594,7 @@ void PostFxOGL::Apply(const FramebufferOGL& target, const PostFxFrame& frame) {
             RunWorldStage(target, frame, plan);
             EndStage(target, frame, saved);
         }
-        // Only what reads the air steps it: plants, the ground cover and falling snow
+        // Only what reads the air steps it: plants (ice crystals never move), the ground cover and falling snow
         StepAir(frame, PlantsMayGrow(frame) || plan.cover > 0.0f || plan.snow > 0.0f);
         mGBufferValid = mMapsValid = mSurfaceNormalsValid = mMotionValid = false;
         mKeptValid = mWetValid = mCausticsHanded = false;

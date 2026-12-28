@@ -92,25 +92,34 @@ int CrystalsAt(int count, float dist) {
     return (int)std::ceil(count * std::min(std::pow(kIceFullDistance / std::max(dist, 1.0f), kIceThinPower), 1.0f));
 }
 
+// What the patches of a triangle share
+struct IceTriangle {
+    const PostFxFrame& frame;
+    const PostFxGroundMaterial& material;
+    int tri;
+    float cellArea; // Of a crystal
+    float reach;
+    float pad; // How far crystals stand out of it
+};
+
 // The instances that draw a patch's crystals, after splitting it as far as it needs
-void AddIcePatch(const PostFxFrame& frame, const PostFxGroundMaterial& material, int tri, const PatchCorners& corners,
-                 float area, int code, int splits, float cellArea, float reach, float pad, std::vector<int32_t>& out) {
+void AddIcePatch(const IceTriangle& t, const PatchCorners& corners, float area, int code, int splits,
+                 std::vector<int32_t>& out) {
     const PlantTriangle patch = { { corners[0].data(), corners[1].data(), corners[2].data() }, area, {} };
     float distSq;
-    if (!TriangleShows(frame, patch, reach, pad, distSq) || !IsPainted(material, corners)) {
+    if (!TriangleShows(t.frame, patch, t.reach, t.pad, distSq) || !IsPainted(t.material, corners)) {
         return;
     }
     if (area > kIcePatchArea && splits < kIcePatchSplits) {
         for (int quarter = 0; quarter < 4; quarter++) {
-            AddIcePatch(frame, material, tri, QuarterOf(corners, quarter), area * 0.25f, code * 4 + quarter, splits + 1,
-                        cellArea, reach, pad, out);
+            AddIcePatch(t, QuarterOf(corners, quarter), area * 0.25f, code * 4 + quarter, splits + 1, out);
         }
         return;
     }
-    const int count = (int)std::ceil(area / cellArea);
+    const int count = (int)std::ceil(area / t.cellArea);
     const int shown = CrystalsAt(count, std::sqrt(distSq));
     for (int first = 0; first < shown; first += kGrassClumpsPerInstance) {
-        out.insert(out.end(), { tri, code, first, count });
+        out.insert(out.end(), { t.tri, code, first, count });
     }
 }
 
@@ -166,12 +175,12 @@ void PostFxOGL::FindIceInstances(const PostFxFrame& frame) {
     const float pad = s.iceSize * kIceTallestScale;
     mIce.clumps.clear();
     mIce.draws.clear();
-    FindPlantInstances(mIceSurfaces.batches.data(), mIceSurfaces.batches.size(), kPostFxIceCrystals, mIce,
-                       [&](size_t batch, int tri) {
-                           const PlantTriangle t = TriangleOf(mIceSurfaces.verts.data(), tri);
-                           AddIcePatch(frame, mIceSurfaces.batches[batch].material, tri, CornersOf(t), t.area, 1, 0,
-                                       cellArea, s.iceDistance, pad, mIce.clumps);
-                       });
+    FindPlantInstances(
+        mIceSurfaces.batches.data(), mIceSurfaces.batches.size(), kPostFxIceCrystals, mIce, [&](size_t batch, int tri) {
+            const PlantTriangle whole = TriangleOf(mIceSurfaces.verts.data(), tri);
+            AddIcePatch({ frame, mIceSurfaces.batches[batch].material, tri, cellArea, s.iceDistance, pad },
+                        CornersOf(whole), whole.area, 1, 0, mIce.clumps);
+        });
 }
 
 } // namespace Fast
