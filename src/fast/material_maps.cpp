@@ -142,6 +142,8 @@ uint8_t PlacedPlantOfKind(uint8_t kind) {
         case kPostFxLawnKind:
         case kPostFxTownGrassKind:
             return kPostFxWallGrass;
+        case kPostFxIceKind:
+            return kPostFxIceCrystals;
         default:
             return 0;
     }
@@ -168,6 +170,40 @@ uint8_t PlacedPlantsIn(const Fast::Texture& growth) {
         plants |= (texel[0] > 0 ? PlacedPlantOfKind(texel[1]) : 0) | (texel[2] > 0 ? PlacedPlantOfKind(texel[3]) : 0);
     }
     return plants;
+}
+
+// The kind's share of the grid's cells: every one a texel that paints it touches
+PaintedCells PaintedCellsOf(const Fast::Texture& growth, uint8_t kind) {
+    constexpr uint32_t kCells = PaintedCells::kCells;
+    PaintedCells cells;
+    const uint32_t w = growth.Width, h = growth.Height;
+    for (uint32_t y = 0; y < h; y++) {
+        for (uint32_t x = 0; x < w; x++) {
+            const uint8_t* texel = growth.ImageData + ((size_t)y * w + x) * kTexelBytes;
+            if (!((texel[0] > 0 && texel[1] == kind) || (texel[2] > 0 && texel[3] == kind))) {
+                continue;
+            }
+            for (uint32_t row = y * kCells / h; row <= ((y + 1) * kCells - 1) / h; row++) {
+                for (uint32_t column = x * kCells / w; column <= ((x + 1) * kCells - 1) / w; column++) {
+                    cells.rows[row] |= 1u << column;
+                }
+            }
+        }
+    }
+    return cells;
+}
+
+// The cells along an axis that texture coordinates from one to another fall in, as bits
+uint32_t CellsAcross(float from, float to, uint8_t wrap) {
+    constexpr int kCells = PaintedCells::kCells;
+    if (!(to - from < 2.0f)) {
+        return ~0u; // All of it, even mirrored
+    }
+    uint32_t cells = 0;
+    for (int i = (int)std::floor(from * kCells); i <= (int)std::floor(to * kCells); i++) {
+        cells |= 1u << std::min((int)(WrapCoord((i + 0.5f) / kCells, wrap) * kCells), kCells - 1);
+    }
+    return cells;
 }
 
 // How deep a normal map's heights reach, as a share of LabPBR's full depth: 0 when its alpha is all 255
@@ -271,6 +307,17 @@ void StretchHeights(std::vector<uint8_t>& rgba, uint32_t width, uint32_t height,
 }
 
 } // namespace
+
+bool PaintedCells::AnyIn(const float from[2], const float to[2], const uint8_t wrap[2]) const {
+    const uint32_t across = CellsAcross(from[0], to[0], wrap[0]);
+    const uint32_t down = CellsAcross(from[1], to[1], wrap[1]);
+    for (int row = 0; row < kCells; row++) {
+        if ((down >> row & 1) != 0 && (rows[row] & across) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
 
 float GrowthAmountAt(const Texture& growth, float u, float v, const uint8_t wrap[2], uint8_t kind) {
     const uint32_t x = std::min((uint32_t)(WrapCoord(u, wrap[0]) * growth.Width), (uint32_t)growth.Width - 1);
@@ -502,6 +549,9 @@ const Fast::Texture* MaterialMapCache::FindGrowthMap(std::string_view texPath) {
         if (plants != 0) {
             mPlacedPlants[entry.map.get()] = plants;
         }
+        if ((plants & kPostFxIceCrystals) != 0) {
+            mIceCells[entry.map.get()] = PaintedCellsOf(*entry.map, kPostFxIceKind);
+        }
     }
     return entry.map.get();
 }
@@ -510,6 +560,7 @@ void MaterialMapCache::Clear() {
     mEntries.clear();
     mGrowthMaps.clear();
     mPlacedPlants.clear();
+    mIceCells.clear();
 }
 
 } // namespace Fast

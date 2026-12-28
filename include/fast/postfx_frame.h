@@ -56,6 +56,16 @@ constexpr size_t kPostFxCutoutVertexFloats = 7;
 
 class Texture;
 
+// A growth map's image divided into a grid, and the cells of it that paint a kind anywhere, so that surfaces drawn with
+// the rest of the image can be passed over
+struct PaintedCells {
+    static constexpr int kCells = 32;
+    std::array<uint32_t, kCells> rows = {}; // A bit for each column
+
+    // Whether any lies between two texture coordinates, wrapped as the texture wraps
+    bool AnyIn(const float from[2], const float to[2], const uint8_t wrap[2]) const;
+};
+
 // How a run of ground triangles colors itself: its textures mixed and tinted as the game's combiner does, and the
 // growth maps that say where plants grow on them
 struct PostFxGroundMaterial {
@@ -68,9 +78,10 @@ struct PostFxGroundMaterial {
     bool overlay;                 // Drawn over the ground below it, covering it by texture 0's alpha
     uint32_t growth[2];           // Each texture's growth map, 0 for none or not uploaded yet
     const Texture* growthMaps[2]; // The same maps' texels, for plants placed before they draw; null where growth is 0
-    uint8_t wrap[2][2];           // Each texture's N64 wrap mode (cms, cmt), which its growth map wraps by
-    uint8_t placedPlants;         // The placed plants its growth maps grow somewhere (kPostFxWallMoss, ...)
-    bool lit;                     // Shaded by the game's lights, which turn its shade as they move, rather than baked
+    const PaintedCells* iceCells[2]; // Where those maps paint ice crystals, null for nowhere
+    uint8_t wrap[2][2];              // Each texture's N64 wrap mode (cms, cmt), which its growth map wraps by
+    uint8_t placedPlants;            // The placed plants its growth maps grow somewhere (kPostFxWallMoss, ...)
+    bool lit; // Shaded by the game's lights, which turn its shade as they move, rather than baked
 
     bool operator==(const PostFxGroundMaterial& o) const {
         return textures[0] == o.textures[0] && textures[1] == o.textures[1] && texture1Share == o.texture1Share &&
@@ -87,21 +98,23 @@ struct PostFxGroundMaterial {
 };
 
 // The kind codes growth maps give the grass of lawns and of Clock Town, which grows on walls too where they're painted;
-// moss; and vines climbing walls
+// moss; vines climbing walls; and ice crystals
 constexpr uint8_t kPostFxLawnKind = 0;
 constexpr uint8_t kPostFxTownGrassKind = 1;
 constexpr uint8_t kPostFxMossKind = 10;
 constexpr uint8_t kPostFxVineKind = 12;
+constexpr uint8_t kPostFxIceKind = 15;
 // The kinds of the flowers the game names (PostFxParams::flowerTextures), the first of up to kPostFxMaxFlowers
 constexpr uint8_t kPostFxFirstFlowerKind = 20;
 constexpr int kPostFxMaxFlowers = 4;
 // The plants that are placed on the surfaces whose growth maps grow them, as flags: moss, vines and grass on walls,
-// and flowers on the ground
+// flowers on the ground, and ice crystals on both
 constexpr uint8_t kPostFxWallMoss = 1;
 constexpr uint8_t kPostFxWallVines = 2;
 constexpr uint8_t kPostFxWallGrass = 4;
 constexpr uint8_t kPostFxFlowers = 8;
-constexpr uint8_t kPostFxWallPlants = kPostFxWallMoss | kPostFxWallVines | kPostFxWallGrass;
+constexpr uint8_t kPostFxIceCrystals = 16;
+constexpr uint8_t kPostFxWallPlants = kPostFxWallMoss | kPostFxWallVines | kPostFxWallGrass | kPostFxIceCrystals;
 
 // The flowers' images side by side, each width / count texels wide. version changes whenever the image does.
 struct PostFxFlowerAtlas {
@@ -410,9 +423,18 @@ inline bool PostFxGrowsLandGrass(const PostFxSettings& s) {
     return PostFxGrowsGrass(s) && s.grassDensity > 0.0f;
 }
 
-// Grass and moss grow from a map of the ground; moss and vines grow on walls
+// Ice crystals grow on any surface
+inline bool PostFxWantsIceCrystals(const PostFxSettings& s) {
+    return s.iceCrystals && s.iceCoverage > 0.0f && s.iceSize > 0.0f && s.iceDistance > 0.0f;
+}
+
+inline float PostFxIceReach(const PostFxSettings& s) {
+    return PostFxWantsIceCrystals(s) ? s.iceDistance : 0.0f;
+}
+
+// Grass and moss grow from a map of the ground, and ice crystals on its triangles; moss and vines grow on walls
 inline bool PostFxWantsGroundPlants(const PostFxSettings& s) {
-    return PostFxGrowsGrass(s) || s.moss;
+    return PostFxGrowsGrass(s) || s.moss || PostFxWantsIceCrystals(s);
 }
 
 // Grass on walls grows with the grass on land
@@ -426,23 +448,26 @@ inline bool PostFxWantsFlowers(const PostFxSettings& s) {
 }
 
 inline bool PostFxWantsWallPlants(const PostFxSettings& s) {
-    return s.moss || s.vines || PostFxWantsWallGrass(s);
+    return s.moss || s.vines || PostFxWantsWallGrass(s) || PostFxWantsIceCrystals(s);
 }
 
 // The placed plants (kPostFxWallMoss, ...) the settings grow, so surfaces whose growth maps grow only others are passed
 // over
 inline uint8_t PostFxPlacedPlantsGrown(const PostFxSettings& s) {
     return (s.moss ? kPostFxWallMoss : 0) | (s.vines ? kPostFxWallVines : 0) |
-           (PostFxWantsWallGrass(s) ? kPostFxWallGrass : 0) | (PostFxWantsFlowers(s) ? kPostFxFlowers : 0);
+           (PostFxWantsWallGrass(s) ? kPostFxWallGrass : 0) | (PostFxWantsFlowers(s) ? kPostFxFlowers : 0) |
+           (PostFxWantsIceCrystals(s) ? kPostFxIceCrystals : 0);
 }
 
-// How far around the camera the ground is mapped for grass and moss: the further reach of those that grow, with a
+// How far around the camera the ground is kept, and mapped for grass and moss: the furthest reach of what grows, with a
 // margin for the camera to move by before the next frame's plants read the map. 0 with neither.
 inline float PostFxGroundMapHalfSize(const PostFxSettings& s) {
     if (!PostFxWantsGroundPlants(s)) {
         return 0.0f;
     }
-    return std::max({ PostFxGrowsGrass(s) ? s.grassDistance : 0.0f, s.moss ? s.mossDistance : 0.0f, 100.0f }) * 1.15f;
+    return std::max({ PostFxGrowsGrass(s) ? s.grassDistance : 0.0f, s.moss ? s.mossDistance : 0.0f, PostFxIceReach(s),
+                      100.0f }) *
+           1.15f;
 }
 
 // The map follows the camera in steps of this share of its width, and of these world units of height, so it can be kept
@@ -459,7 +484,7 @@ inline std::array<float, 3> PostFxGroundMapCenter(const float eye[3], float half
 // How far around the camera walls are kept for the plants that grow on them, with the same margin. 0 with none.
 inline float PostFxWallReach(const PostFxSettings& s) {
     return std::max({ s.moss ? s.mossDistance : 0.0f, s.vines ? s.vineDistance : 0.0f,
-                      PostFxWantsWallGrass(s) ? s.grassDistance : 0.0f }) *
+                      PostFxWantsWallGrass(s) ? s.grassDistance : 0.0f, PostFxIceReach(s) }) *
            1.15f;
 }
 

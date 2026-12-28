@@ -69,6 +69,12 @@ class MaterialMapCache {
         return it != mPlacedPlants.end() ? it->second : 0;
     }
 
+    // Where a growth map FindGrowthMap returned paints ice crystals, null where it paints none
+    const PaintedCells* IceCells(const Fast::Texture* map) const {
+        auto it = mIceCells.find(map);
+        return it != mIceCells.end() ? &it->second : nullptr;
+    }
+
   private:
     using Future = std::shared_future<std::shared_ptr<Ship::IResource>>;
 
@@ -98,6 +104,7 @@ class MaterialMapCache {
     };
     std::unordered_map<std::string, GrowthEntry, PathHash, std::equal_to<>> mGrowthMaps;
     std::unordered_map<const Fast::Texture*, uint8_t> mPlacedPlants;
+    std::unordered_map<const Fast::Texture*, PaintedCells> mIceCells;
     std::unique_ptr<MipBuilder> mBuilder;
 };
 

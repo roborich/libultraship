@@ -103,13 +103,8 @@ bool GroundPlantsMayGrow(const PostFxFrame& frame) {
     return frame.groundVertCount > 0 && (AnyGrassMayGrow(frame) || AnyMossMayGrow(frame));
 }
 
-bool AnyWallBatchGrows(const PostFxFrame& frame, uint8_t flag) {
-    return std::any_of(frame.wallBatches, frame.wallBatches + frame.wallBatchCount,
-                       [flag](const PostFxGroundBatch& batch) { return (batch.material.placedPlants & flag) != 0; });
-}
-
 bool AnyWallMossMayGrow(const PostFxFrame& frame) {
-    return frame.params->settings.moss && AnyWallBatchGrows(frame, kPostFxWallMoss);
+    return frame.params->settings.moss && AnyBatchGrows(frame.wallBatches, frame.wallBatchCount, kPostFxWallMoss);
 }
 
 // A growth map wraps as its texture does
@@ -177,7 +172,7 @@ void PostFxOGL::PreparePostFxGrass(const PostFxFrame& frame) {
     RestoreState(saved);
 }
 
-// Plants grown from the ground map, and plants on walls and flowers, which need none
+// Plants grown from the ground map, and plants on walls, flowers and ice crystals, which need none
 void PostFxOGL::DrawPostFxGrass(int fbId, const PostFxFrame& frame) {
     FramebufferOGL* target = Framebuffer(fbId);
     if (target == nullptr || frame.params == nullptr) {
@@ -186,7 +181,8 @@ void PostFxOGL::DrawPostFxGrass(int fbId, const PostFxFrame& frame) {
     const bool ground = GroundMapCurrent(frame);
     const bool walls = frame.wallBatchCount > 0;
     const bool flowers = WantsFlowers(frame);
-    if (!ground && !walls && !flowers) {
+    const bool ice = WantsIceCrystals(frame);
+    if (!ground && !walls && !flowers && !ice) {
         return;
     }
     mTime = Seconds();
@@ -201,6 +197,9 @@ void PostFxOGL::DrawPostFxGrass(int fbId, const PostFxFrame& frame) {
     }
     if (flowers) {
         DrawFlowers(*target, frame);
+    }
+    if (ice) {
+        DrawIceCrystals(*target, frame);
     }
     mDevTools->EndPass(PostFxDevTools::kGrassPass);
     RestoreState(saved);
@@ -350,10 +349,11 @@ void PostFxOGL::DrawGrassCorners(const PostFxFrame& frame) {
     DrawFullscreen(mCornerMap.fbo, kGroundMapSize, kGroundMapSize);
 }
 
-// Whether the next world may draw any plants from what this one captured: the ground's, the walls' or flowers
+// Whether the next world may draw any plants from what this one captured: the ground's, the walls', flowers or
+// ice crystals
 bool PostFxOGL::PlantsMayGrow(const PostFxFrame& frame) const {
     return PostFxWantsPlants(*frame.params) &&
-           (GroundPlantsMayGrow(frame) || frame.wallBatchCount > 0 || WantsFlowers(frame));
+           (GroundPlantsMayGrow(frame) || frame.wallBatchCount > 0 || WantsFlowers(frame) || WantsIceCrystals(frame));
 }
 
 bool PostFxOGL::GroundMapCurrent(const PostFxFrame& frame) const {

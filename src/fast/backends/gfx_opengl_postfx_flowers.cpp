@@ -27,8 +27,7 @@ const char* FlowerShaderDefines() {
 // Flowers grow on ground whose growth maps paint them, once their images have loaded
 bool PostFxOGL::WantsFlowers(const PostFxFrame& frame) const {
     return PostFxWantsFlowers(frame.params->settings) && frame.flowers != nullptr && frame.groundVertCount > 0 &&
-           std::any_of(frame.groundBatches, frame.groundBatches + frame.groundBatchCount,
-                       [](const PostFxGroundBatch& b) { return (b.material.placedPlants & kPostFxFlowers) != 0; });
+           AnyBatchGrows(frame.groundBatches, frame.groundBatchCount, kPostFxFlowers);
 }
 
 // The flowers on the ground within the grass's reach that show in the camera's view. WantsFlowers said they grow.
@@ -37,42 +36,28 @@ void PostFxOGL::DrawFlowers(const FramebufferOGL& target, const PostFxFrame& fra
         return;
     }
     const PlacedPlant plant = FlowerPlant(frame.params->settings);
-    GatherFlowerGround(frame);
+    mFlowerGround.Clear();
+    mFlowerGround.Gather(frame.groundVerts, frame.groundBatches, frame.groundBatchCount, plant.flag);
     mFlowers.clumps.clear();
     mFlowers.draws.clear();
-    FindPlantInstances(mFlowerBatches.data(), mFlowerBatches.size(), plant.flag, mFlowers,
-                       [&](int tri) { AddClumps(frame, mFlowerVerts.data(), tri, plant, mFlowers); });
+    FindPlantInstances(mFlowerGround.batches.data(), mFlowerGround.batches.size(), plant.flag, mFlowers,
+                       [&](size_t, int tri) { AddClumps(frame, mFlowerGround.verts.data(), tri, plant, mFlowers); });
     if (mFlowers.clumps.empty()) {
         return;
     }
     EnsurePlantBuffers();
     UpdateFlowerAtlas(*frame.flowers);
-    UploadTriangles(mFlowerTris, mFlowerVerts.data(), mFlowerVerts.size() / kPostFxGroundVertexFloats);
+    UploadTriangles(mFlowerGround.tris, mFlowerGround.verts.data(), mFlowerGround.VertCount());
     BeginPlantPass(target, frame);
-    BindTexture(kUnitPlantTris, mFlowerTris.texture.id);
+    BindTexture(kUnitPlantTris, mFlowerGround.tris.texture.id);
     BindTexture(kUnitFlowers, mFlowerAtlas.id);
     glBindVertexArray(mPlantVao);
     glBindBuffer(GL_ARRAY_BUFFER, mPlantClumpVbo);
     SetPlantUniforms(mFlowerProgram, frame, plant.reach);
     SetFlowerUniforms(mFlowerProgram, frame);
     SetSurfaceLightUniforms(mFlowerProgram, frame);
-    DrawPlantInstances(mFlowerProgram, mFlowerBatches.data(), mFlowers, kFlowerVerts, kGrassClumpsPerInstance, false);
-}
-
-// The ground batches whose growth maps grow flowers, their triangles gathered on their own: the rest of the ground
-// isn't uploaded for them
-void PostFxOGL::GatherFlowerGround(const PostFxFrame& frame) {
-    mFlowerBatches.clear();
-    mFlowerVerts.clear();
-    for (size_t b = 0; b < frame.groundBatchCount; b++) {
-        const PostFxGroundBatch& batch = frame.groundBatches[b];
-        if ((batch.material.placedPlants & kPostFxFlowers) == 0) {
-            continue;
-        }
-        const float* first = frame.groundVerts + batch.firstVert * kPostFxGroundVertexFloats;
-        mFlowerBatches.push_back({ batch.material, mFlowerVerts.size() / kPostFxGroundVertexFloats, batch.vertCount });
-        mFlowerVerts.insert(mFlowerVerts.end(), first, first + batch.vertCount * kPostFxGroundVertexFloats);
-    }
+    DrawPlantInstances(mFlowerProgram, mFlowerGround.batches.data(), mFlowers, kFlowerVerts, kGrassClumpsPerInstance,
+                       false);
 }
 
 // A flower to about every spacing's square of a triangle, as far off as the grass reaches, standing up to the largest

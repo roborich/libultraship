@@ -168,6 +168,8 @@ const char* GrassShaderDefines();
 const char* WallShaderDefines();
 // ...and the flowers', placed as plants on walls are
 const char* FlowerShaderDefines();
+// ...and the ice crystals', likewise
+const char* IceShaderDefines();
 // The layout and constants the window shaders are compiled with
 const char* WindowShaderDefines();
 // The wind the air map is drawn from (kPostFxWindDir and the rest)

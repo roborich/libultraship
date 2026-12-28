@@ -430,7 +430,8 @@ class PostFxOGL final : public PostFxBackend {
     };
     void DrawWallPlants(const FramebufferOGL& target, const PostFxFrame& frame);
     void DrawPlantInstances(Program& p, const PostFxGroundBatch* batches, const PlantInstances& instances,
-                            int clumpVerts, int clumpsPerInstance, bool surfaceColors);
+                            int clumpVerts, int clumpsPerInstance, bool surfaceColors,
+                            GLenum primitive = GL_TRIANGLE_STRIP);
     template <typename AddTriangle>
     static void FindPlantInstances(const PostFxGroundBatch* batches, size_t count, uint8_t flag, PlantInstances& out,
                                    AddTriangle add);
@@ -470,7 +471,10 @@ class PostFxOGL final : public PostFxBackend {
     static PlacedPlant FlowerPlant(const PostFxSettings& s);
     void SetFlowerUniforms(Program& p, const PostFxFrame& frame);
     void UpdateFlowerAtlas(const PostFxFlowerAtlas& atlas);
-    void GatherFlowerGround(const PostFxFrame& frame);
+    // Ice crystals on the ground and walls, in gfx_opengl_postfx_ice.cpp
+    static bool WantsIceCrystals(const PostFxFrame& frame);
+    void DrawIceCrystals(const FramebufferOGL& target, const PostFxFrame& frame);
+    void FindIceInstances(const PostFxFrame& frame);
 
     GLuint RunWorldPass(const PostFxFrame& frame, const PostFxWorldPlan& plan, GLuint source, GLuint fog, Target& dest);
     GLuint RunDof(const PostFxFrame& frame, GLuint source, Target& dest);
@@ -512,6 +516,7 @@ class PostFxOGL final : public PostFxBackend {
     Program mWallVinesProgram;
     Program mWallGrassProgram;
     Program mFlowerProgram;
+    Program mIceProgram;
     Program mLeafClaimsProgram;
     Program mLeafKeepProgram;
     Program mFloorProgram;
@@ -530,7 +535,7 @@ class PostFxOGL final : public PostFxBackend {
     Program mWaterChurnProgram; // The water's surface where waterfalls land in it
     Program mFallProgram;
     Program mFallMistProgram;
-    std::array<Program*, 48> mPrograms;
+    std::array<Program*, 49> mPrograms;
 
     GLuint mVao = 0;
     Texture mNoise;
@@ -818,11 +823,23 @@ class PostFxOGL final : public PostFxBackend {
     };
     WallsSeen mVineSpotsSeen;
     WallsSeen mWallTrisSeen;
-    // Flowers: the ground batches that grow them with their triangles alone, uploaded as the wall triangles are, the
-    // instances that draw them, and the flowers' images
-    std::vector<PostFxGroundBatch> mFlowerBatches;
-    std::vector<float> mFlowerVerts;
-    TriangleTexture mFlowerTris;
+    // The batches that grow a plant with their triangles alone, gathered so that the rest aren't uploaded for it, and
+    // those triangles as uploaded
+    struct PlantSurfaces {
+        std::vector<PostFxGroundBatch> batches;
+        std::vector<float> verts;
+        TriangleTexture tris;
+
+        void Clear();
+        void Gather(const float* from, const PostFxGroundBatch* fromBatches, size_t count, uint8_t flag);
+        size_t VertCount() const;
+    };
+    // Ice crystals: the ground and walls that grow them, and the instances that draw them, each some of the crystals on
+    // a patch of a triangle (the triangle, the patch's code, the first crystal, and how many the patch has)
+    PlantSurfaces mIceSurfaces;
+    PlantInstances mIce;
+    // Flowers: the ground that grows them, the instances that draw them, and their images
+    PlantSurfaces mFlowerGround;
     PlantInstances mFlowers;
     Texture mFlowerAtlas;
     uint32_t mFlowerAtlasVersion = 0;
@@ -842,7 +859,7 @@ class PostFxOGL final : public PostFxBackend {
     std::unique_ptr<PostFxDevTools> mDevTools;
 };
 
-// The instances that draw a plant on the batches whose growth maps grow it, each triangle's added by add
+// The instances that draw a plant on the batches whose growth maps grow it, each of a batch's triangles added by add
 template <typename AddTriangle>
 void PostFxOGL::FindPlantInstances(const PostFxGroundBatch* batches, size_t count, uint8_t flag, PlantInstances& out,
                                    AddTriangle add) {
@@ -853,7 +870,7 @@ void PostFxOGL::FindPlantInstances(const PostFxGroundBatch* batches, size_t coun
         }
         const size_t firstInstance = out.clumps.size() / 4;
         for (size_t v = batch.firstVert; v + 2 < batch.firstVert + batch.vertCount; v += 3) {
-            add((int)(v / 3));
+            add(b, (int)(v / 3));
         }
         const size_t instances = out.clumps.size() / 4 - firstInstance;
         if (instances > 0) {

@@ -689,7 +689,7 @@ void InterpreterPostFx::AddWater(const PostFxTriangle& tri, const bool usedTextu
 }
 
 // Surfaces of the scene's rooms near enough to the camera for plants to reach: upward-facing ground, and walls whose
-// growth maps grow moss or vines
+// growth maps grow moss, vines, grass or ice crystals
 bool InterpreterPostFx::IsPlantSurface(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3,
                                        bool& wall) const {
     if (!(v1->ground && v2->ground && v3->ground)) {
@@ -816,6 +816,7 @@ void InterpreterPostFx::AddGround(const PostFxTriangle& tri, const bool usedText
     for (int i = 0; i < 2; i++) {
         material.growth[i] = material.textures[i] != 0 ? growth[i] : 0;
         material.growthMaps[i] = material.textures[i] != 0 ? growthMaps[i] : nullptr;
+        material.iceCells[i] = mMaterialMaps.IceCells(material.growthMaps[i]);
         material.placedPlants |= material.textures[i] != 0 ? placedPlants[i] & mCapture.PlacedPlants() : 0;
         std::copy(wrap[i], wrap[i] + 2, material.wrap[i]);
     }

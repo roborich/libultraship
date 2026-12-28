@@ -5,6 +5,7 @@
 #include "gfx_opengl_postfx_devtools.h"
 #include "gfx_opengl_postfx_shaders.h"
 #include "gfx_opengl_postfx_grass_shaders.h"
+#include "gfx_opengl_postfx_ice_shaders.h"
 #include "gfx_opengl_postfx_walls_shaders.h"
 #include "gfx_opengl_postfx_flowers_shaders.h"
 #include "gfx_opengl_postfx_sky_shaders.h"
@@ -81,6 +82,12 @@ const char* WallGrassVs() {
 const char* FlowerVs() {
     static const std::string source =
         PlantVsBase() + PostFxShaders::kGrowthCodes + PostFxShaders::kPlacedPlantsVs + PostFxShaders::kFlowerVsMain;
+    return source.c_str();
+}
+
+const char* IceVs() {
+    static const std::string source =
+        PlantVsBase() + PostFxShaders::kGrowthCodes + PostFxShaders::kPlacedPlantsVs + PostFxShaders::kIceVsMain;
     return source.c_str();
 }
 
@@ -816,6 +823,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mWallVinesProgram{ "wall_vines", WallVinesVs(), PostFxShaders::kGrassFs, 0, WallShaderDefines() },
       mWallGrassProgram{ "wall_grass", WallGrassVs(), PostFxShaders::kGrassFs, 0, WallShaderDefines() },
       mFlowerProgram{ "flowers", FlowerVs(), PostFxShaders::kFlowerFs, 0, FlowerShaderDefines() },
+      mIceProgram{ "ice", IceVs(), PostFxShaders::kGrassFs, 0, IceShaderDefines() },
       mLeafClaimsProgram{ "leaf_claims", LeafClaimsVs(), PostFxShaders::kLeafClaimsFs, 0, WallShaderDefines() },
       mLeafKeepProgram{ "leaf_keep", LeafKeepVs(), PostFxShaders::kLeafKeepFs, 0, WallShaderDefines() },
       mFloorProgram{ "floor", PostFxShaders::kFloorVs, FloorFs(), 0 },
@@ -871,6 +879,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                  &mWallVinesProgram,
                  &mWallGrassProgram,
                  &mFlowerProgram,
+                 &mIceProgram,
                  &mLeafClaimsProgram,
                  &mLeafKeepProgram,
                  &mFloorProgram,

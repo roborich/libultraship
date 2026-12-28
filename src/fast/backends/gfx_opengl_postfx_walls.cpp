@@ -59,54 +59,8 @@ float VinePad(const PostFxSettings& s) {
     return std::max(s.vineHeight, s.vineHangLength) + s.vineLeafSize * 1.5f;
 }
 
-// A wall or ground triangle as captured: its corners, its area and which way it faces
-struct PlantTriangle {
-    const float* corners[3];
-    float area;
-    float normal[3];
-};
-
-PlantTriangle TriangleOf(const float* verts, int tri) {
-    PlantTriangle t;
-    for (int k = 0; k < 3; k++) {
-        t.corners[k] = verts + ((size_t)tri * 3 + k) * kPostFxGroundVertexFloats;
-    }
-    float ab[3], ac[3];
-    for (int j = 0; j < 3; j++) {
-        ab[j] = t.corners[1][j] - t.corners[0][j];
-        ac[j] = t.corners[2][j] - t.corners[0][j];
-    }
-    const float cross[3] = { ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2],
-                             ab[0] * ac[1] - ab[1] * ac[0] };
-    const float length = std::sqrt(cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]);
-    t.area = 0.5f * length;
-    for (int j = 0; j < 3; j++) {
-        t.normal[j] = length > 0.0f ? cross[j] / length : 0.0f;
-    }
-    return t;
-}
-
 PlantTriangle WallTriangleOf(const PostFxFrame& frame, int tri) {
     return TriangleOf(frame.wallVerts, tri);
-}
-
-// Whether the triangle, its bounds widened by pad, lies within reach of the eye, and how far off squared
-bool TriangleNear(const PostFxFrame& frame, const PlantTriangle& t, float reach, float pad, PostFxBounds& bounds,
-                  float& distSq) {
-    distSq = 0.0f;
-    for (int j = 0; j < 3; j++) {
-        bounds.min[j] = std::min({ t.corners[0][j], t.corners[1][j], t.corners[2][j] }) - pad;
-        bounds.max[j] = std::max({ t.corners[0][j], t.corners[1][j], t.corners[2][j] }) + pad;
-        const float d = std::max({ bounds.min[j] - frame.eye[j], 0.0f, frame.eye[j] - bounds.max[j] });
-        distSq += d * d;
-    }
-    return distSq <= reach * reach;
-}
-
-// ...and shows in the camera's view
-bool TriangleShows(const PostFxFrame& frame, const PlantTriangle& t, float reach, float pad, float& distSq) {
-    PostFxBounds bounds;
-    return TriangleNear(frame, t, reach, pad, bounds, distSq) && PostFxBoxVisible(&frame.viewProj[0][0], bounds, true);
 }
 
 // How much the growth maps grow vines at a point of a wall triangle, as shares of the way along its second and third
@@ -296,7 +250,7 @@ void PostFxOGL::DrawWallPlants(const FramebufferOGL& target, const PostFxFrame& 
     }
     if (s.moss && Ready(mWallMossProgram) && MossClumpsCurrent(true, s)) {
         FindPlantInstances(frame.wallBatches, frame.wallBatchCount, moss.flag, mWallMoss,
-                           [&](int tri) { AddClumps(frame, frame.wallVerts, tri, moss, mWallMoss); });
+                           [&](size_t, int tri) { AddClumps(frame, frame.wallVerts, tri, moss, mWallMoss); });
     }
     if (s.vines && Ready(mWallVinesProgram)) {
         UpdateVineSpots(frame);
@@ -304,7 +258,7 @@ void PostFxOGL::DrawWallPlants(const FramebufferOGL& target, const PostFxFrame& 
     }
     if (PostFxWantsWallGrass(s) && Ready(mWallGrassProgram)) {
         FindPlantInstances(frame.wallBatches, frame.wallBatchCount, grass.flag, mWallGrass,
-                           [&](int tri) { AddClumps(frame, frame.wallVerts, tri, grass, mWallGrass); });
+                           [&](size_t, int tri) { AddClumps(frame, frame.wallVerts, tri, grass, mWallGrass); });
     }
     if (mWallMoss.clumps.empty() && mWallVines.clumps.empty() && mWallGrass.clumps.empty()) {
         return;
@@ -379,7 +333,7 @@ void PostFxOGL::SetSurfaceLightUniforms(Program& p, const PostFxFrame& frame) {
 // The program's uniforms are set; its instances go to the bound buffer and draw a batch at a time. Plants that take
 // their surface's colors (grass on walls, and moss set to) read its textures.
 void PostFxOGL::DrawPlantInstances(Program& p, const PostFxGroundBatch* batches, const PlantInstances& instances,
-                                   int clumpVerts, int clumpsPerInstance, bool surfaceColors) {
+                                   int clumpVerts, int clumpsPerInstance, bool surfaceColors, GLenum primitive) {
     glUniform1i(p.Loc("uClumpVerts"), clumpVerts);
     glBufferData(GL_ARRAY_BUFFER, instances.clumps.size() * sizeof(int32_t), instances.clumps.data(), GL_STREAM_DRAW);
     for (const PlantDraw& draw : instances.draws) {
@@ -393,7 +347,7 @@ void PostFxOGL::DrawPlantInstances(Program& p, const PostFxGroundBatch* batches,
         glUniform1f(p.Loc("uSurfaceLit"), material.lit ? 1.0f : 0.0f);
         // No base instance before GL 4.2 and in GLES, so the instance data is pointed at instead
         glVertexAttribIPointer(0, 4, GL_INT, 4 * sizeof(int32_t), (void*)(draw.firstInstance * 4 * sizeof(int32_t)));
-        glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, clumpsPerInstance * clumpVerts, (GLsizei)draw.instances);
+        glDrawArraysInstanced(primitive, 0, clumpsPerInstance * clumpVerts, (GLsizei)draw.instances);
     }
 }
 
@@ -663,6 +617,29 @@ void PostFxOGL::EnsurePlantBuffers() {
     glBindBuffer(GL_ARRAY_BUFFER, mPlantClumpVbo);
     glEnableVertexAttribArray(0);
     glVertexAttribDivisor(0, 1);
+}
+
+void PostFxOGL::PlantSurfaces::Clear() {
+    batches.clear();
+    verts.clear();
+}
+
+size_t PostFxOGL::PlantSurfaces::VertCount() const {
+    return verts.size() / kPostFxGroundVertexFloats;
+}
+
+// Adds the batches whose growth maps grow the plant
+void PostFxOGL::PlantSurfaces::Gather(const float* from, const PostFxGroundBatch* fromBatches, size_t count,
+                                      uint8_t flag) {
+    for (size_t b = 0; b < count; b++) {
+        const PostFxGroundBatch& batch = fromBatches[b];
+        if ((batch.material.placedPlants & flag) == 0) {
+            continue;
+        }
+        const float* first = from + batch.firstVert * kPostFxGroundVertexFloats;
+        batches.push_back({ batch.material, VertCount(), batch.vertCount });
+        verts.insert(verts.end(), first, first + batch.vertCount * kPostFxGroundVertexFloats);
+    }
 }
 
 // Uploaded again unless this world's plants uploaded the same walls

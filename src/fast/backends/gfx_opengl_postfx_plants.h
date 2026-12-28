@@ -2,7 +2,7 @@
 
 // The clump layout grass and moss share, on the ground and on walls
 
-#include "fast/postfx.h"
+#include "gfx_opengl_postfx_internal.h"
 
 #include <algorithm>
 #include <cmath>
@@ -83,6 +83,58 @@ inline float MossReach(const PostFxSettings& s) {
 
 inline float MossTallest(const PostFxSettings& s) {
     return s.mossSize * kMossTallestScale;
+}
+
+// A wall or ground triangle as captured: its corners, its area and which way it faces
+struct PlantTriangle {
+    const float* corners[3];
+    float area;
+    float normal[3];
+};
+
+inline PlantTriangle TriangleOf(const float* verts, int tri) {
+    PlantTriangle t;
+    for (int k = 0; k < 3; k++) {
+        t.corners[k] = verts + ((size_t)tri * 3 + k) * kPostFxGroundVertexFloats;
+    }
+    float ab[3], ac[3];
+    for (int j = 0; j < 3; j++) {
+        ab[j] = t.corners[1][j] - t.corners[0][j];
+        ac[j] = t.corners[2][j] - t.corners[0][j];
+    }
+    const float cross[3] = { ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2],
+                             ab[0] * ac[1] - ab[1] * ac[0] };
+    const float length = std::sqrt(cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]);
+    t.area = 0.5f * length;
+    for (int j = 0; j < 3; j++) {
+        t.normal[j] = length > 0.0f ? cross[j] / length : 0.0f;
+    }
+    return t;
+}
+
+// Whether the triangle, its bounds widened by pad, lies within reach of the eye, and how far off squared
+inline bool TriangleNear(const PostFxFrame& frame, const PlantTriangle& t, float reach, float pad, PostFxBounds& bounds,
+                         float& distSq) {
+    distSq = 0.0f;
+    for (int j = 0; j < 3; j++) {
+        bounds.min[j] = std::min({ t.corners[0][j], t.corners[1][j], t.corners[2][j] }) - pad;
+        bounds.max[j] = std::max({ t.corners[0][j], t.corners[1][j], t.corners[2][j] }) + pad;
+        const float d = std::max({ bounds.min[j] - frame.eye[j], 0.0f, frame.eye[j] - bounds.max[j] });
+        distSq += d * d;
+    }
+    return distSq <= reach * reach;
+}
+
+// ...and shows in the camera's view
+inline bool TriangleShows(const PostFxFrame& frame, const PlantTriangle& t, float reach, float pad, float& distSq) {
+    PostFxBounds bounds;
+    return TriangleNear(frame, t, reach, pad, bounds, distSq) && PostFxBoxVisible(&frame.viewProj[0][0], bounds, true);
+}
+
+// Whether any of the batches' growth maps grow a placed plant (kPostFxWallMoss, ...)
+inline bool AnyBatchGrows(const PostFxGroundBatch* batches, size_t count, uint8_t flag) {
+    return std::any_of(batches, batches + count,
+                       [flag](const PostFxGroundBatch& batch) { return (batch.material.placedPlants & flag) != 0; });
 }
 
 } // namespace Fast
