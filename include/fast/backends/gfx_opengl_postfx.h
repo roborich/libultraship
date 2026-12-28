@@ -271,6 +271,7 @@ class PostFxOGL final : public PostFxBackend {
     void BeginDepthView(int x, int y, int size);
     void EndDepthPass();
     void UploadCasters(const PostFxFrame& frame);
+    void WarmCasters(const PostFxFrame& frame);
     void DrawCasters(const PostFxFrame& frame, const PostFxCasterView& view);
     void RenderShadowMap(const PostFxFrame& frame);
     void RenderPointShadowMaps(const PostFxFrame& frame);
@@ -636,6 +637,7 @@ class PostFxOGL final : public PostFxBackend {
     // Two orthographic depth views side by side: [0] straight down, for where rain reaches, and [1] from the
     // current lightning strike
     DepthAtlas mSkyAtlas;
+    DepthAtlas mWarmAtlas; // A single texel (WarmCasters)
     float mSkyViewProj[2][16] = {};
     bool mRainMapValid = false;
     bool mLightningMapValid = false;

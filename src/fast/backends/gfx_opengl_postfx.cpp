@@ -1434,7 +1434,7 @@ void PostFxOGL::ReleaseIdleTargets() {
             release(t);
         }
     }
-    for (DepthAtlas* atlas : { &mShadowAtlas, &mPointShadowAtlas, &mSkyAtlas, &mWindowAtlas }) {
+    for (DepthAtlas* atlas : { &mShadowAtlas, &mPointShadowAtlas, &mSkyAtlas, &mWarmAtlas, &mWindowAtlas }) {
         if (atlas->fbo != 0 && idle(atlas->lastUsed)) {
             DestroyDepthAtlas(*atlas);
         }
@@ -1498,6 +1498,24 @@ void PostFxOGL::UploadCasters(const PostFxFrame& frame) {
         glBufferData(GL_ARRAY_BUFFER, frame.cutoutVertCount * kPostFxCutoutVertexFloats * sizeof(float),
                      frame.cutoutVerts, GL_STREAM_DRAW);
     }
+}
+
+// Draws nothing with the uploaded casters. The sun's shadow map takes milliseconds longer to draw on Apple's GPUs when
+// it is the first to use them in a frame, most likely as the driver then stores and reloads that large map midway.
+void PostFxOGL::WarmCasters(const PostFxFrame& frame) {
+    bool solid = frame.casterVertCount > 0;
+    Program& p = solid ? mShadowProgram : mShadowCutoutProgram;
+    EnsureDepthAtlas(mWarmAtlas, 1, 1, "warm-up map");
+    if ((!solid && frame.cutoutVertCount == 0) || !Ready(p) || !mWarmAtlas.complete) {
+        return;
+    }
+    static const float kNowhere[16] = {}; // Every corner lands on one point
+    BeginDepthPass(mWarmAtlas, false);
+    glUseProgram(p.id);
+    glUniformMatrix4fv(p.Loc("uLightViewProj"), 1, GL_FALSE, kNowhere);
+    glBindVertexArray(solid ? mCasterVao : mCutoutVao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    EndDepthPass();
 }
 
 // Draws the runs of vertices handed to it, joining runs that follow each other into one draw call
@@ -1688,6 +1706,7 @@ void PostFxOGL::RenderShadowInputs(const PostFxFrame& frame, const PostFxOpaqueP
         RenderSkyMaps(frame, plan.rainMap, plan.lightningMap);
     }
     if (plan.sunShadowMap) {
+        WarmCasters(frame);
         RenderShadowMap(frame);
     }
     if (plan.pointShadowMaps) {
