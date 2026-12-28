@@ -1,0 +1,89 @@
+#ifdef ENABLE_OPENGL
+
+#include "fast/backends/gfx_opengl_postfx.h"
+#include "gfx_opengl_postfx_internal.h"
+#include "gfx_opengl_postfx_air_shaders.h"
+#include "gfx_opengl_postfx_fog_shaders.h"
+#include "gfx_opengl_postfx_snow_shaders.h"
+
+#include <algorithm>
+#include <string>
+
+// Falling snow, drawn in place of the game's
+
+namespace Fast {
+
+namespace {
+
+// Cells along each side of each of the grids of flakes around the eye (kSnowVs), and how many grids there are
+constexpr int kSnowGrid = 30;
+constexpr int kSnowLayers = 3;
+// World units a second snow falls at Snow Fall Speed 1, and the usual wind blows it along at Snow Wind 1. The gusts that bend the plants
+// carry it this many times as far as they do the air on top of that.
+constexpr float kSnowFall = 55.0f;
+constexpr float kSnowSteadyWind = kPostFxWindSpeed * 0.7f;
+constexpr float kSnowGusts = 0.5f;
+// Seconds it moves on at most in a frame, so that after a hitch or a pause it picks up where it was
+constexpr float kMaxSnowStep = 0.1f;
+
+} // namespace
+
+const char* SnowVs() {
+    static const std::string source =
+        std::string(PostFxShaders::kAirRead) + PostFxShaders::kTerrainRead + PostFxShaders::kSnowVs;
+    return source.c_str();
+}
+
+const char* SnowShaderDefines() {
+    static const std::string defines =
+        std::string(WindShaderDefines()) + "#define SNOW_GRID " + std::to_string(kSnowGrid) + "\n";
+    return defines.c_str();
+}
+
+// Snow falls and blows on from where it was, so that a change in the wind or the settings turns it without a jump
+void PostFxOGL::StepSnow(const PostFxSettings& s) {
+    float dt = std::clamp(mTime - mSnowTime, 0.0f, kMaxSnowStep);
+    mSnowTime = mTime;
+    float wind = kSnowSteadyWind * std::max(s.snowWind, 0.0f) * mWind.strength;
+    mSnowSpeed[0] = mWind.dir[0] * wind;
+    mSnowSpeed[1] = -kSnowFall * std::max(s.snowFallSpeed, 0.0f);
+    mSnowSpeed[2] = mWind.dir[2] * wind;
+    for (int i = 0; i < 3; i++) {
+        mSnowMoved[i] += mSnowSpeed[i] * dt;
+    }
+}
+
+// Lays the snow over an image and returns the texture that then holds both, which is always mPingA's: TAA goes on from
+// its own image next frame, which must not have the snow in it
+GLuint PostFxOGL::DrawSnow(const PostFxFrame& frame, float amount, GLuint image) {
+    if (image != mPingA.Color().id) {
+        glUseProgram(mCopyProgram.id);
+        BindTexture(kUnitScene, image);
+        DrawFullscreen(mPingA.fbo, mWidth, mHeight);
+    }
+    const PostFxSettings& s = frame.params->settings;
+    StepSnow(s);
+    Program& p = mSnowProgram;
+    BindTexture(kUnitFrontDepth, FrontDepth());
+    SetViewUniforms(p, frame);
+    SetAirUniforms(p);
+    SetTerrainUniforms(p);
+    glUniform2fv(p.Loc("uJitter"), 1, frame.jitter);
+    glUniform2f(p.Loc("uViewportSize"), (float)frame.viewport[2], (float)frame.viewport[3]);
+    glUniform1f(p.Loc("uSnow"), amount);
+    glUniform1f(p.Loc("uSnowSize"), std::max(s.snowSize, 0.1f));
+    glUniform1f(p.Loc("uSnowFlurry"), std::max(s.snowFlurry, 0.0f));
+    glUniform1f(p.Loc("uSnowGusts"), kSnowGusts * std::max(s.snowWind, 0.0f));
+    glUniform3fv(p.Loc("uSnowMoved"), 1, mSnowMoved);
+    glUniform3fv(p.Loc("uSnowSpeed"), 1, mSnowSpeed);
+    BindFullscreen(mPingA.fbo, mWidth, mHeight);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, kSnowGrid * kSnowGrid * kSnowGrid * kSnowLayers);
+    glDisable(GL_BLEND);
+    return mPingA.Color().id;
+}
+
+} // namespace Fast
+
+#endif

@@ -186,6 +186,9 @@ inline bool PostFxWantsShoreWetness(const PostFxParams& params) {
     return params.settings.wetSurfaces && params.numWaterPlanes > 0;
 }
 
+// Falling snow (gfx_opengl_postfx_snow.cpp)
+const char* SnowVs();
+const char* SnowShaderDefines();
 // The wind, and how far the mist reaches
 const char* FogShaderDefines();
 // Share of the air's motion the ground cover's streaks move with, which carries what Link stirs of it along too

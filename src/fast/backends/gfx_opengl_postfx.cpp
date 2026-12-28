@@ -8,6 +8,7 @@
 #include "gfx_opengl_postfx_walls_shaders.h"
 #include "gfx_opengl_postfx_flowers_shaders.h"
 #include "gfx_opengl_postfx_sky_shaders.h"
+#include "gfx_opengl_postfx_snow_shaders.h"
 #include "gfx_opengl_postfx_air_shaders.h"
 #include "gfx_opengl_postfx_falls_shaders.h"
 #include "gfx_opengl_postfx_fog_shaders.h"
@@ -655,6 +656,7 @@ struct PostFxWorldPlan {
     bool windowShafts;
     float waterShafts; // Under water, how brightly the sun shows through the waves, 0 for none
     float specks;      // Under water, the share of the specks drifting in it that show, 0 for none
+    float snow;        // How thickly snow falls, 0 for none
     float mist;        // 0 when too faint to draw
     bool fallMist;     // Mist where waterfalls land
     float cover;       // Ground cover's density, 0 when there is too little of it to draw
@@ -703,12 +705,13 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool windowMapsV
     plan.windowShafts = windowMapsValid && s.windowShaftStrength > 0.0f;
     plan.waterShafts = underwater && params.hasSun ? std::max(s.underwaterShafts, 0.0f) : 0.0f;
     plan.specks = underwater ? std::clamp(s.underwaterSpecks, 0.0f, 1.0f) : 0.0f;
+    plan.snow = s.snowfall && !underwater ? std::clamp(s.snowAmount * params.snow, 0.0f, 1.0f) : 0.0f;
     bool airLight =
         !underwater && (plan.mist > 0.0f || plan.cover > 0.0f || plan.haze || plan.beams || plan.windowShafts);
     plan.fogPass = airLight || plan.waterShafts > 0.0f || s.debugView == POSTFX_DEBUG_FOG;
     plan.mistMap = airLight && (plan.mist > 0.0f || plan.haze);
-    plan.worldPass =
-        plan.wet || plan.materials || plan.fogPass || plan.halo > 0.0f || plan.specks > 0.0f || plan.fallMist;
+    plan.worldPass = plan.wet || plan.materials || plan.fogPass || plan.halo > 0.0f || plan.specks > 0.0f ||
+                     plan.snow > 0.0f || plan.fallMist;
     plan.depthOfField = s.depthOfField;
     plan.bloom = s.bloom && s.bloomStrength > 0.0f;
     plan.taa = PostFxWantsJitter(params);
@@ -728,7 +731,8 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool windowMapsV
 bool PostFxOGL::WorldStageReadsFrontDepth(const PostFxFrame& frame) const {
     PostFxWorldPlan plan = PlanWorldStage(frame, mWindowMapsValid, mMapsValid, mWetValid, mFloatLight);
     const bool surfacesBehindFalls = (plan.wet || plan.materials) && PostFxHasWaterfalls(frame);
-    return plan.fogPass || plan.depthOfField || plan.specks > 0.0f || plan.fallMist || surfacesBehindFalls;
+    return plan.fogPass || plan.depthOfField || plan.specks > 0.0f || plan.snow > 0.0f || plan.fallMist ||
+           surfacesBehindFalls;
 }
 
 namespace {
@@ -832,6 +836,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                           WaterBelowShaderDefines() },
       mSpecksProgram{ "specks", PostFxShaders::kSpecksVs, PostFxShaders::kSpecksFs, kCore | kWater,
                       SpecksShaderDefines() },
+      mSnowProgram{ "snow", SnowVs(), PostFxShaders::kSnowFs, kCore, SnowShaderDefines() },
       mWaterChurnProgram{ "water_churn", PostFxShaders::kWaterVs, WaterChurnFs(), kCore | kShadows | kWater | kTrace,
                           WaterChurnShaderDefines() },
       mFallProgram{ "fall", FallVs(), FallFs(), kCore | kLights, FallShaderDefines() },
@@ -880,6 +885,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                  &mWaterProgram,
                  &mWaterBelowProgram,
                  &mSpecksProgram,
+                 &mSnowProgram,
                  &mWaterChurnProgram,
                  &mFallProgram,
                  &mFallMistProgram },
@@ -2494,6 +2500,9 @@ void PostFxOGL::RunWorldStage(const FramebufferOGL& target, const PostFxFrame& f
     if (plan.taa) {
         image = RunTaa(frame, image);
     }
+    if (plan.snow > 0.0f && Ready(mSnowProgram) && Ready(mCopyProgram)) {
+        image = DrawSnow(frame, plan.snow, image);
+    }
     if (plan.depthOfField) {
         image = RunDof(frame, image, image == mPingA.Color().id ? mPingB : mPingA);
     }
@@ -2554,8 +2563,8 @@ void PostFxOGL::Apply(const FramebufferOGL& target, const PostFxFrame& frame) {
             RunWorldStage(target, frame, plan);
             EndStage(target, frame, saved);
         }
-        // Only what reads the air steps it: plants and the ground cover
-        StepAir(frame, PlantsMayGrow(frame) || plan.cover > 0.0f);
+        // Only what reads the air steps it: plants, the ground cover and falling snow
+        StepAir(frame, PlantsMayGrow(frame) || plan.cover > 0.0f || plan.snow > 0.0f);
         mGBufferValid = mMapsValid = mSurfaceNormalsValid = mMotionValid = false;
         mKeptValid = mWetValid = mCausticsHanded = false;
         mFloatLight = false;

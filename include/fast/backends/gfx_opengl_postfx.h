@@ -351,6 +351,8 @@ class PostFxOGL final : public PostFxBackend {
     void DrawWaterBatch(Program& p, const PostFxParams& params, const PostFxWaterBatch& batch);
     void DrawWaterSide(Program& p, const PostFxFrame& frame, const PostFxWaterRun& run, bool aboveEye);
     void DrawSpecks(const PostFxFrame& frame, float amount, const Target& dest);
+    void StepSnow(const PostFxSettings& s);
+    GLuint DrawSnow(const PostFxFrame& frame, float amount, GLuint image);
     // Waterfalls, in gfx_opengl_postfx_falls.cpp
     void SetFallDampUniforms(Program& p, const PostFxFrame& frame);
     void SetWetnessUniforms(Program& p, const PostFxFrame& frame, bool on);
@@ -523,10 +525,11 @@ class PostFxOGL final : public PostFxBackend {
     Program mWaterProgram;
     Program mWaterBelowProgram; // The water's surface seen from the water beneath it
     Program mSpecksProgram;
+    Program mSnowProgram;
     Program mWaterChurnProgram; // The water's surface where waterfalls land in it
     Program mFallProgram;
     Program mFallMistProgram;
-    std::array<Program*, 47> mPrograms;
+    std::array<Program*, 48> mPrograms;
 
     GLuint mVao = 0;
     Texture mNoise;
@@ -575,6 +578,9 @@ class PostFxOGL final : public PostFxBackend {
     PostFxWindState mWind;      // As the air map was drawn with it
     float mFogDrifted[2] = {};  // How far the steady wind has carried the fog along x and z (StepFogMotion)
     float mFogBoiled = 0.0f;    // ...and seconds its shapes have changed for, at the rate Fog Sway sets
+    float mSnowMoved[3] = {};   // How far the snow has fallen and blown, world units (StepSnow)
+    float mSnowSpeed[3] = {};   // ...how fast it does, a second
+    float mSnowTime = 0.0f;     // ...and when it last moved on
     // The stir map around Link (kStirAdvectFs): its state and churn, taking turns frame to frame, mStir[mStirCurrent]
     // holding the latest; the step's own targets, the pressure ending in mStirPressure[0]; where it lies, when it
     // stepped, when Link last stirred it and the scene it was stirred in; whether it holds anything

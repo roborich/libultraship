@@ -189,6 +189,12 @@ typedef struct PostFxSettings {
     float cornerReach;   // World units from a wall its pooling reaches
     uint8_t stirAir;     // Link stirs the air he moves through: the ground cover and the plants follow
     float stirStrength;  // How hard he stirs it, 1 as tuned
+    uint8_t snowfall;    // Snow is drawn anew in place of the game's
+    float snowAmount;    // How thickly it falls, 0 to 1
+    float snowSize;      // How large its flakes are, 1 as tuned
+    float snowFallSpeed; // How fast it falls, 1 as the game's does on average
+    float snowFlurry;    // How far its flakes wander on the way down, 1 as tuned
+    float snowWind;      // How hard the wind blows it along, 1 as tuned
     float haloStrength;
     float normalMapStrength;
     float specularStrength;    // Highlights and reflections from material maps
@@ -364,6 +370,7 @@ typedef struct PostFxParams {
     PostFxPointLight pointLights[POSTFX_MAX_POINT_LIGHTS];
 
     float rain;           // 0-1, how hard it is raining right now
+    float snow;           // 0-1, how hard it is snowing, 0 also while the game draws its own snow
     float wetness;        // 0-1, follows the rain slowly: surfaces take a while to soak and to dry
     float lightningFlash; // 0-1 during a lightning strike
     uint8_t stormy;       // Lightning can strike in this scene
