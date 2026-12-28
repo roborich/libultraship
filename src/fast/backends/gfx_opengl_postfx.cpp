@@ -635,8 +635,8 @@ static PostFxOpaquePlan PlanOpaqueStage(const PostFxFrame& frame, bool mapsValid
     plan.sunShadows = s.shadows && params.hasSun;
     bool clouds = PostFxWantsClouds(params);
     plan.cloudShadows = clouds && params.hasSun && s.cloudShadowStrength > 0.0f;
-    plan.wet = plan.rainMap || PostFxWantsShoreWetness(params) || PostFxOGL::DampingImpacts(frame).count > 0 ||
-               s.debugView == POSTFX_DEBUG_WETNESS;
+    plan.wet = PostFxWantsRainWetness(params) || PostFxWantsShoreWetness(params) ||
+               PostFxOGL::DampingImpacts(frame).count > 0 || s.debugView == POSTFX_DEBUG_WETNESS;
     plan.lighting = plan.sunShadows || plan.cloudShadows || PostFxWantsAo(s) || PostFxWantsBounce(s) ||
                     plan.pointLights || plan.windowLight || plan.lightningMap || params.dimming > 0.0f || mapsValid ||
                     PostFxWantsCaustics(params) || PostFxWantsUnderwater(params) || plan.wet || debugOpaque;
@@ -705,7 +705,7 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool windowMapsV
     plan.windowShafts = windowMapsValid && s.windowShaftStrength > 0.0f;
     plan.waterShafts = underwater && params.hasSun ? std::max(s.underwaterShafts, 0.0f) : 0.0f;
     plan.specks = underwater ? std::clamp(s.underwaterSpecks, 0.0f, 1.0f) : 0.0f;
-    plan.snow = s.snowfall && !underwater ? std::clamp(s.snowAmount * params.snow, 0.0f, 1.0f) : 0.0f;
+    plan.snow = underwater ? 0.0f : PostFxSnowfall(params);
     bool airLight =
         !underwater && (plan.mist > 0.0f || plan.cover > 0.0f || plan.haze || plan.beams || plan.windowShafts);
     plan.fogPass = airLight || plan.waterShafts > 0.0f || s.debugView == POSTFX_DEBUG_FOG;
@@ -1638,7 +1638,7 @@ void PostFxOGL::RenderPointShadowMaps(const PostFxFrame& frame) {
     EndDepthPass();
 }
 
-// Where rain falls (straight down) and what the lightning strike lights, each into its half of the sky map
+// Where rain and snow fall (straight down) and what the lightning strike lights, each into its half of the sky map
 void PostFxOGL::RenderSkyMaps(const PostFxFrame& frame, bool rain, bool lightning) {
     mRainMapValid = false;
     mLightningMapValid = false;

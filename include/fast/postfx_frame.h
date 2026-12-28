@@ -277,8 +277,18 @@ struct PostFxFrame {
 };
 
 // Which effects need the world's shadow casters captured, shared by the interpreter and the backends
-inline bool PostFxWantsRainMap(const PostFxParams& p) {
+inline bool PostFxWantsRainWetness(const PostFxParams& p) {
     return p.settings.wetSurfaces && p.wetness > 0.0f;
+}
+
+// How thickly the shader's snow falls, from 0 for none to 1
+inline float PostFxSnowfall(const PostFxParams& p) {
+    return p.settings.snowfall ? std::clamp(p.settings.snowAmount * p.snow, 0.0f, 1.0f) : 0.0f;
+}
+
+// Where the sky is open straight up, which rain and snow fall from
+inline bool PostFxWantsRainMap(const PostFxParams& p) {
+    return PostFxWantsRainWetness(p) || PostFxSnowfall(p) > 0.0f;
 }
 
 inline bool PostFxWantsLightningMap(const PostFxParams& p) {

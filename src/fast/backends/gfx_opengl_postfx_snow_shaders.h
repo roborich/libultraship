@@ -7,9 +7,12 @@ namespace Fast::PostFxShaders {
 
 // One flake in some of the cells of three grids around the eye, each reaching farther than the last with its flakes
 // farther apart, so that a few near ones fall in front of many far ones. The grids move with the falling snow and flakes
-// are told apart by their cells, so they need no state. Needs kTerrainRead and kAirRead. SNOW_GRID comes from the backend.
+// are told apart by their cells, so they need no state. Needs kAirRead. SNOW_GRID comes from the backend.
 static const char* kSnowVs = R"(
 uniform mat4 uViewProj;
+uniform sampler2DShadow uSkyMap; // The rain's half of it, the view straight down (kPreludeShadows)
+uniform mat4 uSkyViewProj[2];
+uniform float uRainMapValid;
 uniform vec2 uJitter;     // TAA's, which the snow is drawn too late for
 uniform vec3 uEye;
 uniform float uTime;
@@ -36,7 +39,8 @@ const float SNOW_EXPOSURE = 0.022;       // Seconds of its motion a flake smears
 const vec3 SNOW_WANDER = vec3(16.0, 7.0, 16.0); // How far a flake wanders by itself, back and forth, world units
 const vec3 SNOW_EDDY = vec3(20.0, 5.0, 20.0);   // ...and along with the flakes around it
 const float SNOW_EDDY_TURN = 0.03; // Radians an eddy turns for each world unit across it
-const float SNOW_SHELTER = 30.0;         // None fall this far under the highest floor over them, as under a roof
+const float SNOW_SHELTER_EDGE = 4.0;     // Texels of the rain map over which snow thins out under a roof's edge
+const float SNOW_SHELTER_BIAS = 0.0004;
 
 vec3 SnowHash(vec3 p) {
     p = vec3(dot(p, vec3(127.1, 311.7, 74.7)), dot(p, vec3(269.5, 183.3, 246.1)), dot(p, vec3(113.5, 271.9, 124.6)));
@@ -53,8 +57,21 @@ vec3 Flurry(vec3 place, vec3 h, out vec3 speed) {
     return (sin(turn) * SNOW_WANDER + sin(eddyTurn) * SNOW_EDDY) * uSnowFlurry;
 }
 
-bool Sheltered(vec3 world) {
-    return uTerrainOn > 0.5 && world.y < TerrainAt(world.xz).x - SNOW_SHELTER;
+// How open the sky is over a point: 1 with nothing over it, 0 under a roof, in a tunnel or beneath a tree
+float OpenSky(vec3 world) {
+    vec3 uvz = (uSkyViewProj[0] * vec4(world, 1.0)).xyz * 0.5 + 0.5;
+    vec2 texel = vec2(1.0) / vec2(textureSize(uSkyMap, 0));
+    vec2 reach = texel * vec2(2.0, 1.0) * SNOW_SHELTER_EDGE;
+    if (uRainMapValid < 0.5 || any(lessThan(uvz.xy, reach)) || any(greaterThan(uvz.xy, 1.0 - reach))) {
+        return 1.0;
+    }
+    float open = 0.0;
+    for (int i = 0; i < 4; i++) {
+        vec2 corner = vec2((i & 1) != 0 ? 1.0 : -1.0, (i & 2) != 0 ? 1.0 : -1.0);
+        vec2 uv = (uvz.xy + corner * reach) * vec2(0.5, 1.0); // The left half of the atlas
+        open += textureLod(uSkyMap, vec3(uv, uvz.z - SNOW_SHELTER_BIAS), 0.0) * 0.25;
+    }
+    return open;
 }
 
 vec2 OnScreen(vec4 clip) {
@@ -91,7 +108,8 @@ void main() {
     }
     vec3 world = uEye + rel;
     vec4 center = uViewProj * vec4(world, 1.0);
-    if (center.w <= 1.0 || Sheltered(world)) {
+    float open = center.w > 1.0 ? OpenSky(world) : 0.0;
+    if (open <= 0.0) {
         return;
     }
     float radius = SNOW_RADIUS[layer] * mix(0.6, 1.5, h2.y * h2.y) * uSnowSize;
@@ -113,7 +131,7 @@ void main() {
     vCorner = corner;
     vDist = dist;
     vShade = mix(0.8, 1.1, h2.z);
-    vOpacity = smoothstep(SNOW_NEAR.x, SNOW_NEAR.y, dist) * (1.0 - smoothstep(0.7, 1.0, farthest / reach)) /
+    vOpacity = open * smoothstep(SNOW_NEAR.x, SNOW_NEAR.y, dist) * (1.0 - smoothstep(0.7, 1.0, farthest / reach)) /
                (grow * sqrt(longer));
     gl_Position = uViewProj * vec4(pos, 1.0);
     gl_Position.xy -= uJitter * gl_Position.w;

@@ -457,7 +457,7 @@ uniform float uShadowSoftness;
 uniform float uShadowTexel[2];
 uniform float uShadowsValid;
 
-// Two orthographic depth views side by side: [0] straight down, for where rain reaches, [1] from the lightning
+// Two orthographic depth views side by side: [0] straight down, for where rain and snow reach, [1] from the lightning
 uniform sampler2DShadow uSkyMap;
 uniform mat4 uSkyViewProj[2];
 uniform float uRainMapValid;

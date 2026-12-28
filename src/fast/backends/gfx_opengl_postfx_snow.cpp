@@ -3,7 +3,6 @@
 #include "fast/backends/gfx_opengl_postfx.h"
 #include "gfx_opengl_postfx_internal.h"
 #include "gfx_opengl_postfx_air_shaders.h"
-#include "gfx_opengl_postfx_fog_shaders.h"
 #include "gfx_opengl_postfx_snow_shaders.h"
 
 #include <algorithm>
@@ -29,8 +28,7 @@ constexpr float kMaxSnowStep = 0.1f;
 } // namespace
 
 const char* SnowVs() {
-    static const std::string source =
-        std::string(PostFxShaders::kAirRead) + PostFxShaders::kTerrainRead + PostFxShaders::kSnowVs;
+    static const std::string source = std::string(PostFxShaders::kAirRead) + PostFxShaders::kSnowVs;
     return source.c_str();
 }
 
@@ -67,7 +65,7 @@ GLuint PostFxOGL::DrawSnow(const PostFxFrame& frame, float amount, GLuint image)
     BindTexture(kUnitFrontDepth, FrontDepth());
     SetViewUniforms(p, frame);
     SetAirUniforms(p);
-    SetTerrainUniforms(p);
+    SetShadowUniforms(p, frame);
     glUniform2fv(p.Loc("uJitter"), 1, frame.jitter);
     glUniform2f(p.Loc("uViewportSize"), (float)frame.viewport[2], (float)frame.viewport[3]);
     glUniform1f(p.Loc("uSnow"), amount);
