@@ -180,10 +180,10 @@ typedef struct PostFxSettings {
     float fogSway;       // How far it sways with the gusts that bend the grass and how fast their shapes change
     uint8_t groundCover; // A thin layer of mist lying on the ground, rolling with the wind
     uint8_t gameFog;     // The game's own fog, which blends the world toward its fog color with distance
-    float coverAmount;   // Share of the ground it lies on, in patches
-    float coverDensity;  // How thick a patch of it is
+    float coverAmount;   // Share of the ground it lies on, in banks
+    float coverDensity;  // How thick a bank of it is
     float coverHeight;   // World units it reaches above the ground
-    float coverWisps;    // How much fine detail tears it into wisps, 0 for smooth patches
+    float coverWisps;    // How much its billows are torn into strands, 0 for smooth ones
     float ledgeFade;     // World units over which it thins out to nothing toward a ledge's edge, 0 for none
     float cornerPooling; // How much more of it gathers at the foot of walls, 0 for none
     float cornerReach;   // World units from a wall its pooling reaches
