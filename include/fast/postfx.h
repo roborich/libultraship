@@ -226,6 +226,7 @@ typedef struct PostFxSettings {
     float iceDistance;         // World units from the camera that they reach
     float iceCoverage;         // Share of the crystals growth maps ask for that grow, 0 to 1
     float iceSize;             // World units an average crystal stands
+    float iceOpacity;          // How much of what is behind a crystal it covers, 0 to 1; crystals in front of others add up
     float iceSpacing;          // World units between neighbouring crystals where they grow fully
     uint8_t vines;             // Vines climbing walls where growth maps ask
     float vineDistance;        // World units from the camera that they reach

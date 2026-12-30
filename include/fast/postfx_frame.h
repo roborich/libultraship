@@ -82,6 +82,8 @@ struct PostFxGroundMaterial {
     uint8_t wrap[2][2];              // Each texture's N64 wrap mode (cms, cmt), which its growth map wraps by
     uint8_t placedPlants;            // The placed plants its growth maps grow somewhere (kPostFxWallMoss, ...)
     bool lit; // Shaded by the game's lights, which turn its shade as they move, rather than baked
+    uint32_t heightMaps[2]; // The textures' normal maps if parallax carves them under ice crystals, 0 for none
+    float heightDepths[2];  // How deep each one's heights cut, of LabPBR's full depth
 
     bool operator==(const PostFxGroundMaterial& o) const {
         return textures[0] == o.textures[0] && textures[1] == o.textures[1] && texture1Share == o.texture1Share &&
@@ -90,7 +92,9 @@ struct PostFxGroundMaterial {
                tint[1] == o.tint[1] && tint[2] == o.tint[2] && overlay == o.overlay && growth[0] == o.growth[0] &&
                growth[1] == o.growth[1] && wrap[0][0] == o.wrap[0][0] && wrap[0][1] == o.wrap[0][1] &&
                wrap[1][0] == o.wrap[1][0] && wrap[1][1] == o.wrap[1][1] && growthMaps[0] == o.growthMaps[0] &&
-               growthMaps[1] == o.growthMaps[1] && placedPlants == o.placedPlants && lit == o.lit;
+               growthMaps[1] == o.growthMaps[1] && placedPlants == o.placedPlants && lit == o.lit &&
+               heightMaps[0] == o.heightMaps[0] && heightMaps[1] == o.heightMaps[1] &&
+               heightDepths[0] == o.heightDepths[0] && heightDepths[1] == o.heightDepths[1];
     }
     bool Grows() const {
         return growth[0] != 0 || growth[1] != 0;
@@ -429,7 +433,7 @@ inline bool PostFxGrowsLandGrass(const PostFxSettings& s) {
 
 // Ice crystals grow on any surface
 inline bool PostFxWantsIceCrystals(const PostFxSettings& s) {
-    return s.iceCrystals && s.iceCoverage > 0.0f && s.iceSize > 0.0f && s.iceDistance > 0.0f;
+    return s.iceCrystals && s.iceCoverage > 0.0f && s.iceOpacity > 0.0f && s.iceSize > 0.0f && s.iceDistance > 0.0f;
 }
 
 inline float PostFxIceReach(const PostFxSettings& s) {

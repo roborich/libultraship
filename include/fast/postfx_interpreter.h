@@ -226,6 +226,7 @@ class InterpreterPostFx {
     const MaterialMaps* DrawnMaps(const ColorCombiner* comb, int tex) const;
     void SelectMaterialLayer(const MaterialMaps& maps, int tex, MaterialDraw& draw, bool drawn);
     void BindMaterialMap(int slot, uint32_t texture, uint8_t cms, uint8_t cmt);
+    void FindHeightMaps(PostFxGroundMaterial& material, const MaterialMaps* const maps[2]);
     void ForgetBoundMaps();
     uint32_t MapTexture(const MaterialMaps& maps, bool specular, bool mayUpload);
     uint32_t GrowthTexture(const Fast::Texture* map);

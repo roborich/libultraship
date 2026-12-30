@@ -164,8 +164,39 @@ void PostFxOGL::DrawIceCrystals(const FramebufferOGL& target, const PostFxFrame&
     SetPlantUniforms(mIceProgram, frame, s.iceDistance);
     SetSurfaceLightUniforms(mIceProgram, frame);
     glUniform2f(mIceProgram.Loc("uIce"), std::clamp(s.iceCoverage, 0.0f, 1.0f), s.iceSize);
-    DrawPlantInstances(mIceProgram, mIceSurfaces.batches.data(), mIce, kIceVerts, kGrassClumpsPerInstance, false,
-                       GL_TRIANGLES);
+    const auto draw = [&] {
+        DrawPlantInstances(mIceProgram, mIceSurfaces.batches.data(), mIce, kIceVerts, kGrassClumpsPerInstance, false,
+                           GL_TRIANGLES);
+    };
+    if (s.iceOpacity >= 1.0f) {
+        draw();
+        return;
+    }
+    // Every layer's color goes over what is behind it, in front of others or not, so that more of them cover more.
+    // Then the frontmost lay down their depth and G-buffer, as if solid.
+    glDepthMask(GL_FALSE);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+    glEnable(GL_BLEND);
+    glBlendColor(0.0f, 0.0f, 0.0f, s.iceOpacity);
+    glBlendFunc(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA);
+    draw();
+    glDisable(GL_BLEND);
+    glDepthMask(GL_TRUE);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glColorMaski(0, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    draw();
+    glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+}
+
+// The heights parallax carves a material's surface to. Its normal maps wrap as they were last drawn, like the surface.
+void PostFxOGL::BindPlantHeights(Program& p, const PostFxGroundMaterial& m) {
+    float depths[2];
+    for (int t = 0; t < 2; t++) {
+        BindTexture(t == 0 ? kUnitHeights0 : kUnitHeights1, m.heightMaps[t]);
+        depths[t] = m.heightMaps[t] != 0 ? m.heightDepths[t] * mParallaxDepth : 0.0f;
+    }
+    glUniform2f(p.Loc("uHeightDepths"), depths[0], depths[1]);
 }
 
 // A crystal to about every spacing's square of the surfaces

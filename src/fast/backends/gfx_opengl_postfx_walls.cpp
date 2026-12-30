@@ -331,7 +331,7 @@ void PostFxOGL::SetSurfaceLightUniforms(Program& p, const PostFxFrame& frame) {
 }
 
 // The program's uniforms are set; its instances go to the bound buffer and draw a batch at a time. Plants that take
-// their surface's colors (grass on walls, and moss set to) read its textures.
+// their surface's colors (grass on walls, and moss set to) read its textures, and ice crystals its heights.
 void PostFxOGL::DrawPlantInstances(Program& p, const PostFxGroundBatch* batches, const PlantInstances& instances,
                                    int clumpVerts, int clumpsPerInstance, bool surfaceColors, GLenum primitive) {
     glUniform1i(p.Loc("uClumpVerts"), clumpVerts);
@@ -343,6 +343,9 @@ void PostFxOGL::DrawPlantInstances(Program& p, const PostFxGroundBatch* batches,
             BindTexture(kUnitGroundTex0, material.textures[0]);
             BindTexture(kUnitGroundTex1, material.textures[1]);
             glUniform1f(p.Loc("uHasTex1"), material.textures[1] != 0 ? 1.0f : 0.0f);
+        }
+        if (p.Loc("uHeightDepths") >= 0) {
+            BindPlantHeights(p, material);
         }
         glUniform1f(p.Loc("uSurfaceLit"), material.lit ? 1.0f : 0.0f);
         // No base instance before GL 4.2 and in GLES, so the instance data is pointed at instead

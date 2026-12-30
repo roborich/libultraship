@@ -480,6 +480,7 @@ class PostFxOGL final : public PostFxBackend {
     // Ice crystals on the ground and walls, in gfx_opengl_postfx_ice.cpp
     static bool WantsIceCrystals(const PostFxFrame& frame);
     void DrawIceCrystals(const FramebufferOGL& target, const PostFxFrame& frame);
+    void BindPlantHeights(Program& p, const PostFxGroundMaterial& m);
     void FindIceInstances(const PostFxFrame& frame);
 
     GLuint RunWorldPass(const PostFxFrame& frame, const PostFxWorldPlan& plan, GLuint source, GLuint fog, Target& dest);

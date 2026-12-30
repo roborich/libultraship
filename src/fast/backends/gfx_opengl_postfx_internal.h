@@ -86,6 +86,8 @@ enum PostFxTextureUnit {
     kUnitGroundTex0 = kUnitScene,
     kUnitGroundTex1 = kUnitDepth,
     kUnitGrowth0 = kUnitLight,
+    kUnitHeights0 = kUnitGroundTex0, // Ice crystals read no surface colors
+    kUnitHeights1 = kUnitGroundTex1,
     kUnitGrowth1 = kUnitBounce,
     kUnitGroundColor = kUnitShadowMap,
     kUnitGroundData = kUnitOpaqueDepth,

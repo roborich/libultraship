@@ -14,6 +14,10 @@ namespace Fast::PostFxShaders {
 static const char* kIceVsMain = R"(
 uniform vec2 uIce; // Coverage and size
 uniform int uInstanceClumps;
+uniform sampler2D uHeights0; // The surface's normal maps, whose alpha parallax carves it to
+uniform sampler2D uHeights1;
+uniform vec4 uViewport;
+uniform vec2 uHeightDepths; // How deep each reaches, in its texture's repeats; 0 for none
 
 const int KIND_ICE = ICE_KIND;
 // How far cards lean off the surface's normal, in radians: far enough to show from straight in front of a wall
@@ -43,6 +47,8 @@ const float ICE_FOOT_SHADE = 0.76;
 const float ICE_TIP_SHADE = 1.1;
 // How much larger crystals far off grow at most, for those that no longer do
 const float ICE_FILL_MOST = 1.8;
+// How far crystals stray from where they would lie evenly, as a share of the space between them, so they don't line up
+const float ICE_STRAY = 0.75;
 
 struct Spike {
     vec2 foot; // Across and up the card
@@ -61,8 +67,8 @@ vec2 PatchToTriangle(vec2 at, int patchCode) {
     return at;
 }
 
-// How far off a crystal still grows, by its rank among its patch's, a share of their count: however many of the first are
-// taken, they lie spread evenly
+// How far off a crystal still grows, by its rank among its patch's, a share of their count: however many of the first
+// are taken, they lie spread about evenly
 float VanishDistance(float rank) {
     return ICE_FULL_DISTANCE * pow(rank, -1.0 / ICE_THIN_POWER);
 }
@@ -76,6 +82,64 @@ float DistanceScale(float rank, float dist) {
            (1.0 - smoothstep(uReach * 0.8, uReach, dist));
 }
 
+// The size of a texture's repeat on a triangle, in world units: the scene shader's TextureGradients and WorldPerUv
+float RepeatSize(vec3 ab, vec3 ac, vec2 uvAb, vec2 uvAc, vec2 size) {
+    const float MAX_STRETCH = 2.0;
+    vec3 n = cross(ab, ac);
+    float invArea = 1.0 / max(dot(n, n), 1e-30);
+    vec3 gradU = (cross(ac, n) * uvAb.x + cross(n, ab) * uvAc.x) * invArea;
+    vec3 gradV = (cross(ac, n) * uvAb.y + cross(n, ab) * uvAc.y) * invArea;
+    float texelU = inversesqrt(max(dot(gradU, gradU), 1e-30)) / size.x;
+    float texelV = inversesqrt(max(dot(gradV, gradV), 1e-30)) / size.y;
+    float texel = min(sqrt(texelU * texelV), sqrt(MAX_STRETCH) * min(texelU, texelV));
+    return texel * sqrt(size.x * size.y);
+}
+
+// How deep a height map carves the surface at uv, in world units, eased off as the scene shader's ParallaxMapDepth and
+// ParallaxOffset do. pixel is the size of one on the surface.
+float CarvedDepth(sampler2D heights, vec2 uv, float depth, float repeat, float facing, float pixel) {
+    const float MAX_SHIFT = 0.12;
+    const float MAX_WORLD_DEPTH = 50.0;
+    float tanView = sqrt(max(1.0 - facing * facing, 0.0)) / facing;
+    float fade = smoothstep(0.5, 2.0, depth * repeat / pixel) * smoothstep(0.1, 0.25, facing);
+    float deepest = min(min(depth * fade, MAX_SHIFT / max(tanView, 1e-6)) * repeat, MAX_WORLD_DEPTH);
+    vec2 size = vec2(textureSize(heights, 0));
+    float lod = max(log2(pixel * sqrt(size.x * size.y) / repeat), 0.0);
+    return deepest * (1.0 - textureLod(heights, uv, lod).a);
+}
+
+// How deep parallax makes the surface look at a spot, seen from this far off and this squarely
+float SurfaceSink(PlantSpot spot, float dist, float facing) {
+    if (facing <= 0.1 || max(uHeightDepths.x, uHeightDepths.y) <= 0.0) {
+        return 0.0;
+    }
+    Corner a, b, c;
+    TriangleCorners(aClumps.x, a, b, c);
+    vec3 ab = b.pos - a.pos, ac = c.pos - a.pos;
+    float focal = length(vec3(uViewProj[0][1], uViewProj[1][1], uViewProj[2][1]));
+    float pixel = dist * 2.0 / (focal * uViewport.w * facing);
+    float sink = 0.0;
+    if (uHeightDepths.x > 0.0) {
+        float repeat = RepeatSize(ab, ac, b.uv0 - a.uv0, c.uv0 - a.uv0, vec2(textureSize(uHeights0, 0)));
+        sink += CarvedDepth(uHeights0, spot.uv0, uHeightDepths.x, repeat, facing, pixel);
+    }
+    if (uHeightDepths.y > 0.0) {
+        float repeat = RepeatSize(ab, ac, b.uv1 - a.uv1, c.uv1 - a.uv1, vec2(textureSize(uHeights1, 0)));
+        sink += CarvedDepth(uHeights1, spot.uv1, uHeightDepths.y, repeat, facing, pixel);
+    }
+    return sink;
+}
+
+// A point of a crystal sunk with the surface parallax carves. The surface's depth stays that of its flat triangle, so
+// the crystal is drawn toward the eye until its foot meets that, which looks the same and stays in front of it.
+vec3 SunkWithSurface(vec3 pos, PlantSpot spot) {
+    vec3 toEye = uEye - spot.root;
+    float dist = length(toEye);
+    float above = dot(toEye, spot.normal);
+    float sink = SurfaceSink(spot, dist, above / max(dist, 1e-3));
+    return sink > 0.0 ? mix(pos - spot.normal * sink, uEye, sink / (above + sink)) : pos;
+}
+
 // This vertex's crystal, false past its patch's last
 bool ThisCrystal(out PlantSpot spot, out float rank) {
     int crystal = aClumps.z + gl_VertexID / uClumpVerts;
@@ -85,7 +149,10 @@ bool ThisCrystal(out PlantSpot spot, out float rank) {
     Corner a, b, c;
     TriangleCorners(aClumps.x, a, b, c);
     vec2 seed = TriangleSeed(a, b) + Hash4(vec2(float(aClumps.y) * 0.137, float(aClumps.y % 1024))).xy * 100.0;
-    vec2 at = fract(Hash4(seed).xy + float(crystal) * R2_STEP);
+    // The first few lie furthest apart, so they stray furthest: those left far off don't line up either
+    vec2 toward = Hash4(seed + float(crystal) * vec2(3.17, 1.93)).zw * 2.0 - 1.0;
+    vec2 stray = toward * ICE_STRAY / sqrt(float(crystal + 1));
+    vec2 at = fract(Hash4(seed).xy + float(crystal) * R2_STEP + stray);
     at = at.x + at.y > 1.0 ? 1.0 - at : at;
     rank = (float(crystal) + 0.5) / float(aClumps.w);
     spot = SpotOn(a, b, c, PatchToTriangle(at, aClumps.y), seed + float(crystal) * vec2(1.618, 2.414));
@@ -164,6 +231,7 @@ void main() {
     float side = corner == 2 ? 0.0 : float(corner) * 2.0 - 1.0;
     vec2 card = s.foot + (corner == 2 ? s.dir * s.len : vec2(s.dir.y, -s.dir.x) * side * s.halfWidth);
     vec3 pos = spot.root + (across * card.x + up * card.y) * size;
+    pos = SunkWithSurface(pos, spot);
     vec3 tone = mix(ICE_TONES[0], ICE_TONES[1], g.w);
     float shade = mix(ICE_FOOT_SHADE, ICE_TIP_SHADE, clamp(card.y, 0.0, 1.0));
     gAsGround = n.y >= GROUND_FACING;

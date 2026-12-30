@@ -268,6 +268,8 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uMossClumps", kUnitMossClumps },
     { "uFlowers", kUnitFlowers },
     { "uFloors", kUnitFloors },
+    { "uHeights0", kUnitHeights0 },
+    { "uHeights1", kUnitHeights1 },
     { "uGrowth0", kUnitGrowth0 },
     { "uGrowth1", kUnitGrowth1 },
     { "uCloudTex", kUnitCloud },

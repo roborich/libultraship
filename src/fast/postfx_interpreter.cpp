@@ -783,6 +783,7 @@ void InterpreterPostFx::AddGround(const PostFxTriangle& tri, const bool usedText
     uint32_t textures[2] = {};
     uint32_t growth[2] = {};
     const Fast::Texture* growthMaps[2] = {};
+    const MaterialMaps* materialMaps[2] = {};
     uint8_t placedPlants[2] = {};
     uint8_t wrap[2][2] = {};
     for (int i = 0; i < 2; i++) {
@@ -793,6 +794,7 @@ void InterpreterPostFx::AddGround(const PostFxTriangle& tri, const bool usedText
             growth[i] = GrowthTexture(growthMap);
             growthMaps[i] = growth[i] != 0 ? growthMap : nullptr;
             placedPlants[i] = growth[i] != 0 ? mMaterialMaps.PlacedPlants(growthMap) : 0;
+            materialMaps[i] = mGfx.mRdp->loaded_texture[i].material_maps;
             wrap[i][0] = texture.cms;
             wrap[i][1] = texture.cmt;
         }
@@ -802,6 +804,7 @@ void InterpreterPostFx::AddGround(const PostFxTriangle& tri, const bool usedText
         std::swap(growth[0], growth[1]);
         std::swap(growthMaps[0], growthMaps[1]);
         std::swap(placedPlants[0], placedPlants[1]);
+        std::swap(materialMaps[0], materialMaps[1]);
         std::swap(wrap[0], wrap[1]);
         for (int i = 0; i < 3; i++) {
             std::swap(verts[i].uv[0], verts[i].uv[1]);
@@ -820,10 +823,38 @@ void InterpreterPostFx::AddGround(const PostFxTriangle& tri, const bool usedText
         material.placedPlants |= material.textures[i] != 0 ? placedPlants[i] & mCapture.PlacedPlants() : 0;
         std::copy(wrap[i], wrap[i] + 2, material.wrap[i]);
     }
+    if ((material.placedPlants & kPostFxIceCrystals) != 0) {
+        FindHeightMaps(material, materialMaps);
+    }
     if (!tri.wall) {
         mCapture.AddGround(material, verts);
     } else if ((material.placedPlants & kPostFxWallPlants) != 0) {
         mCapture.AddWall(material, verts);
+    }
+}
+
+// The normal maps whose heights parallax carves the surface to, once they are uploaded, so ice crystals can stand as
+// deep as it looks. Each counts as it does where the surface is drawn: layers by their shares of the mix, and of two
+// textures multiplied together only the first one's maps.
+void InterpreterPostFx::FindHeightMaps(PostFxGroundMaterial& material, const MaterialMaps* const maps[2]) {
+    if (!mCapture.NormalMapsOn() || !mCapture.ParallaxOn()) {
+        return;
+    }
+    const float shares[2] = { 1.0f - material.texture1Share, material.texture1Share };
+    bool normal[2];
+    for (int i = 0; i < 2; i++) {
+        normal[i] = material.textures[i] != 0 && maps[i] != nullptr && maps[i]->normal != nullptr;
+    }
+    if (material.multiplied && maps[0] != nullptr) {
+        normal[1] = false;
+    }
+    const bool layered = normal[0] && normal[1];
+    for (int i = 0; i < 2; i++) {
+        if (normal[i] && maps[i]->heights.range > 0.0f) {
+            material.heightMaps[i] = MapTexture(*maps[i], false, false);
+            material.heightDepths[i] =
+                maps[i]->heights.range * (layered ? shares[i] / std::max(shares[0], shares[1]) : 1.0f);
+        }
     }
 }
 
