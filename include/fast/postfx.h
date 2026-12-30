@@ -289,6 +289,19 @@ typedef struct PostFxWindow {
     float reach;       // World units into the room the light carries
 } PostFxWindow;
 
+// A sea of cloud around a scene that stands above the clouds: banks of heaps around its middle, rising out of a floor
+// of cloud below them
+typedef struct PostFxCloudSea {
+    uint8_t on;
+    float center[2]; // x and z of the middle the banks stand around
+    // World units from the middle to the nearest and the farthest bank, and the height their heaps rise from at each
+    float nearRadius;
+    float farRadius;
+    float nearY;
+    float farY;
+    float floorY;
+} PostFxCloudSea;
+
 typedef struct PostFxSky {
     float cloudCover;   // 0 for a clear sky, 1 for overcast; 0 also where the scene shows no open sky
     float cloudBaseY;   // World height of the cloud layer
@@ -296,6 +309,7 @@ typedef struct PostFxSky {
     // The colors the game's own sky paints a white cloud in, and its darkest parts, this time of day
     float cloudLitColor[3];
     float cloudShadeColor[3];
+    PostFxCloudSea cloudSea;
     float starAmount;   // 0 by day to 1 at night: how much of the star field shows
     float starDensity;  // Share of the full star field this sky holds
     float starTurn;     // Radians the stars have turned around the sky's pole

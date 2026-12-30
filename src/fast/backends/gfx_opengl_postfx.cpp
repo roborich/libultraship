@@ -615,6 +615,7 @@ struct PostFxOpaquePlan {
     bool wet;      // Wet surfaces are darkened and shine
     bool lighting; // The lighting and composite passes run
     bool sky;      // Clouds or stars are drawn over the sky
+    bool cloudSea; // A sea of cloud is drawn below the scene
     bool captureColor;
     bool captureDepth; // Also read by the world stage's reflections
     bool keepImage;    // For TAA, once the opaque world is done
@@ -649,8 +650,9 @@ static PostFxOpaquePlan PlanOpaqueStage(const PostFxFrame& frame, bool mapsValid
                     plan.pointLights || plan.windowLight || plan.lightningMap || params.dimming > 0.0f || mapsValid ||
                     PostFxWantsCaustics(params) || PostFxWantsUnderwater(params) || plan.wet || debugOpaque;
     plan.sky = clouds || PostFxWantsStars(params);
+    plan.cloudSea = PostFxWantsCloudSea(params);
     plan.captureColor = plan.lighting;
-    plan.captureDepth = plan.lighting || plan.sky;
+    plan.captureDepth = plan.lighting || plan.sky || plan.cloudSea;
     plan.keepImage = s.taa;
     return plan;
 }
@@ -831,7 +833,10 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mMossClumpMapProgram{ "moss_clump_map", PostFxShaders::kFullscreenVs, MossClumpMapFs(), 0 },
       mGrassCornerProgram{ "grass_corners", PostFxShaders::kFullscreenVs, PostFxShaders::kGrassCornerFs, 0,
                            GrassShaderDefines() },
-      mSkyProgram{ "sky", PostFxShaders::kFullscreenVs, PostFxShaders::kSkyFs, kCore | kClouds, SkyShaderDefines() },
+      mSkyProgram{ "sky", PostFxShaders::kFullscreenVs, PostFxShaders::kSkyFs, kCore | kClouds | kCloudLight,
+                   SkyShaderDefines() },
+      mCloudSeaProgram{ "cloud_sea", PostFxShaders::kFullscreenVs, PostFxShaders::kCloudSeaFs, kCore | kCloudLight,
+                        CloudSeaShaderDefines() },
       mSmoothLightingProgram{ "smooth_lighting", PostFxShaders::kFullscreenVs, PostFxShaders::kSmoothTermsFs,
                               kCore | kTemporal, PostFxShaders::kSmoothLightingDefines },
       mSmoothFogProgram{ "smooth_fog", PostFxShaders::kFullscreenVs, PostFxShaders::kSmoothTermsFs, kCore | kTemporal,
@@ -887,6 +892,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                  &mMossClumpMapProgram,
                  &mGrassCornerProgram,
                  &mSkyProgram,
+                 &mCloudSeaProgram,
                  &mSmoothLightingProgram,
                  &mSmoothFogProgram,
                  &mTaaProgram,
@@ -1151,6 +1157,7 @@ void PostFxOGL::CompileProgram(Program& p) {
                                                          { kLights, PostFxShaders::kPreludeLights },
                                                          { kGBuffer, PostFxShaders::kPreludeGBuffer },
                                                          { kClouds, PostFxShaders::kPreludeClouds },
+                                                         { kCloudLight, PostFxShaders::kPreludeCloudLight },
                                                          { kBeams, PostFxShaders::kPreludeBeams },
                                                          { kWindows, PostFxShaders::kPreludeWindows },
                                                          { kWater, PostFxShaders::kWaterBoxes },
@@ -2250,6 +2257,9 @@ void PostFxOGL::ShadeOpaqueWorld(const FramebufferOGL& target, const PostFxFrame
     }
     if (plan.sky) {
         RunSkyPass(target, frame);
+    }
+    if (plan.cloudSea) {
+        RunCloudSeaPass(target, frame);
     }
 }
 

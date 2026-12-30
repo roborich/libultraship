@@ -114,8 +114,9 @@ class PostFxOGL final : public PostFxBackend {
         kAir = 1 << 10,
         kFloors = 1 << 11, // Needs kCore, kWater and kTerrain
         kTerrain = 1 << 12,
-        kTrace = 1 << 13,  // Needs kCore
-        kOutput = 1 << 14, // Needs kCore
+        kTrace = 1 << 13,      // Needs kCore
+        kOutput = 1 << 14,     // Needs kCore
+        kCloudLight = 1 << 15, // Needs kCore
     };
 
     struct Program {
@@ -231,14 +232,19 @@ class PostFxOGL final : public PostFxBackend {
     // Sky, in gfx_opengl_postfx_sky.cpp
     void CreateCloudTexture();
     static const char* SkyShaderDefines();
+    static const char* CloudSeaShaderDefines();
     void AdvanceClouds(const PostFxFrame& frame);
     void AdvanceWaves(const PostFxFrame& frame);
     void AdvanceCloudLayer(const PostFxFrame& frame, float step);
     void AdvanceCloudRings(const PostFxFrame& frame, float step);
+    void AdvanceCloudSea(const PostFxFrame& frame, float step);
     void SetCloudUniforms(Program& p, const PostFxFrame& frame);
+    void SetCloudLightUniforms(Program& p, const PostFxFrame& frame);
     void SetCloudDomeUniforms(Program& p, const PostFxFrame& frame);
     void SetBeamUniforms(Program& p, const PostFxFrame& frame);
     void SetStarUniforms(Program& p, const PostFxFrame& frame);
+    void SetCloudSeaUniforms(Program& p, const PostFxFrame& frame);
+    void RunCloudSeaPass(const FramebufferOGL& target, const PostFxFrame& frame);
     void RunSkyPass(const FramebufferOGL& target, const PostFxFrame& frame);
     // Windows, in gfx_opengl_postfx_windows.cpp
     void SelectWindows(const PostFxFrame& frame);
@@ -523,6 +529,7 @@ class PostFxOGL final : public PostFxBackend {
     Program mMossClumpMapProgram;
     Program mGrassCornerProgram;
     Program mSkyProgram;
+    Program mCloudSeaProgram;
     Program mSmoothLightingProgram;
     Program mSmoothFogProgram;
     Program mTaaProgram;
@@ -535,7 +542,7 @@ class PostFxOGL final : public PostFxBackend {
     Program mWaterChurnProgram; // The water's surface where waterfalls land in it
     Program mFallProgram;
     Program mFallMistProgram;
-    std::array<Program*, 49> mPrograms;
+    std::array<Program*, 50> mPrograms;
 
     GLuint mVao = 0;
     Texture mNoise;
@@ -554,6 +561,9 @@ class PostFxOGL final : public PostFxBackend {
     static constexpr int kCloudRings = (int)std::size(kCloudRingDistance);
     // How far each ring's shapes, then its billows, have turned around the sky, as the shader reads them
     float mCloudRingTurn[kCloudRings][2] = {};
+    // The same for the banks of a cloud sea, far to near
+    static constexpr int kCloudSeaBanks = 4;
+    float mCloudSeaTurn[kCloudSeaBanks][2] = {};
     GLuint mMipSampler = 0;      // Reads the scene copy's blurred mip levels for glossy reflections
     GLuint mRawDepthSampler = 0; // Reads a shadow map's depths, without the compare, for its debug view
     GLuint mCasterVao = 0;

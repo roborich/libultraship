@@ -125,6 +125,26 @@ float CloudTileSize(const PostFxSettings& s) {
     return kCloudTileSize * std::max(s.cloudSize, 0.05f);
 }
 
+float CloudWindSpeed(const PostFxFrame& frame) {
+    const PostFxSky& sky = frame.params->sky;
+    return std::hypot(sky.cloudWind[0], sky.cloudWind[1]);
+}
+
+// Turns a ring's shapes, and its billows a little faster
+void TurnClouds(float turn, float turned[2]) {
+    turned[0] = std::fmod(turned[0] - turn, 2.0f * kPi);
+    turned[1] = std::fmod(turned[1] - turn * kBillowDrift, 2.0f * kPi);
+}
+
+// From 0 for a cloud sea's farthest bank to 1 for its nearest
+float BankNearness(int bank, int banks) {
+    return (float)bank / (banks - 1);
+}
+
+float BankRadius(const PostFxCloudSea& sea, float nearness) {
+    return std::max(sea.farRadius + (sea.nearRadius - sea.farRadius) * nearness, 1.0f);
+}
+
 } // namespace
 
 // r = the clouds' shapes, g = the cauliflower billows they're built of, both repeating across the texture
@@ -163,12 +183,18 @@ const char* PostFxOGL::SkyShaderDefines() {
     return defines.c_str();
 }
 
+const char* PostFxOGL::CloudSeaShaderDefines() {
+    static const std::string defines = "#define SEA_BANKS " + std::to_string(kCloudSeaBanks) + "\n";
+    return defines.c_str();
+}
+
 // The clouds drift on the renderer's clock, so they move smoothly between game ticks
 void PostFxOGL::AdvanceClouds(const PostFxFrame& frame) {
     float step = mCloudMovedAt < 0.0f ? 0.0f : std::clamp(mTime - mCloudMovedAt, 0.0f, kMaxCloudStep);
     mCloudMovedAt = mTime;
     AdvanceCloudLayer(frame, step);
     AdvanceCloudRings(frame, step);
+    AdvanceCloudSea(frame, step);
 }
 
 void PostFxOGL::AdvanceCloudLayer(const PostFxFrame& frame, float step) {
@@ -183,12 +209,19 @@ void PostFxOGL::AdvanceCloudLayer(const PostFxFrame& frame, float step) {
 
 // A ring turns as fast as wind this strong would carry clouds that far off across the sky
 void PostFxOGL::AdvanceCloudRings(const PostFxFrame& frame, float step) {
-    const PostFxSky& sky = frame.params->sky;
-    float wind = std::hypot(sky.cloudWind[0], sky.cloudWind[1]);
+    float moved = CloudWindSpeed(frame) * step;
     for (int i = 0; i < kCloudRings; i++) {
-        float turn = wind * step / kCloudRingDistance[i];
-        mCloudRingTurn[i][0] = std::fmod(mCloudRingTurn[i][0] - turn, 2.0f * kPi);
-        mCloudRingTurn[i][1] = std::fmod(mCloudRingTurn[i][1] - turn * kBillowDrift, 2.0f * kPi);
+        TurnClouds(moved / kCloudRingDistance[i], mCloudRingTurn[i]);
+    }
+}
+
+void PostFxOGL::AdvanceCloudSea(const PostFxFrame& frame, float step) {
+    if (!PostFxWantsCloudSea(*frame.params)) {
+        return;
+    }
+    float moved = CloudWindSpeed(frame) * step;
+    for (int i = 0; i < kCloudSeaBanks; i++) {
+        TurnClouds(moved / BankRadius(frame.params->sky.cloudSea, BankNearness(i, kCloudSeaBanks)), mCloudSeaTurn[i]);
     }
 }
 
@@ -205,9 +238,17 @@ void PostFxOGL::SetCloudUniforms(Program& p, const PostFxFrame& frame) {
     glUniform2fv(p.Loc("uCloudOffset"), 1, mCloudOffset);
     glUniform2fv(p.Loc("uCloudDetailOffset"), 1, mCloudDetailOffset);
     glUniform1f(p.Loc("uCloudShadowStrength"), params.hasSun ? s.cloudShadowStrength : 0.0f);
+    BindTexture(kUnitCloud, mCloudTex.id);
+}
+
+void PostFxOGL::SetCloudLightUniforms(Program& p, const PostFxFrame& frame) {
+    const PostFxParams& params = *frame.params;
     glUniform3fv(p.Loc("uCloudLitColor"), 1, params.sky.cloudLitColor);
     glUniform3fv(p.Loc("uCloudShadeColor"), 1, params.sky.cloudShadeColor);
-    BindTexture(kUnitCloud, mCloudTex.id);
+    float flash =
+        params.settings.lightning ? params.lightningFlash * params.settings.lightningStrength * kCloudFlash : 0.0f;
+    glUniform3f(p.Loc("uCloudFlash"), kLightningCloudColor[0] * flash, kLightningCloudColor[1] * flash,
+                kLightningCloudColor[2] * flash);
 }
 
 // Only the sky pass sees the clouds themselves; everything else sees the shade of the layer
@@ -286,17 +327,48 @@ void PostFxOGL::RunSkyPass(const FramebufferOGL& target, const PostFxFrame& fram
     if (!Ready(mSkyProgram)) {
         return;
     }
-    const PostFxParams& params = *frame.params;
     Program& p = mSkyProgram;
     BindTexture(kUnitDepth, mOpaqueScene.depth.id);
     SetViewUniforms(p, frame);
     SetCloudUniforms(p, frame);
     SetCloudDomeUniforms(p, frame);
     SetStarUniforms(p, frame);
-    float flash =
-        params.settings.lightning ? params.lightningFlash * params.settings.lightningStrength * kCloudFlash : 0.0f;
-    glUniform3f(p.Loc("uCloudFlash"), kLightningCloudColor[0] * flash, kLightningCloudColor[1] * flash,
-                kLightningCloudColor[2] * flash);
+    SetCloudLightUniforms(p, frame);
+    BlendFullscreen(target.fbo, (int)target.width, (int)target.height, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+}
+
+void PostFxOGL::SetCloudSeaUniforms(Program& p, const PostFxFrame& frame) {
+    const PostFxCloudSea& sea = frame.params->sky.cloudSea;
+    const PostFxSettings& s = frame.params->settings;
+    float radii[kCloudSeaBanks], crests[kCloudSeaBanks];
+    for (int i = 0; i < kCloudSeaBanks; i++) {
+        float nearness = BankNearness(i, kCloudSeaBanks);
+        radii[i] = BankRadius(sea, nearness);
+        crests[i] = sea.farY + (sea.nearY - sea.farY) * nearness;
+    }
+    glUniform2fv(p.Loc("uSeaCenter"), 1, sea.center);
+    glUniform1f(p.Loc("uSeaFloorY"), sea.floorY);
+    glUniform1f(p.Loc("uSeaTallness"), std::max(s.cloudTallness, 0.1f));
+    glUniform1fv(p.Loc("uSeaRadius"), kCloudSeaBanks, radii);
+    glUniform1fv(p.Loc("uSeaCrestY"), kCloudSeaBanks, crests);
+    glUniform2fv(p.Loc("uSeaTurn"), kCloudSeaBanks, &mCloudSeaTurn[0][0]);
+    // The floor drifts as the cloud layer does, at the layer's own scale so that its drift wraps unseen
+    glUniform1f(p.Loc("uSeaTileSize"), CloudTileSize(s));
+    glUniform2fv(p.Loc("uCloudOffset"), 1, mCloudOffset);
+    glUniform2fv(p.Loc("uCloudDetailOffset"), 1, mCloudDetailOffset);
+    BindTexture(kUnitCloud, mCloudTex.id);
+}
+
+// The clouds below a scene that stands above them, over the sky and whatever the game drew beyond them
+void PostFxOGL::RunCloudSeaPass(const FramebufferOGL& target, const PostFxFrame& frame) {
+    if (!Ready(mCloudSeaProgram)) {
+        return;
+    }
+    Program& p = mCloudSeaProgram;
+    BindTexture(kUnitDepth, mOpaqueScene.depth.id);
+    SetViewUniforms(p, frame);
+    SetCloudLightUniforms(p, frame);
+    SetCloudSeaUniforms(p, frame);
     BlendFullscreen(target.fbo, (int)target.width, (int)target.height, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 }
 

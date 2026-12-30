@@ -343,6 +343,10 @@ inline bool PostFxWantsClouds(const PostFxParams& p) {
     return p.settings.clouds && p.sky.cloudCover > 0.0f;
 }
 
+inline bool PostFxWantsCloudSea(const PostFxParams& p) {
+    return p.settings.clouds && p.sky.cloudSea.on;
+}
+
 inline bool PostFxWantsStars(const PostFxParams& p) {
     return p.settings.stars && p.settings.starBrightness > 0.0f && p.sky.starAmount > 0.0f;
 }

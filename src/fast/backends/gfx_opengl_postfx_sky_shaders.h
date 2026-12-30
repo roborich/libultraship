@@ -1,7 +1,7 @@
 #pragma once
 
-// GLSL for the post-fx sky: the cloud layer, which also shades the ground and the air under it, the stars, and the
-// beams of searchlights
+// GLSL for the post-fx sky: the cloud layer, which also shades the ground and the air under it, the stars, the sea of
+// cloud below high scenes, and the beams of searchlights
 
 namespace Fast::PostFxShaders {
 
@@ -67,6 +67,45 @@ float CloudShadow(vec3 pos) {
 }
 )";
 
+// How the sky lights the clouds drawn as upright heaps
+static const char* kPreludeCloudLight = R"(
+uniform vec3 uCloudLitColor;
+uniform vec3 uCloudShadeColor;
+uniform vec3 uCloudFlash; // Lightning lighting the clouds from inside
+
+// How straight a direction looks at the sun, sharpened by a power, for light glowing through clouds toward it; 0 when
+// there's no sun
+float TowardSun(vec3 dir, float power) {
+    return uHasSun > 0.5 ? pow(max(dot(dir, uLightDir), 0.0), power) : 0.0;
+}
+
+// Lightning lighting a cloud from inside, most where it's thickest
+vec3 LightningGlow(float d) {
+    return uCloudFlash * (0.4 + 0.6 * d);
+}
+
+// Which way the sun lies across the sky from a direction, in azimuth and elevation. Taken along the sky itself, so it
+// turns smoothly through the point opposite the sun.
+vec2 ToSunAngles(vec3 dir) {
+    float horizontal = length(dir.xz);
+    vec2 level = dir.xz / max(horizontal, 1e-4);
+    vec3 alongAzimuth = vec3(level.y, 0.0, -level.x);
+    vec3 up = vec3(-dir.y * level.x, horizontal, -dir.y * level.y);
+    return vec2(dot(uLightDir, alongAzimuth) / max(horizontal, 1e-3), dot(uLightDir, up));
+}
+
+// The game's shade color, mostly kept to the lit color's hue, as the sky lights a cloud's shaded side
+vec3 DomeShadeColor() {
+    return mix(uCloudLitColor, uCloudShadeColor, 0.3) * 0.85;
+}
+
+// A heap's color for how much of it is in shade, with light glowing through toward the sun, least through the shade
+vec3 RingColor(float shade, float d, float sunGlow) {
+    float glow = sunGlow * 0.6 * (1.0 - 0.6 * shade);
+    return mix(uCloudLitColor, DomeShadeColor(), shade) + uCloudLitColor * glow + LightningGlow(d);
+}
+)";
+
 // Searchlight beams: soft tubes of light in the air, widening from their source
 static const char* kPreludeBeams = R"(
 const int MAX_BEAMS = 2;
@@ -115,9 +154,6 @@ vec3 Beams(vec3 dir, float sceneDist) {
 // over the lit world premultiplied
 static const char* kSkyFs = R"(
 uniform sampler2D uSceneDepth;
-uniform vec3 uCloudLitColor;
-uniform vec3 uCloudShadeColor;
-uniform vec3 uCloudFlash; // Lightning lighting the clouds from inside
 uniform float uStarAmount; // Times the brightness setting; 0 by day
 uniform float uStarDensity;
 uniform float uStarTwinkle;
@@ -231,17 +267,6 @@ float CloudSunlight(vec2 xz, float d) {
     return exp(-occlusion * 0.25 * 2.2 / max(uLightDir.y, 0.3));
 }
 
-// How straight a direction looks at the sun, sharpened by a power, for light glowing through clouds toward it; 0 when
-// there's no sun
-float TowardSun(vec3 dir, float power) {
-    return uHasSun > 0.5 ? pow(max(dot(dir, uLightDir), 0.0), power) : 0.0;
-}
-
-// Lightning lighting a cloud from inside, most where it's thickest
-vec3 LightningGlow(float d) {
-    return uCloudFlash * (0.4 + 0.6 * d);
-}
-
 // Lit like the game's own painted clouds, whose white the skybox tints to uCloudLitColor this time of day. Light
 // bounces around inside a cloud many times, so even its far side from the sun keeps much of it.
 vec3 CloudColor(vec3 dir, float d, float sunlight) {
@@ -349,27 +374,6 @@ float RingShade(RingPoint p, vec2 toSunAngles, float billows) {
     float paint = 0.4 * RingBody(p.uv, p.rise) + 0.5 * between + 0.35 * (1.0 - clamp(p.rise, 0.0, 1.0)) +
                   (billows - 0.5) * 0.25;
     return smoothstep(0.35, 0.85, paint);
-}
-
-// Which way the sun lies across the sky from a direction, in azimuth and elevation. Taken along the sky itself, so it
-// turns smoothly through the point opposite the sun.
-vec2 ToSunAngles(vec3 dir) {
-    float horizontal = length(dir.xz);
-    vec2 level = dir.xz / max(horizontal, 1e-4);
-    vec3 alongAzimuth = vec3(level.y, 0.0, -level.x);
-    vec3 up = vec3(-dir.y * level.x, horizontal, -dir.y * level.y);
-    return vec2(dot(uLightDir, alongAzimuth) / max(horizontal, 1e-3), dot(uLightDir, up));
-}
-
-// The game's shade color, mostly kept to the lit color's hue, as the sky lights a cloud's shaded side
-vec3 DomeShadeColor() {
-    return mix(uCloudLitColor, uCloudShadeColor, 0.3) * 0.85;
-}
-
-// A heap's color for how much of it is in shade, with light glowing through toward the sun, least through the shade
-vec3 RingColor(float shade, float d, float sunGlow) {
-    float glow = sunGlow * 0.6 * (1.0 - 0.6 * shade);
-    return mix(uCloudLitColor, DomeShadeColor(), shade) + uCloudLitColor * glow + LightningGlow(d);
 }
 
 // One ring's heaps where a view direction falls, premultiplied, a = coverage
@@ -563,6 +567,191 @@ void main() {
     vec4 clouds = uCloudDome ? DomeClouds(ray.dir, sky, hit, dx, dy) : CloudLayer(ray.dir, hit, dx, dy);
     vec3 stars = sky ? Stars(ray.dir, pixelAngle) * (1.0 - max(clouds.a, SkyClosed())) : vec3(0.0);
     fragColor = vec4(clouds.rgb + stars, clouds.a);
+}
+)";
+
+// Opaque stage, after the sky: a sea of cloud below a scene that stands above the clouds. Banks of heaps like the Sky
+// Dome's stand on cylinders around the scene's middle, and dissolve below their crests into a floor of cloud. They have
+// real places in the world, so they shift as the eye moves, hide what lies beyond them, and what stands in them sinks
+// into them. Blended over the lit world premultiplied.
+static const char* kCloudSeaFs = R"(
+uniform sampler2D uSceneDepth;
+uniform sampler2D uCloudTex;
+uniform vec2 uSeaCenter;
+uniform float uSeaFloorY;
+uniform float uSeaTallness;
+uniform float uSeaTileSize;
+uniform vec2 uCloudOffset;
+uniform vec2 uCloudDetailOffset;
+// Per bank, far to near (SEA_BANKS comes from the renderer): distance from the middle, the height its heaps rise from,
+// and how far its shapes (x) and billows (y) have turned around it
+uniform float uSeaRadius[SEA_BANKS];
+uniform float uSeaCrestY[SEA_BANKS];
+uniform vec2 uSeaTurn[SEA_BANKS];
+
+out vec4 fragColor;
+
+// Repeats of the shapes around each bank
+const float SEA_REPEATS[SEA_BANKS] = float[](10.0, 8.0, 8.0, 6.0);
+const vec2 SEA_SEED[SEA_BANKS] = vec2[](vec2(0.37, 0.11), vec2(0.71, 0.53), vec2(0.13, 0.89), vec2(0.52, 0.31));
+const float SEA_RISE = 0.25;     // Share of a bank's distance its heaps rise at most, at the default tallness
+const float SEA_ASPECT = 1.0;    // Height of the billows for their width at the default tallness
+const float SEA_STRETCH = 0.35;  // The shapes are stretched up, so heaps stand whole instead of breaking into scraps
+const float SEA_COVER = 0.6;     // Share of a bank's crest line that heaps rise from
+const float SEA_SOFT_EDGE = 0.18;
+const float SEA_TAPER = 0.6;     // How quickly heaps narrow as they rise
+const float SEA_SOLID = 0.9;     // ...and close into solid cloud below the crest line
+const float SEA_BILLOWS = 0.28;  // How far the billows push the outline in and out
+const float SEA_SHAPE_LOD = 1.5; // Least mip the shapes are read at, which rounds their outlines
+const float SEA_BODY_LOD = 2.5;  // Mip of the blurred bodies that shade the heaps
+const float SEA_DETAIL_SCALE = 3.0; // Repeats of the billows per repeat of the shapes
+const float SEA_FINE_SCALE = 3.0;   // ...and of the small puffs on them per repeat of the billows
+const float SEA_FINE = 0.4;         // Share of the small puffs in the billows
+const float SEA_SHADE = 0.9;        // How deep the painted shade goes
+const float SEA_DEPTH = 1.2;        // How soon it sets in below a heap's top
+const float SEA_PATCHES = 0.4;      // How far the billows push its edge in and out
+const float SEA_RELIEF = 0.8;       // How much of it goes to the side turned from the sun
+const float SEA_SUN_REACH = 0.05;   // Repeats of the shapes toward the sun that tell which side that is
+const float SEA_HAZE = 0.3;         // Share of the farthest bank's shade the haze takes
+const float SEA_SINK = 500.0;       // World units over which what stands in a bank fades into it
+const float SEA_FLOOR_DETAIL = 3.0; // Whole, as the billows' drift wraps after a few repeats of the shapes
+const float SEA_FLOOR_FROM = 20000.0; // Distances over which the floor fades into the horizon
+const float SEA_FLOOR_TO = 70000.0;
+
+// How thick the cloud is and how much of it is painted in shade
+struct SeaCloud {
+    float d;
+    float shade;
+};
+
+float TexelLod(float texelsPerPixel) {
+    return log2(max(texelsPerPixel, 1e-4) * float(textureSize(uCloudTex, 0).x));
+}
+
+vec4 Over(vec4 front, vec4 behind) {
+    return front + behind * (1.0 - front.a);
+}
+
+vec4 SeaColor(SeaCloud c, float alpha, float sunGlow) {
+    return vec4(RingColor(c.shade, c.d, sunGlow) * alpha, alpha);
+}
+
+// How deep in shade: what lies deeper in the bank, more on the side turned from the sun, in patches the billows edge
+float SeaShade(float billows, float risesToSun, float deep) {
+    float paint = 0.8 * deep + risesToSun * SEA_RELIEF + (0.5 - billows) * SEA_PATCHES;
+    return smoothstep(0.3, 0.8, paint);
+}
+
+// Share of the cloud at t along the ray that shows before what the game drew there
+float SeaShows(float sceneDist, float t) {
+    return smoothstep(0.0, SEA_SINK, sceneDist - t);
+}
+
+// Where the ray leaves the cylinder a bank stands on, negative when it never meets it
+float HitBank(vec3 dir, float radius) {
+    vec2 from = uEye.xz - uSeaCenter;
+    float a = max(dot(dir.xz, dir.xz), 1e-6);
+    float b = dot(from, dir.xz);
+    float inside = b * b - a * (dot(from, from) - radius * radius);
+    return inside < 0.0 ? -1.0 : (sqrt(inside) - b) / a;
+}
+
+// The puffs a heap is built of at a point of its billows, small ones on big
+float Puffs(vec2 uv, float lod) {
+    float big = textureLod(uCloudTex, uv, lod).g;
+    float small = textureLod(uCloudTex, uv * SEA_FINE_SCALE + 0.5, lod + log2(SEA_FINE_SCALE)).g;
+    return mix(big, small, SEA_FINE);
+}
+
+// rise: how far up the heaps, 0 at the crest line and 1 at the most they rise
+SeaCloud BankCloud(int i, vec2 uv, float rise, float lod, vec2 toSun) {
+    // Stretched upward, so heaps stand as whole columns instead of breaking into loose scraps
+    vec2 shapeUv = vec2(uv.x, SEA_SEED[i].y + (uv.y - SEA_SEED[i].y) * SEA_STRETCH);
+    float shape = textureLod(uCloudTex, shapeUv, max(lod, SEA_SHAPE_LOD)).r;
+    // The billows turn a little faster than the shapes, so the heaps change as they go
+    float ahead = (uSeaTurn[i].y - uSeaTurn[i].x) * SEA_REPEATS[i] / (2.0 * PI);
+    vec2 billowUv = vec2(uv.x + ahead, uv.y) * SEA_DETAIL_SCALE;
+    float billowLod = max(lod + log2(SEA_DETAIL_SCALE), 0.0);
+    float billows = Puffs(billowUv, billowLod);
+    float n = shape + (billows - 0.5) * SEA_BILLOWS - max(rise, 0.0) * SEA_TAPER + max(-rise, 0.0) * SEA_SOLID;
+    float edge = 1.0 - SEA_COVER;
+    float d = smoothstep(edge, edge + SEA_SOFT_EDGE, n);
+    if (d <= 0.0) {
+        return SeaCloud(0.0, 0.0);
+    }
+    float body = textureLod(uCloudTex, shapeUv, max(lod, SEA_BODY_LOD)).r;
+    float toward = textureLod(uCloudTex, shapeUv + toSun * SEA_SUN_REACH, max(lod, SEA_BODY_LOD)).r;
+    // How far the point lies below its own heap's top, so each is lit from its top down
+    float below = clamp((n - edge) * SEA_DEPTH, 0.0, 1.0);
+    return SeaCloud(d, SeaShade(billows, toward - body, below) * SEA_SHADE);
+}
+
+vec4 Bank(int i, vec3 dir, float sceneDist, float pixelAngle, vec2 toSun, float sunGlow) {
+    float radius = uSeaRadius[i], crestY = uSeaCrestY[i];
+    float t = HitBank(dir, radius);
+    float shows = t > 0.0 ? SeaShows(sceneDist, t) : 0.0;
+    vec3 pos = uEye + dir * t;
+    float riseRange = SEA_RISE * uSeaTallness;
+    float height = (pos.y - crestY) / radius;
+    float rise = height / riseRange;
+    // Past this even the thickest shapes, tapered, fall short
+    float top = (1.0 + 0.5 * SEA_BILLOWS - (1.0 - SEA_COVER)) / SEA_TAPER;
+    if (shows <= 0.0 || rise > top || pos.y < uSeaFloorY) {
+        return vec4(0.0);
+    }
+    vec2 around = pos.xz - uSeaCenter;
+    float across = SEA_REPEATS[i] / (2.0 * PI);
+    float up = across / (SEA_ASPECT * uSeaTallness);
+    vec2 uv = vec2((atan(around.x, around.y) + uSeaTurn[i].x) * across, height * up) + SEA_SEED[i];
+    vec2 sunUv = toSun * vec2(across, up);
+    sunUv /= max(length(sunUv), 1e-4);
+    SeaCloud c = BankCloud(i, uv, rise, TexelLod(t * pixelAngle / radius * up), sunUv);
+    float dissolve = smoothstep(uSeaFloorY, mix(uSeaFloorY, crestY, 0.6), pos.y);
+    float far = 1.0 - float(i) / float(SEA_BANKS - 1);
+    c.shade *= 1.0 - SEA_HAZE * far * far;
+    return SeaColor(c, c.d * dissolve * shows, sunGlow);
+}
+
+// The cloud the banks rise from, seen from above
+vec4 SeaFloor(vec3 dir, float sceneDist, float pixelAngle, float sunGlow) {
+    float t = (uSeaFloorY - uEye.y) / min(dir.y, -1e-4);
+    float shows = 0.0;
+    if (dir.y < 0.0 && t > 0.0) {
+        shows = SeaShows(sceneDist, t) * (1.0 - smoothstep(SEA_FLOOR_FROM, SEA_FLOOR_TO, t));
+    }
+    if (shows <= 0.0) {
+        return vec4(0.0);
+    }
+    vec2 xz = uEye.xz + dir.xz * t;
+    float lod = TexelLod(t * pixelAngle / max(-dir.y, 0.05) / uSeaTileSize);
+    vec2 uv = (xz + uCloudOffset) / uSeaTileSize;
+    vec2 toSun = uLightDir.xz / max(length(uLightDir.xz), 1e-3) * SEA_SUN_REACH;
+    float shape = textureLod(uCloudTex, uv, max(lod, SEA_SHAPE_LOD)).r;
+    vec2 billowUv = (xz + uCloudDetailOffset) / uSeaTileSize * SEA_FLOOR_DETAIL;
+    float billowLod = max(lod + log2(SEA_FLOOR_DETAIL), 0.0);
+    float body = textureLod(uCloudTex, uv, max(lod, SEA_BODY_LOD)).r;
+    float toward = textureLod(uCloudTex, uv + toSun, max(lod, SEA_BODY_LOD)).r;
+    // Far off, where it is seen edge on, only its lit tops show
+    float near = 1.0 - smoothstep(0.3, 1.0, t / SEA_FLOOR_FROM);
+    SeaCloud c = SeaCloud(1.0, SeaShade(Puffs(billowUv, billowLod), toward - body, 1.1 - shape) * SEA_SHADE * near);
+    return SeaColor(c, shows, sunGlow);
+}
+
+void main() {
+    float depth = texelFetch(uSceneDepth, ivec2(gl_FragCoord.xy), 0).r;
+    ViewRay ray = RayThrough(gl_FragCoord.xy, depth);
+    float pixelAngle = max(length(dFdx(ray.dir)), length(dFdy(ray.dir)));
+    if (OutsideViewport(gl_FragCoord.xy)) {
+        fragColor = vec4(0.0);
+        return;
+    }
+    vec2 toSun = ToSunAngles(ray.dir);
+    float sunGlow = TowardSun(ray.dir, 4.0);
+    vec4 clouds = SeaFloor(ray.dir, ray.dist, pixelAngle, sunGlow);
+    for (int i = 0; i < SEA_BANKS; i++) {
+        clouds = Over(Bank(i, ray.dir, ray.dist, pixelAngle, toSun, sunGlow), clouds);
+    }
+    fragColor = clouds;
 }
 )";
 
