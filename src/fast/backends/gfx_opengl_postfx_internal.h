@@ -131,6 +131,9 @@ enum PostFxTextureUnit {
     kUnitFallMist = kUnitWindowMap,
     // How wet surfaces are, likewise
     kUnitWet = kUnitBounce,
+    // Footprints, read by the opaque composite
+    kUnitFootprints = kUnitBloom,
+    kUnitFootprintShade = kUnitFog,
 };
 
 // The draw buffer, and fragment output, the game shader writes the translucent world's view depth to

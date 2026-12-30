@@ -87,13 +87,9 @@ float WaterOver(vec2 xz, float ground, float top) {
 }
 )";
 
-// What the ground cover lies on and how the air moves it, for the fog pass. Needs kFloors and kAir.
-static const char* kPreludeCover = R"(
+// Noise cheap enough to read many times a pixel
+static const char* kLatticeNoise = R"(
 uniform sampler2D uNoiseTex;
-uniform float uCoverCanopy; // How high the grass stands where it grows, which the ground cover lies on
-uniform vec2 uFogSteady;    // How far the steady wind has carried the air the cover drifts in along x and z
-uniform float uFogSway;     // How many times as far as the air that bends the plants the gusts sway it
-uniform float uFogBoiled;   // Seconds its shapes have changed for, at the rate Fog Sway sets
 
 // ValueNoise from lattice values in a texture: the filter does the blend, with its weights eased the same way
 float LatticeNoise(vec2 p) {
@@ -103,6 +99,15 @@ float LatticeNoise(vec2 p) {
     f = f * f * (3.0 - 2.0 * f);
     return textureLod(uNoiseTex, (i + f + 0.5) / NOISE_SIZE, 0.0).r;
 }
+)";
+
+// What the ground cover lies on and how the air moves it, for the fog pass. Needs kFloors, kAir and
+// kLatticeNoise.
+static const char* kPreludeCover = R"(
+uniform float uCoverCanopy; // How high the grass stands where it grows, which the ground cover lies on
+uniform vec2 uFogSteady;    // How far the steady wind has carried the air the cover drifts in along x and z
+uniform float uFogSway;     // How many times as far as the air that bends the plants the gusts sway it
+uniform float uFogBoiled;   // Seconds its shapes have changed for, at the rate Fog Sway sets
 
 const float NO_FLOOR = -1e9;
 

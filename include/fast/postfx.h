@@ -197,37 +197,40 @@ typedef struct PostFxSettings {
     float snowWind;      // How hard the wind blows it along, 1 as tuned
     float haloStrength;
     float normalMapStrength;
-    float specularStrength;    // Highlights and reflections from material maps
-    float parallaxDepth;       // Surface depth that normal map heights span, relative to the default
-    float grassDensity;        // Share of grassy ground that grows a clump, 0 to 1
-    float grassUnderWater;     // The same under the game's water, where 0 grows none
-    float grassHeight;         // World units a full-grown blade stands
-    float grassWidth;          // Blade width, relative to the default
-    float grassBlades;         // Blades in a full clump, 1 to 8
-    float grassTaper;          // How soon blades narrow toward their tip, relative to the default
-    float grassSizeVariation;  // How much clumps' size follows patches of noise over the ground, 0 to 1
-    float grassPatchSize;      // World units across the noise's patches
-    float grassLargeClumps;    // Percent of the grid's cells that grow a large clump of their own
-    float grassLargeSize;      // How much larger large clumps grow
-    float grassWind;           // How far the wind sways the blades, 0 for still
-    float grassDroop;          // How far grass bends down on walls, 0 (standing straight out) to 1 (tips hanging down);
-                               // less the less steep it grows
-    float grassDistance;       // World units from the camera that grass reaches
-    uint8_t moss;              // Moss growing where growth maps ask, and on grass in scenes that grow it instead
-    float mossDistance;        // World units from the camera that it reaches
-    float mossCoverage;        // Share of the surface it may grow on that its clumps cover, 0 to 1
-    float mossClumpSize;       // Plants across an average clump
-    float mossSpacing;         // World units between neighbouring plants
-    float mossSize;            // World units its blades stand
-    float mossWind;            // How far the wind sways its blades, 0 for still
-    uint8_t mossSurfaceColor;  // Moss takes the color of the surface it grows on instead of greens of its own
-    uint8_t mossForGrass;      // Moss grows instead of grass on grass floors where no growth map says what grows
-    uint8_t iceCrystals;       // Ice crystals on the ground and walls where growth maps ask
-    float iceDistance;         // World units from the camera that they reach
-    float iceCoverage;         // Share of the crystals growth maps ask for that grow, 0 to 1
-    float iceSize;             // World units an average crystal stands
-    float iceOpacity;          // How much of what is behind a crystal it covers, 0 to 1; crystals in front of others add up
-    float iceSpacing;          // World units between neighbouring crystals where they grow fully
+    float specularStrength;   // Highlights and reflections from material maps
+    float parallaxDepth;      // Surface depth that normal map heights span, relative to the default
+    float grassDensity;       // Share of grassy ground that grows a clump, 0 to 1
+    float grassUnderWater;    // The same under the game's water, where 0 grows none
+    float grassHeight;        // World units a full-grown blade stands
+    float grassWidth;         // Blade width, relative to the default
+    float grassBlades;        // Blades in a full clump, 1 to 8
+    float grassTaper;         // How soon blades narrow toward their tip, relative to the default
+    float grassSizeVariation; // How much clumps' size follows patches of noise over the ground, 0 to 1
+    float grassPatchSize;     // World units across the noise's patches
+    float grassLargeClumps;   // Percent of the grid's cells that grow a large clump of their own
+    float grassLargeSize;     // How much larger large clumps grow
+    float grassWind;          // How far the wind sways the blades, 0 for still
+    float grassDroop;         // How far grass bends down on walls, 0 (standing straight out) to 1 (tips hanging down);
+                              // less the less steep it grows
+    float grassDistance;      // World units from the camera that grass reaches
+    uint8_t moss;             // Moss growing where growth maps ask, and on grass in scenes that grow it instead
+    float mossDistance;       // World units from the camera that it reaches
+    float mossCoverage;       // Share of the surface it may grow on that its clumps cover, 0 to 1
+    float mossClumpSize;      // Plants across an average clump
+    float mossSpacing;        // World units between neighbouring plants
+    float mossSize;           // World units its blades stand
+    float mossWind;           // How far the wind sways its blades, 0 for still
+    uint8_t mossSurfaceColor; // Moss takes the color of the surface it grows on instead of greens of its own
+    uint8_t mossForGrass;     // Moss grows instead of grass on grass floors where no growth map says what grows
+    uint8_t iceCrystals;      // Ice crystals on the ground and walls where growth maps ask
+    float iceDistance;        // World units from the camera that they reach
+    float iceCoverage;        // Share of the crystals growth maps ask for that grow, 0 to 1
+    float iceSize;            // World units an average crystal stands
+    float iceOpacity;     // How much of what is behind a crystal it covers, 0 to 1; crystals in front of others add up
+    float iceSpacing;     // World units between neighbouring crystals where they grow fully
+    uint8_t footprints;   // Footprints dent snow, sand and dirt in place of the game's flat ones
+    float footprintDepth; // How deep, 1 as tuned
+    float footprintSeconds;    // How long they last
     uint8_t vines;             // Vines climbing walls where growth maps ask
     float vineDistance;        // World units from the camera that they reach
     float vineDensity;         // Share of the spots where growth maps ask for vines that root one, 0 to 1
@@ -332,6 +335,16 @@ typedef struct PostFxStir {
     float bladeTo[2][3];
 } PostFxStir;
 
+// A footprint pressed into soft ground
+typedef struct PostFxFootprint {
+    float pos[3];     // The middle of the sole
+    float length;     // World units
+    float up[3];      // Unit vector, off the ground
+    float depth;      // World units, before Footprint Depth; less as it fills in
+    float forward[3]; // Unit vector along the ground, toward the toes
+    float side;       // 1 for a left foot, -1 for a right one
+} PostFxFootprint;
+
 // The camera under water, by the game's own test, which then lights the scene with the water's light setting
 typedef struct PostFxUnderwater {
     uint8_t on;
@@ -371,6 +384,9 @@ typedef struct PostFxParams {
     int32_t numFallTextures;
     float playerPos[3]; // Where blades of grass bend away from
     PostFxStir stir;
+    // Oldest first. Kept where it is until the next world.
+    const PostFxFootprint* footprints;
+    int32_t numFootprints;
     // The game's wind: the way it blows across the ground (x and z of a unit vector), and how hard, 1 at its usual
     // speed (the game keeps it to 3 at most)
     float windDir[2];

@@ -1028,9 +1028,9 @@ struct Lighting {
 struct Surface {
     vec3 pos;
     vec3 n;      // Without the normal map; the half resolution terms were lit with it
-    vec3 mapped; // With the normal map
+    vec3 mapped; // With the normal map, and the footprint pressed into it
     vec3 v;      // Toward the eye
-    bool bumpy;  // Has a normal map
+    bool bumpy;  // Has either
     Material mat;
 };
 
@@ -1096,15 +1096,15 @@ Lighting UpsampleLighting(ivec2 p, float viewZ) {
 
 // Normal maps shade at full resolution, around the normal the half resolution terms were lit with. Local lights need
 // that normal even without a map.
-Surface SurfaceAt(ivec2 p, vec4 pos, GBufferTexel g, vec3 color, bool localLight) {
+Surface SurfaceAt(ivec2 p, vec4 pos, GBufferTexel g, Footprint print, vec3 color, bool localLight) {
     Surface s;
     s.pos = pos.xyz;
-    bool needsNormal = HasMaps(g) || localLight || uDebugView == DEBUG_NORMALS;
+    bool needsNormal = HasMaps(g) || print.cover > 0.0 || localLight || uDebugView == DEBUG_NORMALS;
     bool litModel;
     s.n = needsNormal ? SurfaceNormal(uSceneDepth, p, pos, litModel) : vec3(0.0, 1.0, 0.0);
-    s.mapped = MappedNormal(g, s.n);
+    s.mapped = PressedInto(print, MappedNormal(g, s.n), s.n);
     s.v = normalize(uEye - pos.xyz);
-    s.bumpy = g.normal.a > 0.0;
+    s.bumpy = g.normal.a > 0.0 || print.cover > 0.0;
     s.mat = MaterialFrom(g, p, color);
     return s;
 }
@@ -1354,6 +1354,8 @@ void main() {
 
     vec4 pos = UnprojectDepth(vec2(p) + 0.5, depth);
     Lighting l = UpsampleLighting(p, pos.w);
+    Footprint print = FootprintAt(p);
+    l.visibility *= print.sun;
 
     // The light and the water change the surface, not the game's fog in front of it, which is put back at the end. What
     // they add of their own is dimmed by the fog as the surface is.
@@ -1369,7 +1371,8 @@ void main() {
 
     GBufferTexel g = GBufferAt(p);
     bool windowLit = any(greaterThan(l.window, vec4(0.0)));
-    Surface s = SurfaceAt(p, pos, g, color, uPointCount > 0 || l.lightning > 0.0 || windowLit);
+    Surface s = SurfaceAt(p, pos, g, print, color, uPointCount > 0 || l.lightning > 0.0 || windowLit);
+    PackGround(print, color, s.mat);
     vec3 dry = color;
     if (uWetOn > 0.5 && !IsSky(depth)) {
         float under;
@@ -1398,7 +1401,7 @@ void main() {
     }
     LocalLight local = GatherLocalLight(s, l);
 
-    float aoTerm = mix(1.0, l.ao, uAoStrength) * MappedAo(g);
+    float aoTerm = mix(1.0, l.ao, uAoStrength) * MappedAo(g) * print.open;
     // A polished metal has little diffuse color of its own; reflections stand in for it
     float diffuse = s.mat.metal ? mix(1.0, METAL_DIFFUSE, s.mat.smoothness) : 1.0;
     // The parts that glow keep their own color, whatever light reaches them and however wet they are; highlights still

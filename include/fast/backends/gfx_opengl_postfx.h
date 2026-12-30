@@ -360,6 +360,11 @@ class PostFxOGL final : public PostFxBackend {
     void DrawSpecks(const PostFxFrame& frame, float amount, const Target& dest);
     void StepSnow(const PostFxSettings& s);
     GLuint DrawSnow(const PostFxFrame& frame, float amount, GLuint image, GLuint fog);
+    // Footprints, in gfx_opengl_postfx_footprints.cpp
+    void SelectFootprints(const PostFxFrame& frame);
+    void EnsureFootprintBuffers();
+    void DrawFootprints(const PostFxFrame& frame);
+    void SetFootprintUniforms(Program& p);
     // Waterfalls, in gfx_opengl_postfx_falls.cpp
     void SetFallDampUniforms(Program& p, const PostFxFrame& frame);
     void SetWetnessUniforms(Program& p, const PostFxFrame& frame, bool on);
@@ -543,7 +548,8 @@ class PostFxOGL final : public PostFxBackend {
     Program mWaterChurnProgram; // The water's surface where waterfalls land in it
     Program mFallProgram;
     Program mFallMistProgram;
-    std::array<Program*, 50> mPrograms;
+    Program mFootprintProgram;
+    std::array<Program*, 51> mPrograms;
 
     GLuint mVao = 0;
     Texture mNoise;
@@ -571,6 +577,8 @@ class PostFxOGL final : public PostFxBackend {
     GLuint mCasterVbo = 0;
     GLuint mCutoutVao = 0;
     GLuint mCutoutVbo = 0;
+    GLuint mFootprintVao = 0;
+    GLuint mFootprintVbo = 0;
     GLint mMaxTextureSize = 0;
 
     int mWidth = 0, mHeight = 0;
@@ -584,9 +592,12 @@ class PostFxOGL final : public PostFxBackend {
     bool mWetValid = false;  // ...and how wet its surfaces are
     // The opaque composite drew this frame into mLit, which holds the caustics seen through the water from above
     bool mCausticsHanded = false;
-    bool mFloatLight = false;   // The game framebuffer holds this frame's lit world, unclipped
-    Target mFallMist;           // Half resolution: the mist where waterfalls land, premultiplied
-    Target mFog;                // Half resolution: rgb = light scattered by the air, a = transmittance
+    bool mFloatLight = false;                 // The game framebuffer holds this frame's lit world, unclipped
+    Target mFallMist;                         // Half resolution: the mist where waterfalls land, premultiplied
+    Target mPressed;                          // How this frame's footprints tilt and shade the ground (kFootprintFs)
+    std::vector<PostFxFootprint> mFootprints; // Those in view
+    bool mFootprintsValid = false;            // mPressed holds them
+    Target mFog;                              // Half resolution: rgb = light scattered by the air, a = transmittance
     Target mMistMap;            // The mist around the camera from above (kMistMapFs), drawn before the fog
     float mMistMapRect[4] = {}; // World x and z of its corner, world units a texel, 1 / its size in world units
     Target mAirMap;             // The air around the camera from above (kAirMapFs), drawn at each world's end

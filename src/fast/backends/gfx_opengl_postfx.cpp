@@ -13,6 +13,7 @@
 #include "gfx_opengl_postfx_air_shaders.h"
 #include "gfx_opengl_postfx_falls_shaders.h"
 #include "gfx_opengl_postfx_fog_shaders.h"
+#include "gfx_opengl_postfx_footprints_shaders.h"
 #include "gfx_opengl_postfx_windows_shaders.h"
 #include "gfx_opengl_postfx_aa_shaders.h"
 #include "gfx_opengl_postfx_water_shaders.h"
@@ -150,8 +151,13 @@ const char* SpecksShaderDefines() {
 }
 
 const char* OpaqueCompositeFs() {
-    static const std::string source =
-        std::string(PostFxShaders::kFallDamp) + PostFxShaders::kSurfaceWetness + PostFxShaders::kOpaqueCompositeFs;
+    static const std::string source = std::string(PostFxShaders::kFallDamp) + PostFxShaders::kSurfaceWetness +
+                                      PostFxShaders::kFootprintRead + PostFxShaders::kOpaqueCompositeFs;
+    return source.c_str();
+}
+
+const char* FootprintFs() {
+    static const std::string source = std::string(PostFxShaders::kLatticeNoise) + PostFxShaders::kFootprintFs;
     return source.c_str();
 }
 
@@ -286,6 +292,8 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uOpaqueImage", kUnitOpaqueImage },
     { "uRunningWater", kUnitRunningWater },
     { "uFallMist", kUnitFallMist },
+    { "uFootprints", kUnitFootprints },
+    { "uFootprintShade", kUnitFootprintShade },
     { "uWaterTex0", kUnitWaterTex0 },
     { "uWaterTex1", kUnitWaterTex1 },
     { "uWorldImage", kUnitWorldImage },
@@ -627,7 +635,8 @@ struct PostFxOpaquePlan {
     }
 };
 
-static PostFxOpaquePlan PlanOpaqueStage(const PostFxFrame& frame, bool mapsValid, bool windowsInView) {
+static PostFxOpaquePlan PlanOpaqueStage(const PostFxFrame& frame, bool mapsValid, bool windowsInView,
+                                        bool footprintsInView) {
     const PostFxParams& params = *frame.params;
     const PostFxSettings& s = params.settings;
     bool debugOpaque = (s.debugView >= POSTFX_DEBUG_SHADOW && s.debugView <= POSTFX_DEBUG_WORLD_POS) ||
@@ -650,7 +659,8 @@ static PostFxOpaquePlan PlanOpaqueStage(const PostFxFrame& frame, bool mapsValid
                PostFxOGL::DampingImpacts(frame).count > 0 || s.debugView == POSTFX_DEBUG_WETNESS;
     plan.lighting = plan.sunShadows || plan.cloudShadows || PostFxWantsAo(s) || PostFxWantsBounce(s) ||
                     plan.pointLights || plan.windowLight || plan.lightningMap || params.dimming > 0.0f || mapsValid ||
-                    PostFxWantsCaustics(params) || PostFxWantsUnderwater(params) || plan.wet || debugOpaque;
+                    PostFxWantsCaustics(params) || PostFxWantsUnderwater(params) || plan.wet || footprintsInView ||
+                    debugOpaque;
     plan.sky = clouds || PostFxWantsStars(params);
     plan.cloudSea = PostFxWantsCloudSea(params);
     plan.captureColor = plan.lighting;
@@ -857,6 +867,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                           WaterChurnShaderDefines() },
       mFallProgram{ "fall", FallVs(), FallFs(), kCore | kLights, FallShaderDefines() },
       mFallMistProgram{ "fall_mist", FallMistVs(), FallMistFs(), kCore, FallShaderDefines() },
+      mFootprintProgram{ "footprints", PostFxShaders::kFootprintVs, FootprintFs(), kCore },
       mPrograms{ &mShadowProgram,
                  &mShadowCutoutProgram,
                  &mShadowKeepProgram,
@@ -906,7 +917,8 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                  &mSnowProgram,
                  &mWaterChurnProgram,
                  &mFallProgram,
-                 &mFallMistProgram },
+                 &mFallMistProgram,
+                 &mFootprintProgram },
       mStartTime(std::chrono::steady_clock::now()), mDevTools(std::make_unique<PostFxDevTools>()) {
     static_assert(kUnitCount <= 27, "SavedState::boundTextures holds 27 units");
 }
@@ -1167,6 +1179,7 @@ void PostFxOGL::CompileProgram(Program& p) {
                                                          { kAir, PostFxShaders::kAirRead },
                                                          { kTerrain, PostFxShaders::kTerrainRead },
                                                          { kFloors, PostFxShaders::kPreludeFloors },
+                                                         { kCover, PostFxShaders::kLatticeNoise },
                                                          { kCover, PostFxShaders::kPreludeCover },
                                                          { kTemporal, PostFxShaders::kPreludeTemporal },
                                                          { kTrace, PostFxShaders::kPreludeTrace },
@@ -1442,7 +1455,7 @@ void PostFxOGL::ReleaseIdleTargets() {
                        &mCornerMap,   &mMossClumpMap, &mLeafClaims,      &mLeafKeep,
                        &mOpaqueCopy,  &mGraded,       &mAntiAliased,     &mStir[0],
                        &mStir[1],     &mStirWork,     &mStirPressure[0], &mStirPressure[1],
-                       &mFrontDepth,  &mSplitOff,     &mWaterBehind }) {
+                       &mFrontDepth,  &mSplitOff,     &mWaterBehind,     &mPressed }) {
         release(*t);
     }
     for (Target& t : mBloomChain) {
@@ -2165,6 +2178,7 @@ void PostFxOGL::RunOpaqueComposite(GLuint fbo, int width, int height, const Post
     glUniform1f(p.Loc("uFloatTarget"), floatTarget ? 1.0f : 0.0f);
     SetWaterUniforms(p, frame);
     SetWetnessUniforms(p, frame, plan.wet);
+    SetFootprintUniforms(p);
     if (s.debugView == POSTFX_DEBUG_LIGHT_SOURCES) {
         glUniform3fv(p.Loc("uDebugLightColors"), POSTFX_MAX_POINT_LIGHTS, &kPostFxDebugLightColors[0][0]);
         glUniform1f(p.Loc("uPointShadowNear"), PointShadowNear(s));
@@ -2282,6 +2296,7 @@ void PostFxOGL::LightOpaqueWorld(const FramebufferOGL& target, const PostFxFrame
         return;
     }
     RunLightingPass(frame, plan);
+    DrawFootprints(frame);
     DrawLitWorld(target, frame, plan, SmoothLighting(frame, UsedLightingTerms(frame, plan)));
     // The game framebuffer stays float while the lighting keeps running, and now holds this frame's light
     mLightingLastRun = mTime;
@@ -2591,8 +2606,9 @@ void PostFxOGL::Apply(const FramebufferOGL& target, const PostFxFrame& frame) {
         AdvanceClouds(frame);
         AdvanceWaves(frame);
         SelectWindows(frame);
+        SelectFootprints(frame);
         UpdateTerrainMap(*frame.params);
-        PostFxOpaquePlan plan = PlanOpaqueStage(frame, mMapsValid, mWindows.count > 0);
+        PostFxOpaquePlan plan = PlanOpaqueStage(frame, mMapsValid, mWindows.count > 0, !mFootprints.empty());
         if (plan.Any()) {
             SavedState saved = BeginStage(frame);
             RunOpaqueStage(target, frame, plan);

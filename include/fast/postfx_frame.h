@@ -81,7 +81,7 @@ struct PostFxGroundMaterial {
     const PaintedCells* iceCells[2]; // Where those maps paint ice crystals, null for nowhere
     uint8_t wrap[2][2];              // Each texture's N64 wrap mode (cms, cmt), which its growth map wraps by
     uint8_t placedPlants;            // The placed plants its growth maps grow somewhere (kPostFxWallMoss, ...)
-    bool lit; // Shaded by the game's lights, which turn its shade as they move, rather than baked
+    bool lit;               // Shaded by the game's lights, which turn its shade as they move, rather than baked
     uint32_t heightMaps[2]; // The textures' normal maps if parallax carves them under ice crystals, 0 for none
     float heightDepths[2];  // How deep each one's heights cut, of LabPBR's full depth
 
@@ -301,6 +301,10 @@ inline bool PostFxWantsRainWetness(const PostFxParams& p) {
 // How thickly the shader's snow falls, from 0 for none to 1
 inline float PostFxSnowfall(const PostFxParams& p) {
     return p.settings.snowfall ? std::clamp(p.settings.snowAmount * p.snow, 0.0f, 1.0f) : 0.0f;
+}
+
+inline bool PostFxWantsFootprints(const PostFxParams& p) {
+    return p.settings.footprints && p.settings.footprintDepth > 0.0f && p.numFootprints > 0;
 }
 
 // Where the sky is open straight up, which rain and snow fall from
