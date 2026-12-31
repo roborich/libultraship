@@ -131,6 +131,8 @@ enum PostFxTextureUnit {
     kUnitFallMist = kUnitWindowMap,
     // How wet surfaces are, likewise
     kUnitWet = kUnitBounce,
+    // Falling snow, which no lights or windows reach
+    kUnitSnowWays = kUnitWindowMap,
     // Footprints, read by the opaque composite
     kUnitFootprints = kUnitBloom,
     kUnitFootprintShade = kUnitFog,

@@ -7,6 +7,7 @@
 #include "gfx_opengl_postfx_snow_shaders.h"
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 
 // Falling snow, drawn in place of the game's
@@ -23,6 +24,11 @@ constexpr int kSnowLayers = 3;
 constexpr float kSnowFall = 55.0f;
 constexpr float kSnowSteadyWind = kPostFxWindSpeed * 0.7f;
 constexpr float kSnowGusts = 0.5f;
+// How far eddies turn flakes from the usual way down, as a share of how fast they fall, and gusts on top of that, of
+// how fast the steady wind blows
+constexpr float kSnowEddies = 0.4f;
+constexpr float kSnowTurned = 1.3f;
+constexpr float kGoldenAngle = 2.39996f;
 // Seconds it moves on at most in a frame, so that after a hitch or a pause it picks up where it was
 constexpr float kMaxSnowStep = 0.1f;
 
@@ -39,19 +45,38 @@ const char* SnowFs() {
 }
 
 const char* SnowShaderDefines() {
-    static const std::string defines =
-        std::string(WindShaderDefines()) + "#define SNOW_GRID " + std::to_string(kSnowGrid) + "\n";
+    static const std::string defines = std::string(WindShaderDefines()) + "#define SNOW_GRID " +
+                                       std::to_string(kSnowGrid) + "\n#define SNOW_WAYS " +
+                                       std::to_string(PostFxOGL::kSnowWays) + "\n";
     return defines.c_str();
+}
+
+// How fast it falls and the steady wind blows it along, world units a second
+void PostFxOGL::SnowSpeed(const PostFxSettings& s, float speed[3]) const {
+    float wind = kSnowSteadyWind * std::max(s.snowWind, 0.0f) * mWind.strength;
+    speed[0] = mWind.dir[0] * wind;
+    speed[1] = -kSnowFall * std::max(s.snowFallSpeed, 0.0f);
+    speed[2] = mWind.dir[2] * wind;
+}
+
+// One of the ways flakes come down to where they are: first the way the steady wind blows them, then ways that gusts
+// and eddies turn them, all around that one and farther from it the harder it blows
+void PostFxOGL::SnowWay(const PostFxSettings& s, int way, float speed[3]) const {
+    SnowSpeed(s, speed);
+    if (way > 0) {
+        float turned = -speed[1] * kSnowEddies + std::hypot(speed[0], speed[2]) * kSnowTurned;
+        turned *= std::sqrt((float)way / (float)(kSnowWays - 1));
+        float angle = (float)way * kGoldenAngle;
+        speed[0] += std::cos(angle) * turned;
+        speed[2] += std::sin(angle) * turned;
+    }
 }
 
 // Snow falls and blows on from where it was, so that a change in the wind or the settings turns it without a jump
 void PostFxOGL::StepSnow(const PostFxSettings& s) {
     float dt = std::clamp(mTime - mSnowTime, 0.0f, kMaxSnowStep);
     mSnowTime = mTime;
-    float wind = kSnowSteadyWind * std::max(s.snowWind, 0.0f) * mWind.strength;
-    mSnowSpeed[0] = mWind.dir[0] * wind;
-    mSnowSpeed[1] = -kSnowFall * std::max(s.snowFallSpeed, 0.0f);
-    mSnowSpeed[2] = mWind.dir[2] * wind;
+    SnowSpeed(s, mSnowSpeed);
     for (int i = 0; i < 3; i++) {
         mSnowMoved[i] += mSnowSpeed[i] * dt;
     }
@@ -73,6 +98,7 @@ GLuint PostFxOGL::DrawSnow(const PostFxFrame& frame, float amount, GLuint image,
     SetViewUniforms(p, frame);
     SetAirUniforms(p);
     SetShadowUniforms(p, frame);
+    SetSnowWayUniforms(p);
     glUniform2fv(p.Loc("uJitter"), 1, frame.jitter);
     glUniform2f(p.Loc("uViewportSize"), (float)frame.viewport[2], (float)frame.viewport[3]);
     glUniform1f(p.Loc("uAirOn"), fog != 0 ? 1.0f : 0.0f);

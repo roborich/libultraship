@@ -44,6 +44,8 @@ struct PostFxCasterView {
 // Owns all of its GL objects and restores any GL state it touches, so the backend's state caches stay valid.
 class PostFxOGL final : public PostFxBackend {
   public:
+    static constexpr int kSnowWays = 8; // Ways snow comes down (SnowWay), which its shader counts too
+
     // The GL backend's framebuffers, which the interface names by index
     explicit PostFxOGL(std::vector<FramebufferOGL>& framebuffers);
     ~PostFxOGL() override;
@@ -358,7 +360,11 @@ class PostFxOGL final : public PostFxBackend {
     void DrawWaterBatch(Program& p, const PostFxParams& params, const PostFxWaterBatch& batch);
     void DrawWaterSide(Program& p, const PostFxFrame& frame, const PostFxWaterRun& run, bool aboveEye);
     void DrawSpecks(const PostFxFrame& frame, float amount, const Target& dest);
+    void SnowSpeed(const PostFxSettings& s, float speed[3]) const;
     void StepSnow(const PostFxSettings& s);
+    void SnowWay(const PostFxSettings& s, int way, float speed[3]) const;
+    void RenderSnowWays(const PostFxFrame& frame);
+    void SetSnowWayUniforms(Program& p);
     GLuint DrawSnow(const PostFxFrame& frame, float amount, GLuint image, GLuint fog);
     // Footprints, in gfx_opengl_postfx_footprints.cpp
     void SelectFootprints(const PostFxFrame& frame);
@@ -667,6 +673,10 @@ class PostFxOGL final : public PostFxBackend {
     DepthAtlas mWarmAtlas; // A single texel (WarmCasters)
     float mSkyViewProj[2][16] = {};
     bool mRainMapValid = false;
+    // More such views, back up along each of the ways wind and gusts blow snow down, and how many are drawn so far
+    DepthAtlas mSnowWayAtlas;
+    float mSnowWayViewProj[kSnowWays][16] = {};
+    int mSnowWaysDrawn = 0;
     bool mLightningMapValid = false;
 
     // The windows lit this frame, and what stands in each one's light, a column per window

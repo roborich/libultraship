@@ -13,6 +13,9 @@ uniform mat4 uViewProj;
 uniform sampler2DShadow uSkyMap; // The rain's half of it, the view straight down (kPreludeShadows)
 uniform mat4 uSkyViewProj[2];
 uniform float uRainMapValid;
+uniform sampler2DShadow uSnowWayMap; // The views back up each way snow comes down (SnowWay), side by side
+uniform mat4 uSnowWayViewProj[SNOW_WAYS];
+uniform int uSnowWaysDrawn;
 uniform vec2 uJitter;     // TAA's, which the snow is drawn too late for
 uniform vec3 uEye;
 uniform float uTime;
@@ -39,7 +42,7 @@ const float SNOW_EXPOSURE = 0.022;       // Seconds of its motion a flake smears
 const vec3 SNOW_WANDER = vec3(16.0, 7.0, 16.0); // How far a flake wanders by itself, back and forth, world units
 const vec3 SNOW_EDDY = vec3(20.0, 5.0, 20.0);   // ...and along with the flakes around it
 const float SNOW_EDDY_TURN = 0.03; // Radians an eddy turns for each world unit across it
-const float SNOW_SHELTER_EDGE = 4.0;     // Texels of the rain map over which snow thins out under a roof's edge
+const float SNOW_SHELTER_EDGE = 4.0;     // Texels of the maps over which snow thins out under a roof's edge
 const float SNOW_SHELTER_BIAS = 0.0004;
 
 vec3 SnowHash(vec3 p) {
@@ -57,19 +60,39 @@ vec3 Flurry(vec3 place, vec3 h, out vec3 speed) {
     return (sin(turn) * SNOW_WANDER + sin(eddyTurn) * SNOW_EDDY) * uSnowFlurry;
 }
 
-// How open the sky is over a point: 1 with nothing over it, 0 under a roof, in a tunnel or beneath a tree
-float OpenSky(vec3 world) {
-    vec3 uvz = (uSkyViewProj[0] * vec4(world, 1.0)).xyz * 0.5 + 0.5;
-    vec2 texel = vec2(1.0) / vec2(textureSize(uSkyMap, 0));
-    vec2 reach = texel * vec2(2.0, 1.0) * SNOW_SHELTER_EDGE;
-    if (uRainMapValid < 0.5 || any(lessThan(uvz.xy, reach)) || any(greaterThan(uvz.xy, 1.0 - reach))) {
-        return 1.0;
+// How open the way up is from a point in a view of a map that holds this many side by side: 1 with nothing in it, 0 under
+// a roof or in a tunnel, and beyond: past the view's edges
+float OpenAlong(sampler2DShadow map, int view, float views, mat4 viewProj, vec3 world, float beyond) {
+    vec3 uvz = (viewProj * vec4(world, 1.0)).xyz * 0.5 + 0.5;
+    vec2 reach = SNOW_SHELTER_EDGE * vec2(views, 1.0) / vec2(textureSize(map, 0));
+    if (any(lessThan(uvz.xy, reach * 1.5)) || any(greaterThan(uvz.xy, 1.0 - reach * 1.5))) {
+        return beyond;
     }
     float open = 0.0;
     for (int i = 0; i < 4; i++) {
         vec2 corner = vec2((i & 1) != 0 ? 1.0 : -1.0, (i & 2) != 0 ? 1.0 : -1.0);
-        vec2 uv = (uvz.xy + corner * reach) * vec2(0.5, 1.0); // The left half of the atlas
-        open += textureLod(uSkyMap, vec3(uv, uvz.z - SNOW_SHELTER_BIAS), 0.0) * 0.25;
+        vec2 uv = uvz.xy + corner * reach;
+        open += textureLod(map, vec3((uv.x + float(view)) / views, uv.y, uvz.z - SNOW_SHELTER_BIAS), 0.0) * 0.25;
+    }
+    return open;
+}
+
+float OpenWay(int way, vec3 world) {
+    return way < uSnowWaysDrawn
+               ? OpenAlong(uSnowWayMap, way, float(SNOW_WAYS), uSnowWayViewProj[way], world, 0.0)
+               : 0.0;
+}
+
+// How much of the snow gets to a point: straight down, the way the steady wind blows it, or either of two ways that
+// gusts bring this flake (which: 0 to 1). The higher a roof, the farther in under it more of those ways lead.
+float SnowReaches(vec3 world, float which) {
+    float open = uRainMapValid > 0.5 ? OpenAlong(uSkyMap, 0, 2.0, uSkyViewProj[0], world, 1.0) : 1.0;
+    if (open < 1.0) {
+        const int GUSTS = SNOW_WAYS - 1;
+        int gust = min(int(which * float(GUSTS)), GUSTS - 1);
+        open = max(open, OpenWay(0, world));
+        open = max(open, OpenWay(1 + gust, world));
+        open = max(open, OpenWay(1 + (gust + GUSTS / 2) % GUSTS, world));
     }
     return open;
 }
@@ -108,7 +131,7 @@ void main() {
     }
     vec3 world = uEye + rel;
     vec4 center = uViewProj * vec4(world, 1.0);
-    float open = center.w > 1.0 ? OpenSky(world) : 0.0;
+    float open = center.w > 1.0 ? SnowReaches(world, SnowHash(known.yzx + 53.9).x) : 0.0;
     if (open <= 0.0) {
         return;
     }

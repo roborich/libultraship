@@ -247,6 +247,7 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uWindowMap", kUnitWindowMap },
     { "uFogTex", kUnitFog },
     { "uSkyMap", kUnitSkyMap },
+    { "uSnowWayMap", kUnitSnowWays },
     { "uGBufferNormal", kUnitGBufferNormal },
     { "uNormalSamples", kUnitGBufferNormal },
     { "uGBufferMaterial", kUnitGBufferMaterial },
@@ -335,6 +336,11 @@ constexpr float kRainMapRadius = 1500.0f;
 constexpr float kLightningMapRadius = 2500.0f;
 // How far above and below the area they cover the sky map views reach, so far-off sky objects (the Moon) are clipped
 constexpr float kSkyMapDepthRange = 3000.0f;
+// The views back up the ways snow comes down: texels and world units (as far as the flakes go) across each, and seconds
+// after which ones left from before are of no use
+constexpr int kSnowWaySize = 512;
+constexpr float kSnowWayRadius = 1000.0f;
+constexpr float kSnowWaysKept = 0.5f;
 
 constexpr int kCubeFaces = 6;
 constexpr int kPointFaceSize = 512;
@@ -1466,7 +1472,8 @@ void PostFxOGL::ReleaseIdleTargets() {
             release(t);
         }
     }
-    for (DepthAtlas* atlas : { &mShadowAtlas, &mPointShadowAtlas, &mSkyAtlas, &mWarmAtlas, &mWindowAtlas }) {
+    for (DepthAtlas* atlas :
+         { &mShadowAtlas, &mPointShadowAtlas, &mSkyAtlas, &mSnowWayAtlas, &mWarmAtlas, &mWindowAtlas }) {
         if (atlas->fbo != 0 && idle(atlas->lastUsed)) {
             DestroyDepthAtlas(*atlas);
         }
@@ -1718,6 +1725,37 @@ void PostFxOGL::RenderSkyMaps(const PostFxFrame& frame, bool rain, bool lightnin
     EndDepthPass();
 }
 
+// Where snow gets to that the wind and its gusts blow in under roofs: views back up along each of the ways it comes
+// down (SnowWay), one of them drawn anew each frame
+void PostFxOGL::RenderSnowWays(const PostFxFrame& frame) {
+    bool stale = mSnowWayAtlas.fbo == 0 || Seconds() - mSnowWayAtlas.lastUsed > kSnowWaysKept;
+    EnsureDepthAtlas(mSnowWayAtlas, kSnowWaySize * kSnowWays, kSnowWaySize, "snow map");
+    if (!mSnowWayAtlas.complete) {
+        return;
+    }
+    mSnowWaysDrawn = stale ? 0 : mSnowWaysDrawn;
+    int way = mSnowWaysDrawn < kSnowWays ? mSnowWaysDrawn : (int)(mFrame % kSnowWays);
+    float speed[3];
+    SnowWay(frame.params->settings, way, speed);
+    const float up[3] = { -speed[0], -speed[1], -speed[2] };
+    LightViewProj({ frame.eye[0], frame.eye[1], frame.eye[2] }, {}, up, kSnowWayRadius, kSkyMapDepthRange, kSnowWaySize,
+                  mSnowWayViewProj[way]);
+    glEnable(GL_SCISSOR_TEST); // The others stay as they are
+    glScissor(way * kSnowWaySize, 0, kSnowWaySize, kSnowWaySize);
+    BeginDepthPass(mSnowWayAtlas, false);
+    BeginDepthView(way * kSnowWaySize, 0, kSnowWaySize);
+    DrawCasters(frame, { .viewProj = mSnowWayViewProj[way] });
+    EndDepthPass();
+    glDisable(GL_SCISSOR_TEST);
+    mSnowWaysDrawn = std::max(mSnowWaysDrawn, way + 1);
+}
+
+void PostFxOGL::SetSnowWayUniforms(Program& p) {
+    glUniformMatrix4fv(p.Loc("uSnowWayViewProj"), kSnowWays, GL_FALSE, &mSnowWayViewProj[0][0]);
+    glUniform1i(p.Loc("uSnowWaysDrawn"), mSnowWaysDrawn);
+    BindTexture(kUnitSnowWays, mSnowWayAtlas.map.id);
+}
+
 // No depth map from an earlier frame is read this frame
 void PostFxOGL::ResetShadowInputs() {
     mShadowsValid = false;
@@ -1736,6 +1774,9 @@ void PostFxOGL::RenderShadowInputs(const PostFxFrame& frame, const PostFxOpaqueP
     UploadCasters(frame);
     if (plan.rainMap || plan.lightningMap) {
         RenderSkyMaps(frame, plan.rainMap, plan.lightningMap);
+    }
+    if (PostFxSnowfall(*frame.params) > 0.0f) {
+        RenderSnowWays(frame);
     }
     if (plan.sunShadowMap) {
         if (!mRainMapValid && !mLightningMapValid) {
