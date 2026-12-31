@@ -548,12 +548,13 @@ float SkyVisibility(int view, vec3 world, float radiusTexels, float noise) {
 
 // Local lights (torches, flames, fairies)
 static const char* kPreludeLights = R"(
-const int MAX_POINT_LIGHTS = 8;
+const int MAX_POINT_LIGHTS = 16;
 uniform int uPointCount;
 uniform vec3 uPointPos[MAX_POINT_LIGHTS];
 uniform vec3 uPointColor[MAX_POINT_LIGHTS];
 uniform float uPointRadius[MAX_POINT_LIGHTS]; // The game's own; halos keep it
 uniform float uPointRange[MAX_POINT_LIGHTS];  // How many times its radius each one reaches
+uniform float uPointHalo[MAX_POINT_LIGHTS];   // How strongly the air around each one glows
 uniform int uPointFalloff;                    // PostFxPointFalloff
 uniform float uPointStrength;                 // The local lights' strength setting
 
@@ -577,6 +578,9 @@ float PointFalloff(int i, float distSq) {
 // Glow in the air around a local light: its light scattered along the view ray up to the first surface, with a soft
 // core so it stays bright near the light and fades over its range. Integrated exactly, so it never flickers.
 float HaloGlow(int i, vec3 dir, float sceneDist) {
+    if (uPointHalo[i] <= 0.0) {
+        return 0.0;
+    }
     float r = uPointRadius[i];
     vec3 toLight = uPointPos[i] - uEye;
     float along = dot(toLight, dir);
@@ -592,7 +596,7 @@ float HaloGlow(int i, vec3 dir, float sceneDist) {
     }
     float core = clamp(r * 0.06, 8.0, 60.0);
     float k = sqrt(h2 + core * core);
-    return core * (atan(s1 / k) - atan(s0 / k)) / k * (1.0 - h2 / (r * r)) * 0.25;
+    return core * (atan(s1 / k) - atan(s0 / k)) / k * (1.0 - h2 / (r * r)) * 0.25 * uPointHalo[i];
 }
 
 vec3 Halos(vec3 dir, float sceneDist) {
@@ -1001,6 +1005,11 @@ uniform float uBounceStrength;
 uniform float uPointGain;     // How much more local lights stand out in this scene's light, at the edge of their reach
 uniform int uPointSlot[MAX_POINT_LIGHTS]; // Row in uPointShadowTex's channels, -1 without a shadow
 uniform bool uAnyPointShadow;             // Some light has a row in uPointShadowTex
+uniform float uPointLamp[MAX_POINT_LIGHTS]; // World units around each light that its lamp spans, 0 for none
+uniform int uRoomLightCount; // The game's directional lights where no sky lights the scene
+uniform vec3 uRoomLightDir[2];
+uniform vec3 uRoomLightColor[2];
+uniform float uRoomLight; // How strongly they shade the maps
 uniform vec3 uLightningLight; // Color of the strike at its current brightness
 uniform float uFloatTarget; // The target holds light brighter than white
 
@@ -1165,6 +1174,49 @@ vec3 SunSpecular(Surface s, Lighting l) {
            uLightColor * l.visibility;
 }
 
+// The game's room lights, dimmed as Darkness dims what they light
+vec3 RoomLightColor(int i) {
+    return uRoomLightColor[i] * (1.0 - uDimming);
+}
+
+// How a mapped surface is shaded where no sky lights it: by the directions the game's room lights come from, as much
+// as they add to the ambient light. ambientShade is what that alone makes of it.
+float RoomShade(Surface s, float ambientShade) {
+    float flatLight = Luma(uAmbientColor) + 1e-3;
+    float mapped = flatLight * ambientShade;
+    for (int i = 0; i < uRoomLightCount; i++) {
+        float light = Luma(RoomLightColor(i)) * uRoomLight;
+        flatLight += light;
+        mapped += light * NormalMapShade(s.mapped, s.n, uRoomLightDir[i]);
+    }
+    return mapped / flatLight;
+}
+
+// Their highlights
+vec3 RoomSpecular(Surface s) {
+    vec3 total = vec3(0.0);
+    for (int i = 0; i < uRoomLightCount; i++) {
+        float nDotL = max(dot(s.mapped, uRoomLightDir[i]), 0.0);
+        total += SpecularLobe(s.mapped, s.v, uRoomLightDir[i], s.mat.alpha, s.mat.f0) * nDotL * RoomLightColor(i);
+    }
+    return total * uRoomLight;
+}
+
+// What a lamp shines from glows: the bright parts of what the game drew close around a light that has a lamp, in the
+// light's color. Its lampshade and chain, painted darker, don't.
+vec3 LampGlow(vec3 pos, vec3 color) {
+    const float LAMP_GAIN = 0.7;
+    vec3 total = vec3(0.0);
+    for (int i = 0; i < uPointCount; i++) {
+        float dist = length(pos - uPointPos[i]);
+        if (dist < uPointLamp[i]) {
+            float inside = 1.0 - smoothstep(0.75, 1.0, dist / uPointLamp[i]);
+            total += uPointColor[i] * inside;
+        }
+    }
+    return total * color * smoothstep(0.3, 0.6, Peak(color)) * LAMP_GAIN * uPointStrength;
+}
+
 // Thin, translucent materials let sunlight through: they glow when it is behind them, and some of it reaches them in
 // shadow
 vec3 Subsurface(vec3 color, Material mat, Lighting l, vec3 v) {
@@ -1203,7 +1255,7 @@ vec3 DebugView(vec3 result, Lighting l, LocalLight local, vec3 mapped, vec3 pos,
 // A line on the ground and a faint shell show where its reach ends. Around a light that casts shadows, a box outlines
 // the space too near it to cast them, and the surfaces inside the box are striped.
 uniform vec3 uDebugLightColors[MAX_POINT_LIGHTS];
-uniform float uPointShadowNear; // What lies closer than this along any axis casts no shadow from the light
+uniform float uPointShadowNear[MAX_POINT_LIGHTS]; // What lies closer than this along any axis casts no shadow from the light
 
 // x = where a ray enters a sphere, y = where it leaves; y < x when it misses
 vec2 RaySphere(vec3 origin, vec3 dir, vec3 center, float radius) {
@@ -1261,7 +1313,7 @@ vec3 LightSourcesView(vec3 lit, float depth, vec4 pos) {
             color = mix(color, c, (1.0 - smoothstep(0.5, 1.0, reachLine)) * 0.9);
             // Inside the box too near it to cast its shadows
             vec3 a = abs(fromLight);
-            if (shadows && max(a.x, max(a.y, a.z)) < uPointShadowNear) {
+            if (shadows && max(a.x, max(a.y, a.z)) < uPointShadowNear[i]) {
                 float stripe = step(0.5, fract((frag.x + frag.y) / (10.0 * uiScale)));
                 color = mix(color, c, 0.25 + 0.45 * stripe);
             }
@@ -1279,12 +1331,12 @@ vec3 LightSourcesView(vec3 lit, float depth, vec4 pos) {
 
         // The outline of the box too near it to cast shadows, through walls at half strength
         if (shadows) {
-            vec2 box = RayBox(uEye, ray.dir, center - uPointShadowNear, center + uPointShadowNear);
+            vec2 box = RayBox(uEye, ray.dir, center - uPointShadowNear[i], center + uPointShadowNear[i]);
             for (int side = 0; side < 2; side++) {
                 float t = side == 0 ? box.x : box.y;
                 if (box.y > box.x && t > 0.0) {
                     float width = max(t * 2.0 / uViewport.w, 0.3) * 1.5;
-                    float edge = BoxEdge(uEye + ray.dir * t, center, uPointShadowNear, width);
+                    float edge = BoxEdge(uEye + ray.dir * t, center, uPointShadowNear[i], width);
                     color = mix(color, c, edge * (t < ray.dist ? 1.0 : 0.5));
                 }
             }
@@ -1312,7 +1364,7 @@ vec3 LightSourcesView(vec3 lit, float depth, vec4 pos) {
             vec2 pad = vec2(0.35, 0.2);
             if (all(greaterThanEqual(q, -pad)) && all(lessThanEqual(q, 1.0 + pad))) {
                 color = mix(color, vec3(0.0), 0.7);
-                color = mix(color, c, SegmentDigit(q, i));
+                color = mix(color, c, SegmentDigit(q, i % 10));
             }
         }
     }
@@ -1386,7 +1438,7 @@ void main() {
         float ambientShade = clamp((0.6 + 0.4 * s.mapped.y) / (0.6 + 0.4 * s.n.y), 0.5, 1.5);
         float sunShare = uHasSun > 0.5 ? Luma(clamp(uLightColor / total, 0.0, 1.0)) * l.visibility : 0.0;
         float sunShade = uHasSun > 0.5 ? NormalMapShade(s.mapped, s.n, uLightDir) : 1.0;
-        lit *= mix(ambientShade, sunShade, sunShare);
+        lit *= uRoomLightCount > 0 ? RoomShade(s, ambientShade) : mix(ambientShade, sunShade, sunShare);
     }
     // Under water, the waves focus the sun light into caustics
     float handedCaustic = 0.0;
@@ -1410,9 +1462,11 @@ void main() {
     vec3 base = mix(color * lit * aoTerm * diffuse, dry, glow);
     vec3 specular = vec3(0.0);
     if (s.mat.valid) {
-        specular = (SunSpecular(s, l) + local.specular) * uSpecularStrength * aoTerm * fogKeep;
+        specular = (SunSpecular(s, l) + RoomSpecular(s) + local.specular) * uSpecularStrength * aoTerm * fogKeep;
     }
-    vec3 added = color * local.diffuse * aoTerm * diffuse * (1.0 - glow) + specular;
+    // Lamps and window panes glow of their own, on top of whatever light reaches them
+    vec3 shining = LampGlow(pos.xyz, dry) + dry * WindowPanes(pos.xyz);
+    vec3 added = color * local.diffuse * aoTerm * diffuse * (1.0 - glow) + specular + shining;
     // A float target keeps light brighter than white for the final pass to ease. Otherwise added light eases into
     // white here instead of clipping, so bright surfaces keep their texture and overlapping lights and highlights
     // don't flatten into a patch of one color.
@@ -1423,7 +1477,7 @@ void main() {
     vec3 indirect = l.bounce * (color + 0.05 * fogKeep) * uBounceStrength + Subsurface(color, s.mat, l, s.v) * aoTerm;
     indirect *= 1.0 - glow;
     result += indirect;
-    float kept = Luma(dry * glow + specular) / max(Luma(base + added + indirect), 1e-4);
+    float kept = Luma(dry * glow + specular + shining) / max(Luma(base + added + indirect), 1e-4);
     outKept = vec4(clamp(kept, 0.0, 1.0), CausticToKept(handedCaustic), 0.0, 0.0);
     if (uDebugView == DEBUG_NONE) {
         result = InWaterSeen(result, depth);

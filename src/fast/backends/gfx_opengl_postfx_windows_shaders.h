@@ -16,6 +16,7 @@ uniform vec3 uWindowDir[MAX_WINDOWS];   // Toward the light, out through the ope
 uniform vec3 uWindowColor[MAX_WINDOWS]; // Times the strength setting of the pass that reads it
 uniform vec4 uWindowSize[MAX_WINDOWS];  // Half the opening's width and height as the light sees it, then the view's
 uniform float uWindowReach[MAX_WINDOWS]; // World units the view reaches into the room
+uniform float uWindowPane[MAX_WINDOWS];  // How brightly what lies in the opening glows
 uniform sampler2DShadow uWindowMap;
 
 const float WINDOW_CORNER = 0.35; // Rounding of the opening's corners, as a share of its shorter half
@@ -91,6 +92,19 @@ vec4 WindowLights(vec3 pos, vec3 n, mat2 rot) {
         visibility[i] = WindowVisibility(i, pos, n, rot);
     }
     return visibility;
+}
+
+// The light of the panes the sky shows through: what lies in a window's opening, or just outside it, glows with it
+vec3 WindowPanes(vec3 pos) {
+    const float PANE_DEPTH = 8.0; // World units outside the opening's plane that its panes may lie
+    vec3 total = vec3(0.0);
+    for (int i = 0; i < uWindowCount; i++) {
+        float inside = dot(uWindowPlane[i].xyz, pos) + uWindowPlane[i].w;
+        if (uWindowPane[i] > 0.0 && inside < 1.0 && inside > -PANE_DEPTH) {
+            total += uWindowColor[i] * (uWindowPane[i] * WindowOpening(i, WindowCoord(i, pos).xy, 0.0));
+        }
+    }
+    return total;
 }
 
 const float WINDOW_AIR = 1.0 / 150.0; // Share of the light the dust in a room's air scatters per world unit

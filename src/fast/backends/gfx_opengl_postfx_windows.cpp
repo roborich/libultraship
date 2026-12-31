@@ -124,6 +124,7 @@ void StoreLitWindow(const PostFxWindow& w, const WindowBasis& b, PostFxLitWindow
     out.dir[i][2] = b.l.z;
     std::copy(w.color, w.color + 3, out.color[i]);
     out.reach[i] = b.reach;
+    out.pane[i] = std::max(w.pane, 0.0f);
 }
 
 } // namespace
@@ -197,6 +198,7 @@ void PostFxOGL::SetWindowUniforms(Program& p, float strength) {
     glUniform3fv(p.Loc("uWindowDir"), count, &mWindows.dir[0][0]);
     glUniform3fv(p.Loc("uWindowColor"), count, &colors[0][0]);
     glUniform1fv(p.Loc("uWindowReach"), count, mWindows.reach);
+    glUniform1fv(p.Loc("uWindowPane"), count, mWindows.pane);
     BindTexture(kUnitWindowMap, mWindowAtlas.map.id);
 }
 

@@ -24,10 +24,11 @@
 #define POSTFX_STAGE_ACTOR_WATER_END 11
 
 #define POSTFX_MAX_WATER_PLANES 16
-#define POSTFX_MAX_POINT_LIGHTS 8
+#define POSTFX_MAX_POINT_LIGHTS 16
 #define POSTFX_MAX_POINT_SHADOWS 4
 #define POSTFX_MAX_SKY_STARS 16
 #define POSTFX_MAX_BEAMS 2
+#define POSTFX_MAX_ROOM_LIGHTS 2
 // Nearest first; the renderer lights the few of them whose light may show
 #define POSTFX_MAX_WINDOWS 8
 // Geometry closer than pointShadowNear to a local light along any axis (a torch's own bowl or bracket) doesn't shadow
@@ -69,6 +70,8 @@ typedef enum PostFxCloudStyle {
 static const float kPostFxDebugLightColors[POSTFX_MAX_POINT_LIGHTS][3] = {
     { 1.0f, 0.25f, 0.25f }, { 1.0f, 0.6f, 0.1f },  { 1.0f, 1.0f, 0.2f },  { 0.3f, 1.0f, 0.3f },
     { 0.2f, 0.9f, 1.0f },   { 0.35f, 0.5f, 1.0f }, { 0.75f, 0.4f, 1.0f }, { 1.0f, 0.45f, 0.8f },
+    { 0.7f, 0.15f, 0.15f }, { 0.7f, 0.4f, 0.05f }, { 0.7f, 0.7f, 0.1f },  { 0.15f, 0.65f, 0.15f },
+    { 0.1f, 0.6f, 0.65f },  { 0.2f, 0.3f, 0.7f },  { 0.5f, 0.25f, 0.7f }, { 0.7f, 0.3f, 0.55f },
 };
 
 // A plant the game draws as a model, which sways from its model's origin up. Vertices up to base above the origin stay
@@ -94,7 +97,16 @@ typedef struct PostFxPointLight {
     float prevColor[3];
     float prevRadius;
     uint8_t castsShadow; // At most POSTFX_MAX_POINT_SHADOWS lights per frame
+    float halo;          // How strongly the air around it glows, 1 as a torch's does, 0 for not at all
+    float lampRadius; // World units around it within which bright surfaces glow, as the lamp it shines from; 0 for none
+    float shadowNear; // Its own pointShadowNear, 0 for the setting's
 } PostFxPointLight;
+
+// One of the two directional lights the game lights a scene's actors with
+typedef struct PostFxRoomLight {
+    float dir[3]; // Unit vector toward the light
+    float color[3];
+} PostFxRoomLight;
 
 typedef struct PostFxSettings {
     uint8_t shadows;
@@ -264,6 +276,11 @@ typedef struct PostFxSettings {
     float beamStrength;
     float windowLightStrength;
     float windowShaftStrength; // How brightly window light shows in the air, 0 for none
+    uint8_t dust;              // Dust floating indoors, seen where windows and local lights light it
+    float dustAmount;          // Share of the dust there may be that floats, 0 to 1
+    float dustBrightness;      // How brightly it catches the light, 1 as tuned
+    float dustSize;            // How large it is, 1 as tuned
+    float roomLight;           // How strongly the game's room lights shade material maps, 1 fully, 0 for not at all
     float sharpness;           // Of the sharpening, 0 to 1
 } PostFxSettings;
 
@@ -292,6 +309,7 @@ typedef struct PostFxWindow {
     float dir[3];      // Unit vector toward the light, out through the opening
     float color[3];    // At its current brightness
     float reach;       // World units into the room the light carries
+    float pane;        // How brightly what lies in the opening glows with it, 0 for not at all
 } PostFxWindow;
 
 // A sea of cloud around a scene that stands above the clouds: banks of heaps around its middle, rising out of a floor
@@ -392,6 +410,10 @@ typedef struct PostFxParams {
     // speed (the game keeps it to 3 at most)
     float windDir[2];
     float windStrength;
+
+    // What the game lights a room with where no sky lights it: these shade the surfaces' maps there
+    int32_t numRoomLights;
+    PostFxRoomLight roomLights[POSTFX_MAX_ROOM_LIGHTS];
 
     float lightDir[3]; // Unit vector pointing toward the sun/moon, world space
     float lightColor[3];

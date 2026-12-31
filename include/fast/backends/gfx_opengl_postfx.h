@@ -30,6 +30,7 @@ struct PostFxLitWindows {
     float dir[kMax][3] = {};       // Toward the light
     float color[kMax][3] = {};
     float reach[kMax] = {};
+    float pane[kMax] = {}; // How brightly what lies in the opening glows
 };
 
 // A depth view to draw shadow casters into
@@ -291,6 +292,7 @@ class PostFxOGL final : public PostFxBackend {
     void SetShadowUniforms(Program& p, const PostFxFrame& frame);
     void SetGBufferUniforms(Program& p, const PostFxFrame& frame);
     void SetPointLightUniforms(Program& p, const PostFxFrame& frame);
+    void SetRoomLightUniforms(Program& p, const PostFxParams& params);
     void SetPlannedPointLights(Program& p, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
     void SetPlannedWindows(Program& p, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
     Program& OpaqueCompositeProgram(const PostFxSettings& s);
@@ -366,6 +368,9 @@ class PostFxOGL final : public PostFxBackend {
     void RenderSnowWays(const PostFxFrame& frame);
     void SetSnowWayUniforms(Program& p);
     GLuint DrawSnow(const PostFxFrame& frame, float amount, GLuint image, GLuint fog);
+    // Dust indoors, in gfx_opengl_postfx_dust.cpp
+    GLuint DrawDust(const PostFxFrame& frame, GLuint image);
+    void CopyToPing(GLuint image);
     // Footprints, in gfx_opengl_postfx_footprints.cpp
     void SelectFootprints(const PostFxFrame& frame);
     void EnsureFootprintBuffers();
@@ -551,11 +556,12 @@ class PostFxOGL final : public PostFxBackend {
     Program mWaterBelowProgram; // The water's surface seen from the water beneath it
     Program mSpecksProgram;
     Program mSnowProgram;
+    Program mDustProgram;
     Program mWaterChurnProgram; // The water's surface where waterfalls land in it
     Program mFallProgram;
     Program mFallMistProgram;
     Program mFootprintProgram;
-    std::array<Program*, 51> mPrograms;
+    std::array<Program*, 52> mPrograms;
 
     GLuint mVao = 0;
     Texture mNoise;

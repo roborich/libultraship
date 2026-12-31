@@ -365,6 +365,13 @@ inline bool PostFxWantsWindowLight(const PostFxParams& p) {
            (p.settings.windowLightStrength > 0.0f || p.settings.windowShaftStrength > 0.0f);
 }
 
+// Dust floats where no sky shows, or only through windows
+inline bool PostFxWantsDust(const PostFxParams& p) {
+    bool indoors = !p.openSky || p.numWindows > 0;
+    return p.settings.dust && p.settings.dustAmount > 0.0f && p.settings.dustBrightness > 0.0f && indoors &&
+           !p.underwater.on;
+}
+
 // How many times its radius a local light reaches
 inline float PostFxPointRange(const PostFxPointLight& light) {
     return std::clamp(light.range, 1.0f, POSTFX_MAX_POINT_RANGE);

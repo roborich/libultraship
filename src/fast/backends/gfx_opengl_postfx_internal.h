@@ -199,6 +199,10 @@ inline bool PostFxWantsShoreWetness(const PostFxParams& params) {
 const char* SnowVs();
 const char* SnowFs();
 const char* SnowShaderDefines();
+// Dust floating indoors (gfx_opengl_postfx_dust.cpp)
+const char* DustVs();
+const char* DustFs();
+const char* DustShaderDefines();
 // The wind, and how far the mist reaches
 const char* FogShaderDefines();
 // Share of the air's motion the ground cover's banks move with, which carries what Link stirs of it along too

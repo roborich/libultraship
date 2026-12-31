@@ -85,11 +85,7 @@ void PostFxOGL::StepSnow(const PostFxSettings& s) {
 // Lays the snow over an image and returns the texture that then holds both, which is always mPingA's: TAA goes on from
 // its own image next frame, which must not have the snow in it. fog: the air it falls in, 0 for none.
 GLuint PostFxOGL::DrawSnow(const PostFxFrame& frame, float amount, GLuint image, GLuint fog) {
-    if (image != mPingA.Color().id) {
-        glUseProgram(mCopyProgram.id);
-        BindTexture(kUnitScene, image);
-        DrawFullscreen(mPingA.fbo, mWidth, mHeight);
-    }
+    CopyToPing(image);
     const PostFxSettings& s = frame.params->settings;
     StepSnow(s);
     Program& p = mSnowProgram;
