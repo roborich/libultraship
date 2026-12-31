@@ -218,7 +218,7 @@ class InterpreterPostFx {
     void DrawFalls();
     bool DrawsFallTexture() const;
     void TexelsOf(const LoadedVertex& v, float out[2]) const;
-    bool LoadedTexturesGrowOnWalls() const;
+    bool LoadedTexturesGrow(uint8_t plants) const;
     void ClipOffset(const float offset[3], float out[4]) const;
     bool SwaysCardTriangle(LoadedVertex* const v[3]) const;
     void CardTextureDown(LoadedVertex* const v[3], float down[3]) const;

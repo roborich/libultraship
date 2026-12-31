@@ -7,7 +7,8 @@ namespace Fast::PostFxShaders {
 
 // One flake in some of the cells of three grids around the eye, each reaching farther than the last with its flakes
 // farther apart, so that a few near ones fall in front of many far ones. The grids move with the falling snow and
-// flakes are told apart by their cells, so they need no state. Needs kAirRead. SNOW_GRID comes from the backend.
+// flakes are told apart by their cells, so they need no state. Needs kAirRead. SNOW_GRID, SNOW_LAYERS and
+// SNOW_WAYS come from the backend.
 static const char* kSnowVs = R"(
 uniform mat4 uViewProj;
 uniform sampler2DShadow uSkyMap; // The rain's half of it, the view straight down (kPreludeShadows)
@@ -31,7 +32,6 @@ out float vDist;
 out float vOpacity;
 out float vShade;
 
-const int SNOW_LAYERS = 3;
 const float SNOW_CELL[SNOW_LAYERS] = float[](11.0, 27.0, 66.0); // World units between neighbouring cells
 const float SNOW_RADIUS[SNOW_LAYERS] = float[](0.55, 0.85, 1.5); // Of an average flake, world units
 const float SNOW_PACE[SNOW_LAYERS] = float[](1.0, 0.85, 1.2);    // Layers fall at paces of their own

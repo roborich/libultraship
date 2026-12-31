@@ -480,10 +480,10 @@ inline float PostFxGroundMapHalfSize(const PostFxSettings& s) {
     return std::max({ PostFxGrowsGrass(s) ? s.grassDistance : 0.0f, s.moss ? s.mossDistance : 0.0f, 100.0f }) * 1.15f;
 }
 
-// How far around the map's center the ground is kept: all of the map, and as far as ice crystals grow, which don't read
-// it, so that their reach doesn't make it coarser
-inline float PostFxGroundReach(const PostFxSettings& s) {
-    return std::max(PostFxGroundMapHalfSize(s), PostFxIceReach(s) * 1.15f);
+// How far around the map's center ground that grows ice crystals is kept, with the same margin. They don't read the
+// map, so their reach doesn't make it coarser.
+inline float PostFxIceGroundReach(const PostFxSettings& s) {
+    return PostFxIceReach(s) * 1.15f;
 }
 
 // The map follows the camera in steps of this share of its width, and of these world units of height, so it can be kept

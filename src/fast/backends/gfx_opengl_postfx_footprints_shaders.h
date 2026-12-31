@@ -47,7 +47,8 @@ void main() {
 }
 )";
 
-// Works in the footprint's own space, in lengths of it: x toward the foot's outer side, y up, z toward its toes
+// Works in the footprint's own space, in lengths of it: x toward the foot's outer side, y up, z toward its toes. Needs
+// kLatticeNoise.
 static const char* kFootprintFs = R"(
 uniform sampler2D uSceneDepth;
 uniform sampler2D uGBufferSurfaceNormal;
@@ -62,6 +63,8 @@ flat in float vDepth;
 layout(location = 0) out vec4 outPressed; // rg = tilt along x and z of the world, b = sun reaching it, a = cover
 layout(location = 1) out vec4 outShade;   // r = how open it is to the light around it, g = how hard it is packed, a = cover
 
+const vec2 COVER_EDGE = vec2(0.08, 0.18); // Distances from the sole's edge over which a footprint fades out
+const float SLACK = 0.03;        // SoleDistance is off by a little, as the sole tapers
 const float LIP = 0.2;           // Height of the lip pushed up beside it, of its depth
 const float FULLY_PACKED = 0.17; // Depth, in lengths, that packs the ground as hard as it gets: snow's
 const float LEVEL = 0.8;        // World units off its ground that a surface is still wholly pressed
@@ -79,35 +82,98 @@ float SoleDistance(vec2 q) {
     return length(max(past, 0.0)) + min(max(past.x, past.y), 0.0) - corner;
 }
 
+float Highest() {
+    return vDepth * LIP;
+}
+
+// Whether the surface is the ground: plants over it aren't, nor is what stands on it, which faces other ways
+float IsGround(ivec2 p) {
+    vec4 normal = uSurfaceNormalsValid > 0.5 ? texelFetch(uGBufferSurfaceNormal, p, 0) : vec4(0.0);
+    if (normal.a < 0.1) {
+        return 1.0;
+    }
+    vec3 n = normal.rgb * 2.0 - 1.0;
+    return normal.a > 0.9 ? smoothstep(0.75, 0.9, dot(n, vAxes[1]) / max(length(n), 1e-3)) : 0.0;
+}
+
+// The way down along a view ray for each length down. Edge-on it would slide far past the footprint.
+vec3 WayDown(vec3 dir) {
+    return dir / max(-dir.y, 0.2);
+}
+
+// Whether the sole's edge lies too far off for the view ray to reach the footprint, however deep it meets the ground
+bool PastFootprint(vec2 flatAt, vec3 dir) {
+    return SoleDistance(flatAt) > COVER_EDGE.y + SLACK + length(dir.xz) * vDepth;
+}
+
+// Where a pixel's surface lies in the footprint
+struct Spot {
+    vec2 at;     // On the flat ground
+    vec3 dir;    // WayDown
+    float texel; // Size of a pixel there
+    float cover; // How much of a footprint there would show; 0 where it is no ground of this one's
+};
+
+Spot SpotAt(ivec2 p) {
+    Spot s = Spot(vec2(0.0), vec3(0.0), 0.0, 0.0);
+    float depth = texelFetch(uSceneDepth, p, 0).r;
+    if (IsSky(depth) || OutsideViewport(gl_FragCoord.xy)) {
+        return s;
+    }
+    vec4 pos = UnprojectDepth(vec2(p) + 0.5, depth);
+    vec3 local = (pos.xyz - vCenter) * vAxes;
+    s.at = local.xz / vLength;
+    s.dir = WayDown(normalize(pos.xyz - uEye) * vAxes);
+    s.texel = pos.w * 1.2 / uViewport.w / vLength;
+    if (abs(local.y) >= OFF_LEVEL || abs(s.at.x) > 0.55 || abs(s.at.y) > 0.75 || PastFootprint(s.at, s.dir)) {
+        return s;
+    }
+    s.cover = IsGround(p) * (1.0 - smoothstep(LEVEL, OFF_LEVEL, abs(local.y))) *
+              (1.0 - smoothstep(0.4 / SMALLEST_SIZE, 1.0 / SMALLEST_SIZE, s.texel));
+    return s;
+}
+
 // How much less the sole presses down in front of its heel, which ends in a step
 float ArchLift(float along) {
     return 0.35 * smoothstep(-0.18, -0.12, along) * (1.0 - smoothstep(-0.08, 0.14, along));
 }
 
-// How high the ground is pushed up along the edge, 0 to 1: not at all around many footprints, and around the others only
-// here and there
-float LipAt(vec2 q, float d) {
-    float some = smoothstep(0.45, 0.75, LatticeNoise(vCenter.xz * 0.71 + 5.0));
-    float here = smoothstep(0.5, 0.8, LatticeNoise(q * 2.6 + vCenter.xz * 0.53 + 31.0));
-    float across = (d - 0.06) / 0.05;
-    return some * here * exp(-across * across);
+float gLip; // How much of a lip this footprint has, 0 to 1: many have none (ReadLip)
+
+void ReadLip() {
+    gLip = smoothstep(0.45, 0.75, LatticeNoise(vCenter.xz * 0.71 + 5.0));
 }
 
-// Height of the ground, 0 where nothing pressed it. The edge crumbles a little, each footprint's its own way.
+// How high the ground is pushed up along the edge, 0 to 1, only here and there
+float LipAt(vec2 q, float d) {
+    if (gLip <= 0.0) {
+        return 0.0;
+    }
+    float here = smoothstep(0.5, 0.8, LatticeNoise(q * 2.6 + vCenter.xz * 0.53 + 31.0));
+    float across = (d - 0.06) / 0.05;
+    return gLip * here * exp(-across * across);
+}
+
+// Height of the ground, 0 where nothing pressed it. The edge crumbles a little, each footprint's its own way. This is
+// read many times a pixel, so noise is only read near the edge, where it shows.
 float PressedHeight(vec2 q) {
-    float d = SoleDistance(q) + (LatticeNoise(q * 7.0 + vCenter.xz * 0.37) - 0.5) * 0.025;
-    float inside = 1.0 - smoothstep(-0.13, 0.03, d);
+    const float CRUMBLE = 0.025;
+    const vec2 EDGE = vec2(-0.13, 0.03);
+    float d = SoleDistance(q);
+    if (d < EDGE.x - 0.5 * CRUMBLE) {
+        return -vDepth * (1.0 - ArchLift(q.y));
+    }
+    if (d > (gLip > 0.0 ? 0.25 : EDGE.y + 0.5 * CRUMBLE)) {
+        return 0.0;
+    }
+    d += (LatticeNoise(q * 7.0 + vCenter.xz * 0.37) - 0.5) * CRUMBLE;
+    float inside = 1.0 - smoothstep(EDGE.x, EDGE.y, d);
     return vDepth * (LIP * LipAt(q, d) - inside * (1.0 - ArchLift(q.y)));
 }
 
-float Highest() {
-    return vDepth * LIP;
-}
-
-// Where the view ray through a point of the flat ground meets the pressed ground
+// Where the view ray through a point of the flat ground meets the pressed ground. dir: WayDown
 vec2 SeenAt(vec2 q, vec3 dir) {
     const int STEPS = 10;
-    dir /= max(-dir.y, 0.2); // Edge-on it would slide far past the footprint
     float top = Highest();
     float span = (top + vDepth) / float(STEPS);
     float above = top - PressedHeight(q - dir.xz * top);
@@ -147,36 +213,20 @@ float SunWithin(vec2 q, float height, vec3 toSun) {
     return 1.0 - clamp(shade, 0.0, 1.0);
 }
 
-// Whether the surface is the ground: plants over it aren't, nor is what stands on it, which faces other ways
-float IsGround(ivec2 p) {
-    vec4 normal = uSurfaceNormalsValid > 0.5 ? texelFetch(uGBufferSurfaceNormal, p, 0) : vec4(0.0);
-    if (normal.a < 0.1) {
-        return 1.0;
-    }
-    vec3 n = normal.rgb * 2.0 - 1.0;
-    return normal.a > 0.9 ? smoothstep(0.75, 0.9, dot(n, vAxes[1]) / max(length(n), 1e-3)) : 0.0;
-}
-
 void main() {
     outPressed = outShade = vec4(0.0);
-    ivec2 p = ivec2(gl_FragCoord.xy);
-    float depth = texelFetch(uSceneDepth, p, 0).r;
-    if (IsSky(depth) || OutsideViewport(gl_FragCoord.xy)) {
+    Spot s = SpotAt(ivec2(gl_FragCoord.xy));
+    if (s.cover <= 0.0) {
         return;
     }
-    vec4 pos = UnprojectDepth(vec2(p) + 0.5, depth);
-    vec3 local = (pos.xyz - vCenter) * vAxes;
-    vec2 flatAt = local.xz / vLength;
-    float cover = 1.0 - smoothstep(LEVEL, OFF_LEVEL, abs(local.y));
-    if (cover <= 0.0 || abs(flatAt.x) > 0.55 || abs(flatAt.y) > 0.75) {
+    ReadLip();
+    vec2 q = SeenAt(s.at, s.dir);
+    float cover = s.cover * (1.0 - smoothstep(COVER_EDGE.x, COVER_EDGE.y, SoleDistance(q)));
+    if (cover <= 0.0) {
         return;
     }
-    float texel = pos.w * 1.2 / uViewport.w / vLength;
-    vec2 q = SeenAt(flatAt, normalize(pos.xyz - uEye) * vAxes);
-    cover *= (1.0 - smoothstep(0.08, 0.18, SoleDistance(q))) * IsGround(p);
-    cover *= 1.0 - smoothstep(0.4 / SMALLEST_SIZE, 1.0 / SMALLEST_SIZE, texel);
 
-    vec3 n = PressedNormal(q, texel * 0.5);
+    vec3 n = PressedNormal(q, s.texel * 0.5);
     vec2 tilt = (vAxes[0] * n.x + vAxes[2] * n.z).xz;
     float height = PressedHeight(q);
     float sun = uHasSun > 0.5 ? SunWithin(q, height, uLightDir * vAxes) : 1.0;

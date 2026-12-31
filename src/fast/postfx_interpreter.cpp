@@ -696,14 +696,19 @@ bool InterpreterPostFx::IsPlantSurface(const LoadedVertex* v1, const LoadedVerte
         return false;
     }
     wall = UpFacing(v1, v2, v3) < kMinGroundUp;
-    return mCapture.GroundInReach(v1->world, v2->world, v3->world, wall) && (!wall || LoadedTexturesGrowOnWalls());
+    if (wall) {
+        return mCapture.WallInReach(v1->world, v2->world, v3->world) && LoadedTexturesGrow(kPostFxWallPlants);
+    }
+    return mCapture.GroundInReach(v1->world, v2->world, v3->world) ||
+           (mCapture.IceGroundInReach(v1->world, v2->world, v3->world) && LoadedTexturesGrow(kPostFxIceCrystals));
 }
 
-bool InterpreterPostFx::LoadedTexturesGrowOnWalls() const {
+// Whether their growth maps grow any of these placed plants (kPostFxWallMoss, ...), of those that are on
+bool InterpreterPostFx::LoadedTexturesGrow(uint8_t plants) const {
     const RDP& rdp = *mGfx.mRdp;
     return ((mMaterialMaps.PlacedPlants(rdp.loaded_texture[0].growth_map) |
              mMaterialMaps.PlacedPlants(rdp.loaded_texture[1].growth_map)) &
-            mCapture.PlacedPlants() & kPostFxWallPlants) != 0;
+            mCapture.PlacedPlants() & plants) != 0;
 }
 
 // How far a world-space offset moves a vertex in clip space, before the aspect ratio's adjustment
@@ -819,11 +824,13 @@ void InterpreterPostFx::AddGround(const PostFxTriangle& tri, const bool usedText
     for (int i = 0; i < 2; i++) {
         material.growth[i] = material.textures[i] != 0 ? growth[i] : 0;
         material.growthMaps[i] = material.textures[i] != 0 ? growthMaps[i] : nullptr;
-        material.iceCells[i] = mMaterialMaps.IceCells(material.growthMaps[i]);
         material.placedPlants |= material.textures[i] != 0 ? placedPlants[i] & mCapture.PlacedPlants() : 0;
         std::copy(wrap[i], wrap[i] + 2, material.wrap[i]);
     }
     if ((material.placedPlants & kPostFxIceCrystals) != 0) {
+        for (int i = 0; i < 2; i++) {
+            material.iceCells[i] = mMaterialMaps.IceCells(material.growthMaps[i]);
+        }
         FindHeightMaps(material, materialMaps);
     }
     if (!tri.wall) {

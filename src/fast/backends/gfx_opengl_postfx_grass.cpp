@@ -349,10 +349,12 @@ void PostFxOGL::DrawGrassCorners(const PostFxFrame& frame) {
     DrawFullscreen(mCornerMap.fbo, kGroundMapSize, kGroundMapSize);
 }
 
-// Whether the next world may draw any plants from what this one captured: the ground's, the walls' or flowers
+// Whether the next world may draw any plants from what this one captured: the ground's, the walls' or flowers. Ice
+// crystals don't count, as they never move with the air.
 bool PostFxOGL::PlantsMayGrow(const PostFxFrame& frame) const {
     return PostFxWantsPlants(*frame.params) &&
-           (GroundPlantsMayGrow(frame) || frame.wallBatchCount > 0 || WantsFlowers(frame));
+           (GroundPlantsMayGrow(frame) || WantsFlowers(frame) ||
+            AnyBatchGrows(frame.wallBatches, frame.wallBatchCount, kPostFxWallPlants & ~kPostFxIceCrystals));
 }
 
 bool PostFxOGL::GroundMapCurrent(const PostFxFrame& frame) const {

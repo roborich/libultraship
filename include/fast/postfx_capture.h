@@ -53,8 +53,11 @@ class PostFxCapture {
     uint8_t PlacedPlants() const {
         return mPlacedPlants;
     }
-    // Ground beyond the grass's reach isn't kept, nor walls beyond the reach of the plants that grow on them
-    bool GroundInReach(const float v1[3], const float v2[3], const float v3[3], bool wall) const;
+    // Ground beyond the ground map isn't kept, but for what grows ice crystals within theirs, nor walls beyond the
+    // reach of the plants that grow on them
+    bool GroundInReach(const float v1[3], const float v2[3], const float v3[3]) const;
+    bool IceGroundInReach(const float v1[3], const float v2[3], const float v3[3]) const;
+    bool WallInReach(const float v1[3], const float v2[3], const float v3[3]) const;
 
     void AddCaster(const float v1[3], const float v2[3], const float v3[3], bool billboard);
     void AddCutout(uint32_t textureId, bool billboard, const PostFxCutoutVertex tri[3]);
@@ -134,6 +137,7 @@ class PostFxCapture {
     size_t mBillboardMtxBytes = 0;
     const void* mGroundMtx = nullptr;
     float mGroundReach = 0.0f;
+    float mIceGroundReach = 0.0f;
     std::array<float, 3> mGroundCenter = {}; // The ground map's
     float mWallReach = 0.0f;
     uint8_t mPlacedPlants = 0;

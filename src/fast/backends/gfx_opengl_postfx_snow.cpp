@@ -45,9 +45,9 @@ const char* SnowFs() {
 }
 
 const char* SnowShaderDefines() {
-    static const std::string defines = std::string(WindShaderDefines()) + "#define SNOW_GRID " +
-                                       std::to_string(kSnowGrid) + "\n#define SNOW_WAYS " +
-                                       std::to_string(PostFxOGL::kSnowWays) + "\n";
+    static const std::string defines =
+        std::string(WindShaderDefines()) + "#define SNOW_GRID " + std::to_string(kSnowGrid) + "\n#define SNOW_LAYERS " +
+        std::to_string(kSnowLayers) + "\n#define SNOW_WAYS " + std::to_string(PostFxOGL::kSnowWays) + "\n";
     return defines.c_str();
 }
 
