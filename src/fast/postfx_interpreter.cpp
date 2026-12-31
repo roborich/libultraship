@@ -535,7 +535,7 @@ PostFxTriangle InterpreterPostFx::ClassifyTriangle(const LoadedVertex* v1, const
         }
         tri.captureCutout = caster == CasterKind::Cutout;
     }
-    tri.captureGround = !tri.water && mCapture.CapturingGround() && IsPlantSurface(v1, v2, v3, tri.wall);
+    tri.captureGround = !tri.water && mCapture.CapturingGround() && IsPlantSurface(v1, v2, v3, tri);
     return tri;
 }
 
@@ -688,15 +688,19 @@ void InterpreterPostFx::AddWater(const PostFxTriangle& tri, const bool usedTextu
     mWater.Add(m, water);
 }
 
-// Surfaces of the scene's rooms near enough to the camera for plants to reach: upward-facing ground, and walls whose
-// growth maps grow moss, vines, grass or ice crystals
+// Surfaces near enough to the camera for plants to reach: the rooms' upward-facing ground, their walls whose growth
+// maps grow moss, vines, grass or ice crystals, and actors whose maps grow ice crystals. Actors move, so they are never
+// ground, whose map is kept between frames.
 bool InterpreterPostFx::IsPlantSurface(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3,
-                                       bool& wall) const {
-    if (!(v1->ground && v2->ground && v3->ground)) {
-        return false;
+                                       PostFxTriangle& tri) const {
+    tri.onActor = !(v1->ground && v2->ground && v3->ground);
+    if (tri.onActor) {
+        tri.wall = true;
+        return mCapture.ActorPlants() != 0 && LoadedTexturesGrow(mCapture.ActorPlants()) &&
+               mCapture.WallInReach(v1->world, v2->world, v3->world);
     }
-    wall = UpFacing(v1, v2, v3) < kMinGroundUp;
-    if (wall) {
+    tri.wall = UpFacing(v1, v2, v3) < kMinGroundUp;
+    if (tri.wall) {
         return mCapture.WallInReach(v1->world, v2->world, v3->world) && LoadedTexturesGrow(kPostFxWallPlants);
     }
     return mCapture.GroundInReach(v1->world, v2->world, v3->world) ||
@@ -820,11 +824,13 @@ void InterpreterPostFx::AddGround(const PostFxTriangle& tri, const bool usedText
     }
     PostFxGroundMaterial material = GroundMaterial(*mGfx.mRdp, textures, !tri.opaqueSurface);
     material.lit = (mGfx.mRsp->geometry_mode & G_LIGHTING) != 0;
+    material.onActor = tri.onActor;
+    const uint8_t plants = tri.onActor ? mCapture.ActorPlants() : mCapture.PlacedPlants();
     // Texture 1 counts only where the combiner mixes it in
     for (int i = 0; i < 2; i++) {
         material.growth[i] = material.textures[i] != 0 ? growth[i] : 0;
         material.growthMaps[i] = material.textures[i] != 0 ? growthMaps[i] : nullptr;
-        material.placedPlants |= material.textures[i] != 0 ? placedPlants[i] & mCapture.PlacedPlants() : 0;
+        material.placedPlants |= material.textures[i] != 0 ? placedPlants[i] & plants : 0;
         std::copy(wrap[i], wrap[i] + 2, material.wrap[i]);
     }
     if ((material.placedPlants & kPostFxIceCrystals) != 0) {

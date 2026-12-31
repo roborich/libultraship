@@ -223,6 +223,7 @@ typedef struct PostFxSettings {
     uint8_t mossSurfaceColor; // Moss takes the color of the surface it grows on instead of greens of its own
     uint8_t mossForGrass;     // Moss grows instead of grass on grass floors where no growth map says what grows
     uint8_t iceCrystals;      // Ice crystals on the ground and walls where growth maps ask
+    uint8_t iceOnActors;      // ...and on actors whose maps ask, not on rooms alone
     float iceDistance;        // World units from the camera that they reach
     float iceCoverage;        // Share of the crystals growth maps ask for that grow, 0 to 1
     float iceSize;            // World units an average crystal stands

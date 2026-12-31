@@ -10,13 +10,14 @@ namespace Fast::PostFxShaders {
 // their feet and part into a jagged edge, some with a barb split off them. Where the growth map paints less, fewer
 // grow, in patches, and they are smaller with thinner spikes, down to fine hairs. An instance (aClumps: triangle,
 // patch, first, count) draws uInstanceClumps of the count crystals on a patch of a triangle, from its first on. They
-// never move.
+// never move but with the actor they grow on.
 static const char* kIceVsMain = R"(
 uniform vec2 uIce; // Coverage and size
 uniform int uInstanceClumps;
 uniform sampler2D uHeights0; // The surface's normal maps, whose alpha parallax carves it to
 uniform sampler2D uHeights1;
 uniform vec4 uViewport;
+uniform float uOnActor;     // The surface is an actor's, which may move
 uniform vec2 uHeightDepths; // How deep each reaches, in its texture's repeats; 0 for none
 
 const int KIND_ICE = ICE_KIND;
@@ -38,8 +39,10 @@ const float ICE_SINK = 0.08;
 // Where the map paints next to nothing, crystals shrink to this and their spikes thin to this
 const float ICE_SPARSE_SIZE = 0.45;
 const float ICE_SPARSE_WIDTH = 0.4;
-// World units across the patches crystals thin out in, and how much more or less likely they grow there
+// World units across the patches crystals thin out in, or on actors how many a repeat of the texture has, and how much
+// more or less likely they grow there
 const float ICE_PATCH_SPAN = 14.0;
+const float ICE_ACTOR_PATCHES = 8.0;
 const float ICE_PATCHINESS = 1.6;
 // Each crystal is between these, and darkens toward its foot
 const vec3 ICE_TONES[2] = vec3[2](vec3(1.0), vec3(0.82, 0.89, 0.99));
@@ -140,6 +143,11 @@ vec3 SunkWithSurface(vec3 pos, PlantSpot spot) {
     return sink > 0.0 ? mix(pos - spot.normal * sink, uEye, sink / (above + sink)) : pos;
 }
 
+// An actor's triangle keeps its crystals as it moves by its texture coordinates, which stay as they are
+vec2 IceSeed(Corner a, Corner b, Corner c) {
+    return uOnActor > 0.5 ? Hash4(a.uv0 * 1.37 + b.uv0 * 2.41 + c.uv0.yx * 3.19).xy * 1000.0 : TriangleSeed(a, b);
+}
+
 // This vertex's crystal, false past its patch's last
 bool ThisCrystal(out PlantSpot spot, out float rank) {
     int crystal = aClumps.z + gl_VertexID / uClumpVerts;
@@ -148,7 +156,7 @@ bool ThisCrystal(out PlantSpot spot, out float rank) {
     }
     Corner a, b, c;
     TriangleCorners(aClumps.x, a, b, c);
-    vec2 seed = TriangleSeed(a, b) + Hash4(vec2(float(aClumps.y) * 0.137, float(aClumps.y % 1024))).xy * 100.0;
+    vec2 seed = IceSeed(a, b, c) + Hash4(vec2(float(aClumps.y) * 0.137, float(aClumps.y % 1024))).xy * 100.0;
     // The first few lie furthest apart, so they stray furthest: those left far off don't line up either
     vec2 toward = Hash4(seed + float(crystal) * vec2(3.17, 1.93)).zw * 2.0 - 1.0;
     vec2 stray = toward * ICE_STRAY / sqrt(float(crystal + 1));
@@ -160,8 +168,10 @@ bool ThisCrystal(out PlantSpot spot, out float rank) {
 }
 
 // The amount painted turned up in some places and down in others, but not where it is none or full
-float PatchyAmount(float amount, vec3 pos) {
-    vec2 p = vec2(pos.x + pos.y * 0.71, pos.z - pos.y * 0.83) / ICE_PATCH_SPAN;
+float PatchyAmount(float amount, PlantSpot spot) {
+    vec3 pos = spot.root;
+    vec2 p = uOnActor > 0.5 ? spot.uv0 * ICE_ACTOR_PATCHES
+                            : vec2(pos.x + pos.y * 0.71, pos.z - pos.y * 0.83) / ICE_PATCH_SPAN;
     float noise = ValueNoise(p) * 0.65 + ValueNoise(p * 2.9 + 17.0) * 0.35;
     return clamp(amount + (noise - 0.5) * ICE_PATCHINESS * 4.0 * amount * (1.0 - amount), 0.0, 1.0);
 }
@@ -205,7 +215,7 @@ void main() {
     int spike = (gl_VertexID % uClumpVerts) / 3;
     int row = ICE_FEWEST + int(g.x * float(ICE_SPIKES - ICE_BARBS - ICE_FEWEST + 1) * 0.999);
     bool barb = spike >= ICE_SPIKES - ICE_BARBS;
-    if (h.z >= PatchyAmount(amount, spot.root) || reachFade <= 0.0 || (!barb && spike >= row)) {
+    if (h.z >= PatchyAmount(amount, spot) || reachFade <= 0.0 || (!barb && spike >= row)) {
         Collapse();
         return;
     }

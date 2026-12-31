@@ -35,6 +35,7 @@ struct PostFxTriangle {
     bool captureCutout = false; // An alpha-tested shadow caster, captured with its texture coordinates
     bool captureGround = false; // A surface plants may grow from, captured with its textures and color
     bool wall = false;          // ...that doesn't face up, so only growth maps' moss grows on it
+    bool onActor = false;       // ...or an actor's, kept with the walls however it faces, for its ice crystals
     bool worldSurface = false;  // Not a rectangle or drawn offscreen, so it lies somewhere in the world
     bool water = false;         // A water surface the game draws, which post-fx draws in its place
     bool fall = false;          // A waterfall's, taken from the game's draws whole
@@ -207,7 +208,8 @@ class InterpreterPostFx {
 
   private:
     PostFxTriangle ClassifyTriangle(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3);
-    bool IsPlantSurface(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3, bool& wall) const;
+    bool IsPlantSurface(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3,
+                        PostFxTriangle& tri) const;
     bool IsWaterSurface(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3, float& waveScale);
     bool IsRoomWater(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3) const;
     void TrackWaterRun(bool water);

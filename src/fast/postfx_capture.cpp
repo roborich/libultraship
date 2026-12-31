@@ -190,6 +190,7 @@ void PostFxCapture::BeginWorld(const PostFxParams& params, PostFxCaps caps, cons
     mGroundCenter = PostFxGroundMapCenter(eye, mGroundReach);
     mWallReach = PostFxWallReach(params.settings);
     mPlacedPlants = PostFxPlacedPlantsGrown(params.settings);
+    mActorPlants = PostFxActorPlantsGrown(params.settings);
 
     const PostFxSettings& s = params.settings;
     mCapturingCasters = caps.effects && PostFxWantsCasters(params);

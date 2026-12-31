@@ -348,9 +348,17 @@ void PostFxOGL::DrawPlantInstances(Program& p, const PostFxGroundBatch* batches,
             BindPlantHeights(p, material);
         }
         glUniform1f(p.Loc("uSurfaceLit"), material.lit ? 1.0f : 0.0f);
+        glUniform1f(p.Loc("uOnActor"), material.onActor ? 1.0f : 0.0f);
         // No base instance before GL 4.2 and in GLES, so the instance data is pointed at instead
         glVertexAttribIPointer(0, 4, GL_INT, 4 * sizeof(int32_t), (void*)(draw.firstInstance * 4 * sizeof(int32_t)));
+        // Plants write that they stay where they are, so those on an actor leave its own motion under them
+        if (material.onActor) {
+            glColorMaski(kGBufferTargets, GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        }
         glDrawArraysInstanced(primitive, 0, clumpsPerInstance * clumpVerts, (GLsizei)draw.instances);
+        if (material.onActor) {
+            glColorMaski(kGBufferTargets, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        }
     }
 }
 

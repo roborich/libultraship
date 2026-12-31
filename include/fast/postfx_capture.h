@@ -53,6 +53,9 @@ class PostFxCapture {
     uint8_t PlacedPlants() const {
         return mPlacedPlants;
     }
+    uint8_t ActorPlants() const {
+        return mActorPlants;
+    }
     // Ground beyond the ground map isn't kept, but for what grows ice crystals within theirs, nor walls beyond the
     // reach of the plants that grow on them
     bool GroundInReach(const float v1[3], const float v2[3], const float v3[3]) const;
@@ -141,6 +144,7 @@ class PostFxCapture {
     std::array<float, 3> mGroundCenter = {}; // The ground map's
     float mWallReach = 0.0f;
     uint8_t mPlacedPlants = 0;
+    uint8_t mActorPlants = 0; // ...that grow on actors
 
     CasterList mCasters;          // Solid casters; billboards join them when the capture ends
     CasterList mBillboardCasters; // Solid casters drawn with a camera-facing matrix
