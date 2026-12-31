@@ -10,6 +10,7 @@
 #include "fast/postfx_falls.h"
 #include "fast/postfx_flowers.h"
 #include "fast/postfx_motion.h"
+#include "fast/postfx_pick.h"
 #include "fast/postfx_sway.h"
 #include "fast/postfx_water.h"
 
@@ -123,7 +124,11 @@ class InterpreterPostFx {
     // Shadow casters, the ground, the G-buffer's surfaces and swaying plants need world positions and normals
     bool WantsWorldPositions() const {
         return mCapture.CapturingCasters() || mCapture.CapturingGround() || mGBufferFb >= 0 || mSway.On() ||
-               mWater.On() || mFalls.On();
+               mWater.On() || mFalls.On() || mPick.On();
+    }
+    // Finds the shading color of what the next world shows along a ray
+    PostFxShadePick& ShadePick() {
+        return mPick;
     }
     // Whether a draw with this fog position blends toward the fog color with distance. With the game's fog off, only
     // the scene's own fog is dropped: actors' fog effects, like the flash of a hit enemy, set positions of their own.
@@ -174,6 +179,9 @@ class InterpreterPostFx {
         if (!offscreenTarget && (mCapture.CapturingCasters() || mCapture.InOpaqueWorld() ||
                                  mCapture.CapturingGround() || mWater.On() || mFalls.On())) {
             tri = ClassifyTriangle(v1, v2, v3);
+            if (mPick.On() && tri.opaqueSurface) {
+                PickTriangle(v1, v2, v3);
+            }
         } else {
             DrawHeldWater();
         }
@@ -208,6 +216,7 @@ class InterpreterPostFx {
 
   private:
     PostFxTriangle ClassifyTriangle(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3);
+    void PickTriangle(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3);
     bool IsPlantSurface(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3,
                         PostFxTriangle& tri) const;
     bool IsWaterSurface(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3, float& waveScale);
@@ -266,6 +275,7 @@ class InterpreterPostFx {
     const PostFxParams* mWorldParams = nullptr; // The open world's, which water runs draw with
     PostFxPlantSway mSway;
     PostFxMotion mMotion;
+    PostFxShadePick mPick;
     PostFxFlowerImages mFlowers;
     MaterialMapCache mMaterialMaps;
     int mGBufferFb = -1;                 // Framebuffer the opaque world writes its G-buffer into, or -1

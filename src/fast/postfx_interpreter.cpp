@@ -162,6 +162,7 @@ void InterpreterPostFx::ResetFrame() {
     mCapture.ResetFrame();
     mSway.EndWorld();
     mMotion.EndWorld();
+    mPick.EndWorld();
     mWater.EndWorld();
     mFalls.EndWorld();
     mFalls.ClearRun();
@@ -279,6 +280,7 @@ void InterpreterPostFx::EndTranslucentDepth() {
 
 void InterpreterPostFx::EndWorld(const PostFxParams* params) {
     EndTranslucentDepth();
+    mPick.EndWorld();
     mCapture.EndWorld();
     mSway.EndWorld();
     mWater.EndWorld();
@@ -366,6 +368,7 @@ void InterpreterPostFx::BeginWorld(const PostFxParams* params) {
         ViewMatrixEye(viewing, eye);
     }
     mCapture.BeginWorld(*params, mCaps, eye);
+    mPick.BeginWorld();
     mSway.BeginWorld(*params, mBackend->PostFxCurrentWind());
     mWater.BeginWorld(*params, eye, mCaps.effects && mBackend->CanDrawPostFxWater());
     mFalls.BeginWorld(*params, eye, mCaps.effects && PostFxWantsFalls(*params) && mBackend->CanDrawPostFxFalls());
@@ -537,6 +540,10 @@ PostFxTriangle InterpreterPostFx::ClassifyTriangle(const LoadedVertex* v1, const
     }
     tri.captureGround = !tri.water && mCapture.CapturingGround() && IsPlantSurface(v1, v2, v3, tri);
     return tri;
+}
+
+void InterpreterPostFx::PickTriangle(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3) {
+    mPick.Test(*v1, *v2, *v3, (mGfx.mRsp->geometry_mode & F3DEX2_G_CULL_BACK) != 0);
 }
 
 // The game's water: translucent room triangles lying flat on a water box's surface, or any an actor marks as its
