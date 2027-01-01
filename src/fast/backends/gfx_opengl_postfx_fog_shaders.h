@@ -252,6 +252,7 @@ vec3 AirSunLight(vec3 dir) {
 
 // Torches and flames light the air around them, falling off as their light on surfaces does (Falloff), only faster
 const float AIR_LOCAL_LIGHT = 0.6;
+const float AIR_LAVA_LIGHT = 0.12;
 
 vec3 AirLocalLight(vec3 p) {
     vec3 total = vec3(0.0);
@@ -260,7 +261,11 @@ vec3 AirLocalLight(vec3 p) {
         float f = max(PointFalloff(i, dot(d, d)), 0.0);
         total += uPointColor[i] * f * f;
     }
-    return total * (AIR_LOCAL_LIGHT * uPointStrength);
+    total *= AIR_LOCAL_LIGHT * uPointStrength;
+    if (uLavaLight.r > 0.0) {
+        total += uLavaLight * (AIR_LAVA_LIGHT * LavaLightAt(p).w);
+    }
+    return total;
 }
 
 // The sun reaching a point past trees and buildings: the near cascade where it covers the point, so the shadows of

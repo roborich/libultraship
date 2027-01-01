@@ -172,6 +172,14 @@ typedef struct PostFxSettings {
     float fallMist;             // How much mist rises where they land, 0 for none
     float fallDamp;             // How far around them their spray wets what it reaches, 0 for none
     float fallChurn;            // How much of the water in them, and where they land, is white, 0 for none
+    uint8_t lava;               // The game's lava drawn by post-fx instead, lighting what is around it
+    float lavaGlow;             // How brightly it glows, 1 as tuned
+    float lavaCrust;            // How much of it has cooled to dark crust, 0 for none
+    float lavaSpeed;            // How fast it moves, 1 as tuned, 0 for still
+    float lavaLight;            // How strongly it lights what is around it, 0 for not at all
+    float lavaRange;            // World units its light reaches
+    float lavaEmbers;           // How many embers rise from it, 0 for none to 1
+    float lavaShimmer;          // How much the hot air over it wavers what is behind, 0 for none
     float hazeStrength;
     float dofStrength;
     float dofFocusRange; // World units around the focus distance kept sharp
@@ -426,6 +434,13 @@ typedef struct PostFxParams {
     int32_t numWaterPlanes;
     PostFxWaterPlane waterPlanes[POSTFX_MAX_WATER_PLANES];
     PostFxUnderwater underwater;
+
+    // The lava in the rooms loaded: flat, level triangles, x, y and z of each corner. Kept where they are until the
+    // next world.
+    const float* lavaTris;
+    int32_t numLavaTris;
+    float lavaFacing;     // 1 where it lies on the ground, -1 where it hangs overhead
+    uint32_t lavaVersion; // Changes whenever they do
 
     int32_t numPointLights;
     PostFxPointLight pointLights[POSTFX_MAX_POINT_LIGHTS];

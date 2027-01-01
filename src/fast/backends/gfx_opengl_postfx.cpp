@@ -310,6 +310,10 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uStirWork", kUnitStirIn },
     { "uStirWorkChurn", kUnitStirInChurn },
     { "uStirPressure", kUnitStirPressure },
+    { "uLavaLightMap", kUnitLavaLight },
+    { "uLavaShore", kUnitLavaShore },
+    { "uLavaCells", kUnitLavaCells },
+    { "uLavaChips", kUnitLavaChips },
 };
 
 constexpr int kMinShadowMapSize = 512;
@@ -645,7 +649,7 @@ struct PostFxOpaquePlan {
 };
 
 static PostFxOpaquePlan PlanOpaqueStage(const PostFxFrame& frame, bool mapsValid, bool windowsInView,
-                                        bool footprintsInView) {
+                                        bool footprintsInView, bool lavaInView) {
     const PostFxParams& params = *frame.params;
     const PostFxSettings& s = params.settings;
     bool debugOpaque = (s.debugView >= POSTFX_DEBUG_SHADOW && s.debugView <= POSTFX_DEBUG_WORLD_POS) ||
@@ -669,7 +673,7 @@ static PostFxOpaquePlan PlanOpaqueStage(const PostFxFrame& frame, bool mapsValid
     plan.lighting = plan.sunShadows || plan.cloudShadows || PostFxWantsAo(s) || PostFxWantsBounce(s) ||
                     plan.pointLights || plan.windowLight || plan.lightningMap || params.dimming > 0.0f || mapsValid ||
                     PostFxWantsCaustics(params) || PostFxWantsUnderwater(params) || plan.wet || footprintsInView ||
-                    debugOpaque;
+                    lavaInView || debugOpaque;
     plan.sky = clouds || PostFxWantsStars(params);
     plan.cloudSea = PostFxWantsCloudSea(params);
     plan.captureColor = plan.lighting;
@@ -690,6 +694,8 @@ struct PostFxWorldPlan {
     float specks;      // Under water, the share of the specks drifting in it that show, 0 for none
     float snow;        // How thickly snow falls, 0 for none
     bool dust;         // Dust floats indoors, with something to light it
+    bool embers;       // Over lava
+    bool shimmer;      // Of the hot air over it
     float mist;        // 0 when too faint to draw
     bool fallMist;     // Mist where waterfalls land
     float cover;       // Ground cover's density, 0 when there is too little of it to draw
@@ -713,7 +719,7 @@ struct PostFxWorldPlan {
 // wetValid: the opaque stage kept how wet its surfaces are
 // floatLight: the game framebuffer holds the lit world, brighter than white where the light is
 static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsValid, bool windowMapsValid, bool mapsValid,
-                                      bool wetValid, bool floatLight) {
+                                      bool wetValid, bool floatLight, bool lavaAirInView) {
     const PostFxParams& params = *frame.params;
     const PostFxSettings& s = params.settings;
     bool localLights = s.pointLights && frame.numPointLights > 0;
@@ -744,6 +750,8 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
     plan.snow = particles ? PostFxSnowfall(params) : 0.0f;
     bool lampsInView = localLights && AnyPointLightInView(frame);
     plan.dust = particles && PostFxWantsDust(params) && (lampsInView || plan.windowShafts);
+    plan.embers = particles && lavaAirInView && s.lavaEmbers > 0.0f;
+    plan.shimmer = particles && lavaAirInView && s.lavaShimmer > 0.0f;
     bool airLight = !underwater && (plan.mist > 0.0f || plan.cover > 0.0f || plan.haze || plan.beams ||
                                     plan.windowShafts || plan.roomShafts);
     plan.fogPass = airLight || plan.waterShafts > 0.0f || s.debugView == POSTFX_DEBUG_FOG;
@@ -756,21 +764,23 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
     plan.fxaa = s.fxaa;
     plan.sharpen = s.sharpen && s.sharpness > 0.0f;
     // Without float light, the lighting already eased into white and only what grading and bloom push past it eases
-    bool passesWhite = floatLight || plan.worldPass || plan.dust || plan.bloom || s.grading;
+    bool passesWhite = floatLight || plan.worldPass || plan.dust || plan.embers || plan.bloom || s.grading;
     plan.highlightKnee = !passesWhite ? 0.0f : floatLight ? kHighlightKnee : 1.0f;
     plan.bloomThreshold = floatLight ? s.bloomThreshold : std::min(s.bloomThreshold, kMaxClippedBloomThreshold);
     plan.run = floatLight || plan.worldPass || plan.depthOfField || plan.bloom || s.grading || s.vignette || plan.taa ||
-               plan.fxaa || plan.sharpen || plan.dust || s.debugView == POSTFX_DEBUG_SHADOW_MAP;
-    plan.needsDepth = plan.worldPass || plan.depthOfField || plan.taa || plan.dust;
+               plan.fxaa || plan.sharpen || plan.dust || plan.embers || plan.shimmer ||
+               s.debugView == POSTFX_DEBUG_SHADOW_MAP;
+    plan.needsDepth = plan.worldPass || plan.depthOfField || plan.taa || plan.dust || plan.embers || plan.shimmer;
     return plan;
 }
 
 // The fog and depth of field measure to the front depth (gfx_opengl_postfx_front_depth.cpp)
 bool PostFxOGL::WorldStageReadsFrontDepth(const PostFxFrame& frame) const {
-    PostFxWorldPlan plan = PlanWorldStage(frame, mShadowsValid, mWindowMapsValid, mMapsValid, mWetValid, mFloatLight);
+    PostFxWorldPlan plan =
+        PlanWorldStage(frame, mShadowsValid, mWindowMapsValid, mMapsValid, mWetValid, mFloatLight, mLavaAirShown);
     const bool surfacesBehindFalls = (plan.wet || plan.materials) && PostFxHasWaterfalls(frame);
-    return plan.fogPass || plan.depthOfField || plan.specks > 0.0f || plan.snow > 0.0f || plan.dust || plan.fallMist ||
-           surfacesBehindFalls;
+    return plan.fogPass || plan.depthOfField || plan.specks > 0.0f || plan.snow > 0.0f || plan.dust || plan.embers ||
+           plan.shimmer || plan.fallMist || surfacesBehindFalls;
 }
 
 namespace {
@@ -829,7 +839,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mLightSourcesProgram{ "light_sources", PostFxShaders::kFullscreenVs, OpaqueCompositeFs(),
                             kCore | kShadows | kLights | kGBuffer | kWindows | kWater | kTerrain,
                             kLightSourcesDefines },
-      mFogProgram{ "fog", PostFxShaders::kFullscreenVs, PostFxShaders::kFogFs,
+      mFogProgram{ "fog", PostFxShaders::kFullscreenVs, FogFs(),
                    kCore | kShadows | kLights | kClouds | kBeams | kWindows | kWater | kAir | kTerrain | kFloors |
                        kCover,
                    FogShaderDefines() },
@@ -886,6 +896,9 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mFallProgram{ "fall", FallVs(), FallFs(), kCore | kLights, FallShaderDefines() },
       mFallMistProgram{ "fall_mist", FallMistVs(), FallMistFs(), kCore, FallShaderDefines() },
       mFootprintProgram{ "footprints", PostFxShaders::kFootprintVs, FootprintFs(), kCore },
+      mLavaProgram{ "lava", PostFxShaders::kFullscreenVs, LavaFs(), kCore | kGBuffer, LavaShaderDefines() },
+      mShimmerFinalProgram{ "final_shimmer", PostFxShaders::kFullscreenVs, ShimmerFinalFs(), kCore | kOutput },
+      mLavaEmbersProgram{ "lava_embers", LavaEmbersVs(), LavaEmbersFs(), kCore, LavaShaderDefines() },
       mPrograms{ &mShadowProgram,
                  &mShadowCutoutProgram,
                  &mShadowKeepProgram,
@@ -937,7 +950,10 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                  &mWaterChurnProgram,
                  &mFallProgram,
                  &mFallMistProgram,
-                 &mFootprintProgram },
+                 &mFootprintProgram,
+                 &mLavaProgram,
+                 &mShimmerFinalProgram,
+                 &mLavaEmbersProgram },
       mStartTime(std::chrono::steady_clock::now()), mDevTools(std::make_unique<PostFxDevTools>()) {
     static_assert(kUnitCount <= 27, "SavedState::boundTextures holds 27 units");
 }
@@ -2052,6 +2068,11 @@ void PostFxOGL::SetGBufferUniforms(Program& p, const PostFxFrame& frame) {
     BindTexture(kUnitGBufferRelief, mGBuffer[3].id);
 }
 
+float PointGain(const PostFxParams& params) {
+    float ambient = std::max(Luma(params.ambientColor), 1e-3f);
+    return std::clamp(kPointGainAmbient / ambient, 1.0f, kMaxPointGain);
+}
+
 void PostFxOGL::SetPointLightUniforms(Program& p, const PostFxFrame& frame) {
     float pos[POSTFX_MAX_POINT_LIGHTS * 3], color[POSTFX_MAX_POINT_LIGHTS * 3], radius[POSTFX_MAX_POINT_LIGHTS];
     float range[POSTFX_MAX_POINT_LIGHTS], halo[POSTFX_MAX_POINT_LIGHTS], lamp[POSTFX_MAX_POINT_LIGHTS];
@@ -2078,8 +2099,7 @@ void PostFxOGL::SetPointLightUniforms(Program& p, const PostFxFrame& frame) {
     glUniform1fv(p.Loc("uPointHalo"), count, halo);
     glUniform1fv(p.Loc("uPointLamp"), count, lamp);
     glUniform1iv(p.Loc("uPointSlot"), count, mPointShadowSlot);
-    float ambient = std::max(Luma(frame.params->ambientColor), 1e-3f);
-    glUniform1f(p.Loc("uPointGain"), std::clamp(kPointGainAmbient / ambient, 1.0f, kMaxPointGain));
+    glUniform1f(p.Loc("uPointGain"), PointGain(*frame.params));
 }
 
 // This frame's shadow maps of the local lights, for programs with kPointShadows
@@ -2405,14 +2425,21 @@ void PostFxOGL::DrawLitWorld(const FramebufferOGL& target, const PostFxFrame& fr
     } else {
         EnsureTarget(mLit, mWidth, mHeight, { target.color_format, GL_RG8 }, false);
     }
+    const bool lava = mLavaShown && Ready(mLavaProgram);
     mCausticsHanded = mLit.complete && Ready(mCopyProgram);
     if (mCausticsHanded) {
         RunOpaqueComposite(mLit.fbo, mWidth, mHeight, frame, plan, terms, HoldsFloat(target));
+        if (lava) {
+            DrawLava(mLit.fbo, mWidth, mHeight, frame, terms);
+        }
         RunCopy(target, mLit.Color().id);
         mKeptValid = true;
         mWetValid = plan.wet;
     } else {
         RunOpaqueComposite(target.fbo, (int)target.width, (int)target.height, frame, plan, terms, HoldsFloat(target));
+        if (lava) {
+            DrawLava(target.fbo, (int)target.width, (int)target.height, frame, terms);
+        }
     }
 }
 
@@ -2445,6 +2472,7 @@ void PostFxOGL::RunFog(const PostFxFrame& frame, const PostFxWorldPlan& plan) {
     if (plan.beams) {
         SetBeamUniforms(p, frame);
     }
+    SetLavaLightUniforms(p, frame, 1.0f);
     SetWindowUniforms(p, plan.windowShafts ? s.windowShaftStrength : 0.0f);
     glUniform1f(p.Loc("uShafts"), plan.waterShafts);
     DrawFullscreen(mFog.fbo, mFog.Color().width, mFog.Color().height);
@@ -2548,7 +2576,8 @@ void PostFxOGL::SetOutputUniforms(Program& p, const FramebufferOGL& target, GLui
 void PostFxOGL::RunFinal(const FramebufferOGL& target, GLuint fbo, const PostFxFrame& frame,
                          const PostFxWorldPlan& plan, GLuint source, GLuint bloom) {
     const PostFxSettings& s = frame.params->settings;
-    Program& p = mFinalProgram;
+    const bool shimmer = plan.shimmer && Ready(mShimmerFinalProgram);
+    Program& p = shimmer ? mShimmerFinalProgram : mFinalProgram;
     BindTexture(kUnitScene, source);
     BindTexture(kUnitBloom, bloom);
     // The shadow map debug view reads raw depths, which a compare-mode texture won't give
@@ -2556,6 +2585,9 @@ void PostFxOGL::RunFinal(const FramebufferOGL& target, GLuint fbo, const PostFxF
     BindTexture(kUnitShadowRaw, rawShadow ? mShadowAtlas.map.id : 0);
     glBindSampler(kUnitShadowRaw, rawShadow ? mRawDepthSampler : 0);
     SetViewUniforms(p, frame);
+    if (shimmer) {
+        SetShimmerUniforms(p, frame);
+    }
     glUniform1f(p.Loc("uBloomOn"), bloom != 0 ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uBloomStrength"), s.bloomStrength);
     glUniform1f(p.Loc("uGradingOn"), s.grading ? 1.0f : 0.0f);
@@ -2611,10 +2643,10 @@ bool PostFxOGL::EnsureWorldTargets(const FramebufferOGL& target, const PostFxWor
     if (plan.mistMap) {
         ensure(mMistMap, kMistMapSize, kMistMapSize, { GL_RG16F }, false);
     }
-    if (plan.worldPass || plan.depthOfField || plan.dust) {
+    if (plan.worldPass || plan.depthOfField || plan.dust || plan.embers) {
         ensure(mPingA, mWidth, mHeight, { GL_RGBA16F }, false);
     }
-    if ((plan.worldPass || plan.dust) && plan.depthOfField) {
+    if ((plan.worldPass || plan.dust || plan.embers) && plan.depthOfField) {
         ensure(mPingB, mWidth, mHeight, { GL_RGBA16F }, false);
     }
     if (plan.bloom) {
@@ -2667,6 +2699,9 @@ void PostFxOGL::RunWorldStage(const FramebufferOGL& target, const PostFxFrame& f
     if (plan.dust && Ready(mDustProgram) && Ready(mCopyProgram)) {
         image = DrawDust(frame, image, fog);
     }
+    if (plan.embers && Ready(mLavaEmbersProgram) && Ready(mCopyProgram)) {
+        image = DrawEmbers(frame, image, fog);
+    }
     if (plan.depthOfField) {
         image = RunDof(frame, image, image == mPingA.Color().id ? mPingB : mPingA);
     }
@@ -2714,7 +2749,9 @@ void PostFxOGL::Apply(const FramebufferOGL& target, const PostFxFrame& frame) {
         SelectWindows(frame);
         SelectFootprints(frame);
         UpdateTerrainMap(*frame.params);
-        PostFxOpaquePlan plan = PlanOpaqueStage(frame, mMapsValid, mWindows.count > 0, !mFootprints.empty());
+        UpdateLavaMap(frame);
+        PostFxOpaquePlan plan =
+            PlanOpaqueStage(frame, mMapsValid, mWindows.count > 0, !mFootprints.empty(), mLavaShown);
         if (plan.Any()) {
             SavedState saved = BeginStage(frame);
             RunOpaqueStage(target, frame, plan);
@@ -2723,7 +2760,7 @@ void PostFxOGL::Apply(const FramebufferOGL& target, const PostFxFrame& frame) {
     } else if (frame.stage == POSTFX_STAGE_WORLD_END) {
         // Light brighter than white is only shown by the final pass, so a frame with float light always runs it
         PostFxWorldPlan plan =
-            PlanWorldStage(frame, mShadowsValid, mWindowMapsValid, mMapsValid, mWetValid, mFloatLight);
+            PlanWorldStage(frame, mShadowsValid, mWindowMapsValid, mMapsValid, mWetValid, mFloatLight, mLavaAirShown);
         if (plan.run) {
             SavedState saved = BeginStage(frame);
             RunWorldStage(target, frame, plan);

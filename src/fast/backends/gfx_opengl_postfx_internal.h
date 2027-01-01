@@ -136,6 +136,11 @@ enum PostFxTextureUnit {
     // Footprints, read by the opaque composite
     kUnitFootprints = kUnitBloom,
     kUnitFootprintShade = kUnitFog,
+    // The lava's light, a 3D texture, and where it lies. The fog reads the light too.
+    kUnitLavaLight = kUnitPointShadow,
+    kUnitLavaShore = kUnitKept,
+    kUnitLavaCells = kUnitBloom,
+    kUnitLavaChips = kUnitFog,
 };
 
 // The draw buffer, and fragment output, the game shader writes the translucent world's view depth to
@@ -203,6 +208,15 @@ const char* SnowShaderDefines();
 const char* DustVs();
 const char* DustFs();
 const char* DustShaderDefines();
+// Lava, its light in the air, and the hot air and embers over it (gfx_opengl_postfx_lava.cpp)
+const char* LavaFs();
+const char* ShimmerFinalFs(); // The final pass, seen through the hot air
+const char* LavaEmbersVs();
+const char* LavaEmbersFs();
+const char* LavaShaderDefines();
+const char* FogFs();
+// How much lights of a room stand out where the scene's own light is dim
+float PointGain(const PostFxParams& params);
 // The wind, and how far the mist reaches
 const char* FogShaderDefines();
 // Share of the air's motion the ground cover's banks move with, which carries what Link stirs of it along too

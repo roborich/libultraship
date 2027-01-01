@@ -11,6 +11,7 @@
 
 #include "gfx_opengl.h"
 #include "../postfx_backend.h"
+#include "fast/postfx_lava.h"
 #include "fast/postfx_running_water.h"
 #include "fast/postfx_floors.h"
 
@@ -372,6 +373,15 @@ class PostFxOGL final : public PostFxBackend {
     GLuint DrawSnow(const PostFxFrame& frame, float amount, GLuint image, GLuint fog);
     // Dust indoors, in gfx_opengl_postfx_dust.cpp
     GLuint DrawDust(const PostFxFrame& frame, GLuint image, GLuint fog);
+    // Lava, in gfx_opengl_postfx_lava.cpp
+    void UpdateLavaMap(const PostFxFrame& frame);
+    void UploadLavaMap(PostFxLavaMap map, const PostFxLavaPattern& pattern);
+    void UploadLavaPattern(const PostFxLavaPattern& pattern);
+    void SetLavaLightUniforms(Program& p, const PostFxFrame& frame, float gain);
+    void SetLavaShoreUniforms(Program& p, const PostFxFrame& frame);
+    void DrawLava(GLuint fbo, int width, int height, const PostFxFrame& frame, const Target& terms);
+    GLuint DrawEmbers(const PostFxFrame& frame, GLuint image, GLuint fog);
+    void SetShimmerUniforms(Program& p, const PostFxFrame& frame);
     void CopyToPing(GLuint image);
     // Footprints, in gfx_opengl_postfx_footprints.cpp
     void SelectFootprints(const PostFxFrame& frame);
@@ -563,7 +573,10 @@ class PostFxOGL final : public PostFxBackend {
     Program mFallProgram;
     Program mFallMistProgram;
     Program mFootprintProgram;
-    std::array<Program*, 52> mPrograms;
+    Program mLavaProgram;
+    Program mShimmerFinalProgram;
+    Program mLavaEmbersProgram;
+    std::array<Program*, 55> mPrograms;
 
     GLuint mVao = 0;
     Texture mNoise;
@@ -573,6 +586,7 @@ class PostFxOGL final : public PostFxBackend {
     float mCloudDetailOffset[2] = {};
     float mCloudMovedAt = -1.0f;
     // How far the waves have moved, in seconds at their natural pace, and when they were last moved
+    float mLavaClock = 0.0f;
     float mWaveClock = 0.0f;
     float mWavesMovedAt = -1.0f;
     float mFallClock = 0.0f; // ...and the falls
@@ -893,6 +907,24 @@ class PostFxOGL final : public PostFxBackend {
     float mTerrainBaseY = 0.0f;
     uint32_t mTerrainVersion = 0;
     bool mTerrainBuilt = false;
+    // The lava of the rooms loaded: how far from a shore each point lies, and the light it throws, a 3D texture
+    GLuint mLavaShore = 0;
+    GLuint mLavaLight = 0;
+    PostFxLavaMap mLavaMap; // Its texels are on the GPU and dropped
+    // The pattern of its crust (PostFxLavaPattern), made with the first map
+    GLuint mLavaCells = 0;
+    GLuint mLavaChips = 0;
+    struct LavaMade {
+        PostFxLavaMap map;
+        PostFxLavaPattern pattern; // Empty but the first time
+    };
+    std::future<LavaMade> mLavaMaking;
+    bool mLavaMade = false; // Once, for the version and range that follow
+    uint32_t mLavaVersion = 0;
+    float mLavaRange = 0.0f;
+    uint32_t mLavaMapVersion = 0; // Of the map in the textures
+    bool mLavaShown = false;      // Its light may show in this view
+    bool mLavaAirShown = false;   // ...and so may the air over it
     GLuint mPlantVao = 0;
     GLuint mPlantClumpVbo = 0;
 

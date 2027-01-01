@@ -348,6 +348,10 @@ inline bool PostFxWantsFallDamp(const PostFxParams& p) {
     return PostFxWantsFalls(p) && p.settings.wetSurfaces && PostFxFallDamp(p) > 0.0f;
 }
 
+inline bool PostFxWantsLava(const PostFxParams& p) {
+    return p.settings.lava && p.numLavaTris > 0;
+}
+
 inline bool PostFxWantsClouds(const PostFxParams& p) {
     return p.settings.clouds && p.sky.cloudCover > 0.0f;
 }

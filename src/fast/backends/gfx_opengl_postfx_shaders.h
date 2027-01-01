@@ -2313,6 +2313,9 @@ void main() {
         fragColor = vec4(c, 1.0);
         return;
     }
+#ifdef HEAT_SHIMMER
+    c = textureLod(uSceneColor, ThroughHeat(gl_FragCoord.xy) / uTexSize, 0.0).rgb;
+#endif
     vec2 uv = (gl_FragCoord.xy - uViewport.xy) / uViewport.zw;
 
     if (uBloomOn > 0.5) {
