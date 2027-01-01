@@ -218,6 +218,7 @@ uniform int uDebugView;
 uniform vec3 uLightDir;
 uniform vec3 uLightColor;
 uniform vec3 uAmbientColor;
+uniform vec3 uSceneLightColor; // The game's own main light, where uLightColor may be a sun shining into the room
 uniform float uHasSun;
 uniform float uRoomSun; // 1 in a room the sun shines into: what it reaches is lit further, the rest isn't in its shadow
 uniform float uOpenSky; // 1 where the scene shows a sky, 0 in rooms and caves
@@ -337,9 +338,9 @@ float FrameNoise(vec2 fragCoord) {
 }
 
 // The share of the light a scene keeps where Darkness puts all of it in shadow from its main light, as no sky shows:
-// its ambient share, per channel. Surfaces and the air dim alike.
+// its ambient share, per channel. Surfaces and the air dim alike, whatever sun shines into the room.
 vec3 DarknessKept() {
-    vec3 ambientShare = clamp(uAmbientColor / (uAmbientColor + uLightColor + vec3(1e-3)), 0.0, 1.0);
+    vec3 ambientShare = clamp(uAmbientColor / (uAmbientColor + uSceneLightColor + vec3(1e-3)), 0.0, 1.0);
     return mix(vec3(1.0), ambientShare, uDimming);
 }
 
@@ -1264,7 +1265,8 @@ vec3 DebugView(vec3 result, Lighting l, LocalLight local, vec3 mapped, vec3 pos,
 // A line on the ground and a faint shell show where its reach ends. Around a light that casts shadows, a box outlines
 // the space too near it to cast them, and the surfaces inside the box are striped.
 uniform vec3 uDebugLightColors[MAX_POINT_LIGHTS];
-uniform float uPointShadowNear[MAX_POINT_LIGHTS]; // What lies closer than this along any axis casts no shadow from the light
+// What lies closer than this to each light along any axis casts no shadow from it
+uniform float uPointShadowNear[MAX_POINT_LIGHTS];
 
 // x = where a ray enters a sphere, y = where it leaves; y < x when it misses
 vec2 RaySphere(vec3 origin, vec3 dir, vec3 center, float radius) {
@@ -2132,13 +2134,23 @@ uniform float uAirOn;
 
 const float AIR_REACH = 10000.0; // The air is no thicker toward what lies farther than this
 
+// How far along the air toward what stands behind it, behind away, something dist away is
+float AirShare(float dist, float behind) {
+    return clamp(dist / max(min(behind, AIR_REACH), 1.0), 0.0, 1.0);
+}
+
+// Share of the light of something in the air that shows through what lies before it. p: the pixel of uFogTex.
+float ShownThroughAir(ivec2 p, float dist, float behind) {
+    return uAirOn > 0.5 ? pow(texelFetch(uFogTex, p, 0).a, AirShare(dist, behind)) : 1.0;
+}
+
 // p: the pixel of uFogTex; behind: how far off what stands behind it is
 vec3 ThroughAir(vec3 light, ivec2 p, float dist, float behind) {
     if (uAirOn < 0.5) {
         return light;
     }
     vec4 air = texelFetch(uFogTex, p, 0);
-    float share = clamp(dist / max(min(behind, AIR_REACH), 1.0), 0.0, 1.0);
+    float share = AirShare(dist, behind);
     float shows = pow(air.a, share);
     return light * shows + air.rgb * (air.a < 0.999 ? (1.0 - shows) / (1.0 - air.a) : share);
 }

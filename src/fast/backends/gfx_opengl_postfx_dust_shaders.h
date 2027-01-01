@@ -113,6 +113,7 @@ void main() {
 }
 )";
 
+// Needs kThroughAir
 static const char* kDustFs = R"(
 in vec2 vCorner;
 in float vDist;
@@ -123,10 +124,10 @@ uniform float uDustBrightness;
 out vec4 fragColor;
 
 void main() {
-    // Hidden by what stands nearer, and fading as it nears a surface behind it
+    // Hidden by what stands nearer, fading as it nears a surface behind it, and dimmed by the haze and mist before it
     ivec2 p = ClampPixel(ivec2(gl_FragCoord.xy));
     float sceneDist = RayThrough(gl_FragCoord.xy, texelFetch(uFrontDepth, p, 0).r).dist;
-    float shown = smoothstep(0.0, 4.0, sceneDist - vDist);
+    float shown = smoothstep(0.0, 4.0, sceneDist - vDist) * ShownThroughAir(p / 2, vDist, sceneDist);
     fragColor = vec4(vLight * (exp(-4.0 * dot(vCorner, vCorner)) * shown * uDustBrightness), 0.0);
 }
 )";

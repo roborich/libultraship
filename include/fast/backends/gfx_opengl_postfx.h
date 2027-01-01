@@ -371,7 +371,7 @@ class PostFxOGL final : public PostFxBackend {
     void SetSnowWayUniforms(Program& p);
     GLuint DrawSnow(const PostFxFrame& frame, float amount, GLuint image, GLuint fog);
     // Dust indoors, in gfx_opengl_postfx_dust.cpp
-    GLuint DrawDust(const PostFxFrame& frame, GLuint image);
+    GLuint DrawDust(const PostFxFrame& frame, GLuint image, GLuint fog);
     void CopyToPing(GLuint image);
     // Footprints, in gfx_opengl_postfx_footprints.cpp
     void SelectFootprints(const PostFxFrame& frame);

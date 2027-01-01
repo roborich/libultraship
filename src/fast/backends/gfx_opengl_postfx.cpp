@@ -739,8 +739,11 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
     plan.roomShafts = shadowsValid && params.roomSun && s.windowShaftStrength > 0.0f;
     plan.waterShafts = underwater && params.hasSun ? std::max(s.underwaterShafts, 0.0f) : 0.0f;
     plan.specks = underwater ? std::clamp(s.underwaterSpecks, 0.0f, 1.0f) : 0.0f;
-    plan.snow = underwater ? 0.0f : PostFxSnowfall(params);
-    plan.dust = PostFxWantsDust(params) && (localLights || plan.windowShafts);
+    // Drawn over the finished image, which debug views show something else in
+    bool particles = !underwater && s.debugView == POSTFX_DEBUG_NONE;
+    plan.snow = particles ? PostFxSnowfall(params) : 0.0f;
+    bool lampsInView = localLights && AnyPointLightInView(frame);
+    plan.dust = particles && PostFxWantsDust(params) && (lampsInView || plan.windowShafts);
     bool airLight = !underwater && (plan.mist > 0.0f || plan.cover > 0.0f || plan.haze || plan.beams ||
                                     plan.windowShafts || plan.roomShafts);
     plan.fogPass = airLight || plan.waterShafts > 0.0f || s.debugView == POSTFX_DEBUG_FOG;
@@ -875,8 +878,9 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                           kCore | kShadows | kLights | kPointShadows | kWater | kTrace, WaterBelowShaderDefines() },
       mSpecksProgram{ "specks", PostFxShaders::kSpecksVs, PostFxShaders::kSpecksFs, kCore | kWater,
                       SpecksShaderDefines() },
-      mSnowProgram{ "snow", SnowVs(), SnowFs(), kCore, SnowShaderDefines() },
-      mDustProgram{ "dust", DustVs(), DustFs(), kCore, DustShaderDefines() },
+      mSnowProgram{ "snow", SnowVs(), SnowFs(), kCore, SnowShaderDefines() }, mDustProgram{ "dust", DustVs(), DustFs(),
+                                                                                            kCore,
+                                                                                            DustShaderDefines() },
       mWaterChurnProgram{ "water_churn", PostFxShaders::kWaterVs, WaterChurnFs(),
                           kCore | kShadows | kLights | kPointShadows | kWater | kTrace, WaterChurnShaderDefines() },
       mFallProgram{ "fall", FallVs(), FallFs(), kCore | kLights, FallShaderDefines() },
@@ -2016,6 +2020,7 @@ void PostFxOGL::SetViewUniforms(Program& p, const PostFxFrame& frame) {
     glUniform3f(p.Loc("uLightDir"), light.x, light.y, light.z);
     glUniform3fv(p.Loc("uLightColor"), 1, params->lightColor);
     glUniform3fv(p.Loc("uAmbientColor"), 1, params->ambientColor);
+    glUniform3fv(p.Loc("uSceneLightColor"), 1, params->sceneLightColor);
     glUniform1f(p.Loc("uHasSun"), params->hasSun ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uRoomSun"), params->roomSun ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uOpenSky"), params->openSky ? 1.0f : 0.0f);
@@ -2080,6 +2085,9 @@ void PostFxOGL::SetPointLightUniforms(Program& p, const PostFxFrame& frame) {
 // This frame's shadow maps of the local lights, for programs with kPointShadows
 void PostFxOGL::SetPointShadowUniforms(Program& p) {
     BindTexture(kUnitPointShadowMap, mPointShadowAtlas.map.id);
+    if (!AnyShadowSlot(mPointShadowSlot, POSTFX_MAX_POINT_LIGHTS)) {
+        return;
+    }
     glUniformMatrix4fv(p.Loc("uPointFaceViewProj"), POSTFX_MAX_POINT_SHADOWS * kCubeFaces, GL_FALSE,
                        &mPointFaceViewProj[0][0]);
     glUniform1fv(p.Loc("uPointShadowBias"), POSTFX_MAX_POINT_SHADOWS, mPointShadowBias);
@@ -2657,7 +2665,7 @@ void PostFxOGL::RunWorldStage(const FramebufferOGL& target, const PostFxFrame& f
         image = DrawSnow(frame, plan.snow, image, fog);
     }
     if (plan.dust && Ready(mDustProgram) && Ready(mCopyProgram)) {
-        image = DrawDust(frame, image);
+        image = DrawDust(frame, image, fog);
     }
     if (plan.depthOfField) {
         image = RunDof(frame, image, image == mPingA.Color().id ? mPingB : mPingA);

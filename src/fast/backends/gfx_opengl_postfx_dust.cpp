@@ -29,7 +29,8 @@ const char* DustVs() {
 }
 
 const char* DustFs() {
-    return PostFxShaders::kDustFs;
+    static const std::string source = std::string(PostFxShaders::kThroughAir) + PostFxShaders::kDustFs;
+    return source.c_str();
 }
 
 const char* DustShaderDefines() {
@@ -38,17 +39,20 @@ const char* DustShaderDefines() {
     return defines.c_str();
 }
 
-// Lays the dust over an image and returns the texture that then holds both, as DrawSnow does
-GLuint PostFxOGL::DrawDust(const PostFxFrame& frame, GLuint image) {
+// Lays the dust over an image and returns the texture that then holds both, as DrawSnow does. fog: the air it
+// floats in, 0 for none.
+GLuint PostFxOGL::DrawDust(const PostFxFrame& frame, GLuint image, GLuint fog) {
     const PostFxSettings& s = frame.params->settings;
     CopyToPing(image);
     Program& p = mDustProgram;
     BindTexture(kUnitFrontDepth, FrontDepth());
+    BindTexture(kUnitFog, fog);
     SetViewUniforms(p, frame);
     SetPointLightUniforms(p, frame);
     SetWindowUniforms(p, s.windowShaftStrength);
     glUniform2fv(p.Loc("uJitter"), 1, frame.jitter);
     glUniform2f(p.Loc("uViewportSize"), (float)frame.viewport[2], (float)frame.viewport[3]);
+    glUniform1f(p.Loc("uAirOn"), fog != 0 ? 1.0f : 0.0f);
     glUniform1f(p.Loc("uDust"), std::clamp(s.dustAmount, 0.0f, 1.0f));
     glUniform1f(p.Loc("uDustSize"), std::max(s.dustSize, 0.1f));
     glUniform1f(p.Loc("uDustBrightness"), s.dustBrightness);
