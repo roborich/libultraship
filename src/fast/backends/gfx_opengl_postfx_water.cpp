@@ -350,6 +350,8 @@ void PostFxOGL::SetWaterSurfaceUniforms(Program& p, const PostFxFrame& frame) {
     const PostFxSettings& s = params.settings;
     SetViewUniforms(p, frame);
     SetShadowUniforms(p, frame);
+    SetPointLightUniforms(p, frame);
+    SetPointShadowUniforms(p);
     BindTexture(kUnitScene, mWaterBehind.Color().id);
     BindTexture(kUnitOpaqueDepth, mWaterBehind.depth.id);
     BindTexture(kUnitKept, mCausticsHanded ? mLit.colors[1].id : 0);

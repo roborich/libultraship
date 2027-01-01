@@ -219,6 +219,7 @@ uniform vec3 uLightDir;
 uniform vec3 uLightColor;
 uniform vec3 uAmbientColor;
 uniform float uHasSun;
+uniform float uRoomSun; // 1 in a room the sun shines into: what it reaches is lit further, the rest isn't in its shadow
 uniform float uOpenSky; // 1 where the scene shows a sky, 0 in rooms and caves
 uniform float uDimming; // Where no sky shows, how far everything is put in shadow from the scene's main light
 
@@ -557,6 +558,7 @@ uniform float uPointRange[MAX_POINT_LIGHTS];  // How many times its radius each 
 uniform float uPointHalo[MAX_POINT_LIGHTS];   // How strongly the air around each one glows
 uniform int uPointFalloff;                    // PostFxPointFalloff
 uniform float uPointStrength;                 // The local lights' strength setting
+uniform float uPointGain; // How much more local lights stand out in this scene's light, at the edge of their reach
 
 float PointReach(int i) {
     return uPointRadius[i] * uPointRange[i];
@@ -605,6 +607,60 @@ vec3 Halos(vec3 dir, float sceneDist) {
         total += uPointColor[i] * HaloGlow(i, dir, sceneDist);
     }
     return total;
+}
+
+// In a dark scene local lights stand out more. The boost lifts the dim edge of their reach and eases toward
+// NEAR_GAIN at the light itself, so what stands right beside a torch isn't lit far past white.
+float PointBoost(float light) {
+    const float NEAR_GAIN = 1.5;
+    float nearGain = min(NEAR_GAIN, uPointGain);
+    return light * uPointGain / (1.0 + light * (uPointGain - nearGain) / nearGain);
+}
+)";
+
+// The local lights' shadows. After kPreludeCore and kPreludeLights.
+static const char* kPreludePointShadows = R"(
+const int MAX_POINT_SHADOWS = 4;
+uniform int uPointSlot[MAX_POINT_LIGHTS]; // Shadow atlas row, -1 without a shadow
+uniform mat4 uPointFaceViewProj[MAX_POINT_SHADOWS * 6];
+uniform sampler2DShadow uPointShadowMap;
+uniform float uPointShadowBias[MAX_POINT_SHADOWS]; // Depth bias per atlas row
+
+// The cube face looking along the major axis of the light-to-point direction
+int CubeFace(vec3 d) {
+    vec3 a = abs(d);
+    if (a.x >= a.y && a.x >= a.z) {
+        return d.x > 0.0 ? 0 : 1;
+    }
+    if (a.y >= a.z) {
+        return d.y > 0.0 ? 2 : 3;
+    }
+    return d.z > 0.0 ? 4 : 5;
+}
+
+// PCF in one light's row of the cube face atlas. Returns 1 when fully lit.
+float SamplePointShadow(int light, vec3 pos, vec3 n, mat2 rot) {
+    const float RADIUS_TEXELS = 1.5;
+    int slot = uPointSlot[light];
+    float bias = uPointShadowBias[slot];
+    vec3 lightPos = uPointPos[light];
+    float faceTexels = float(textureSize(uPointShadowMap, 0).y) / float(MAX_POINT_SHADOWS);
+    // A face texel covers about 2.2 * distance / faceTexels world units; offset along the normal by a couple of them
+    float texelWorld = 2.2 * length(pos - lightPos) / faceTexels;
+    vec3 p = pos + n * texelWorld * 2.0;
+    int face = CubeFace(p - lightPos);
+    vec4 clip = uPointFaceViewProj[slot * 6 + face] * vec4(p, 1.0);
+    vec3 uvz = clip.xyz / clip.w * 0.5 + 0.5;
+
+    vec2 tile = vec2(1.0 / 6.0, 1.0 / float(MAX_POINT_SHADOWS));
+    float faceTexel = 1.0 / faceTexels;
+    float lit = 0.0;
+    for (int i = 0; i < 8; i++) {
+        vec2 uv = clamp(uvz.xy + rot * kDisk8[i] * RADIUS_TEXELS * faceTexel, faceTexel, 1.0 - faceTexel);
+        vec2 atlasUv = (vec2(float(face), float(slot)) + uv) * tile;
+        lit += textureLod(uPointShadowMap, vec3(atlasUv, uvz.z - bias), 0.0);
+    }
+    return lit / 8.0;
 }
 )";
 
@@ -823,12 +879,6 @@ uniform float uBounceOn;
 uniform float uAoRadius;
 uniform float uFrameNoise; // Frames are blended together, so the noise changes every frame
 
-const int MAX_POINT_SHADOWS = 4;
-uniform int uPointSlot[MAX_POINT_LIGHTS]; // Shadow atlas row, -1 without a shadow
-uniform mat4 uPointFaceViewProj[MAX_POINT_SHADOWS * 6];
-uniform sampler2DShadow uPointShadowMap;
-uniform float uPointShadowBias[MAX_POINT_SHADOWS]; // Depth bias per atlas row
-
 layout(location = 0) out vec4 outLight;
 layout(location = 1) out vec4 outBounce;
 layout(location = 2) out vec4 outPointShadow;
@@ -848,43 +898,6 @@ float SunVisibility(vec3 pos, vec3 n, bool litModel, float noise) {
     return nDotL > SELF_SHADOW_START
                ? SampleShadow(uShadowMap, pos, n, noise) * smoothstep(SELF_SHADOW_START, 0.12, nDotL)
                : 0.0;
-}
-
-// The cube face looking along the major axis of the light-to-point direction
-int CubeFace(vec3 d) {
-    vec3 a = abs(d);
-    if (a.x >= a.y && a.x >= a.z) {
-        return d.x > 0.0 ? 0 : 1;
-    }
-    if (a.y >= a.z) {
-        return d.y > 0.0 ? 2 : 3;
-    }
-    return d.z > 0.0 ? 4 : 5;
-}
-
-// PCF in one light's row of the cube face atlas. Returns 1 when fully lit.
-float SamplePointShadow(int light, vec3 pos, vec3 n, mat2 rot) {
-    const float RADIUS_TEXELS = 1.5;
-    int slot = uPointSlot[light];
-    float bias = uPointShadowBias[slot];
-    vec3 lightPos = uPointPos[light];
-    float faceTexels = float(textureSize(uPointShadowMap, 0).y) / float(MAX_POINT_SHADOWS);
-    // A face texel covers about 2.2 * distance / faceTexels world units; offset along the normal by a couple of them
-    float texelWorld = 2.2 * length(pos - lightPos) / faceTexels;
-    vec3 p = pos + n * texelWorld * 2.0;
-    int face = CubeFace(p - lightPos);
-    vec4 clip = uPointFaceViewProj[slot * 6 + face] * vec4(p, 1.0);
-    vec3 uvz = clip.xyz / clip.w * 0.5 + 0.5;
-
-    vec2 tile = vec2(1.0 / 6.0, 1.0 / float(MAX_POINT_SHADOWS));
-    float faceTexel = 1.0 / faceTexels;
-    float lit = 0.0;
-    for (int i = 0; i < 8; i++) {
-        vec2 uv = clamp(uvz.xy + rot * kDisk8[i] * RADIUS_TEXELS * faceTexel, faceTexel, 1.0 - faceTexel);
-        vec2 atlasUv = (vec2(float(face), float(slot)) + uv) * tile;
-        lit += textureLod(uPointShadowMap, vec3(atlasUv, uvz.z - bias), 0.0);
-    }
-    return lit / 8.0;
 }
 
 // How much of each shadowed local light reaches pos, by its shadow atlas row. Lights that can't reach it leave 1.
@@ -973,7 +986,7 @@ void main() {
     vec3 n = SurfaceNormal(uSceneDepth, p, pos, litModel);
     float noise = uFrameNoise > 0.5 ? FrameNoise(gl_FragCoord.xy) : InterleavedGradientNoise(gl_FragCoord.xy);
 
-    float visibility = 1.0;
+    float visibility = uRoomSun > 0.5 ? 0.0 : 1.0; // Without a shadow map no room is known to let it in
     if (uShadowsOn > 0.5 && uHasSun > 0.5) {
         visibility = SunVisibility(pos.xyz, n, litModel, noise);
     }
@@ -1002,7 +1015,6 @@ uniform sampler2D uWindowTex;
 uniform float uShadowStrength;
 uniform float uAoStrength;
 uniform float uBounceStrength;
-uniform float uPointGain;     // How much more local lights stand out in this scene's light, at the edge of their reach
 uniform int uPointSlot[MAX_POINT_LIGHTS]; // Row in uPointShadowTex's channels, -1 without a shadow
 uniform bool uAnyPointShadow;             // Some light has a row in uPointShadowTex
 uniform float uPointLamp[MAX_POINT_LIGHTS]; // World units around each light that its lamp spans, 0 for none
@@ -1130,14 +1142,6 @@ void AddLocalLight(inout LocalLight local, Surface s, vec3 light, vec3 dir) {
 }
 
 // Each local light, and lightning, shades the pixel from its own direction, so each keeps its own highlight
-// In a dark scene local lights stand out more. The boost lifts the dim edge of their reach and eases toward
-// NEAR_GAIN at the light itself, so what stands right beside a torch isn't lit far past white.
-float PointBoost(float light) {
-    const float NEAR_GAIN = 1.5;
-    float nearGain = min(NEAR_GAIN, uPointGain);
-    return light * uPointGain / (1.0 + light * (uPointGain - nearGain) / nearGain);
-}
-
 LocalLight GatherLocalLight(Surface s, Lighting l) {
     LocalLight local = LocalLight(vec3(0.0), vec3(0.0));
     for (int i = 0; i < uPointCount; i++) {
@@ -1163,11 +1167,15 @@ LocalLight GatherLocalLight(Surface s, Lighting l) {
             AddLocalLight(local, s, uWindowColor[i] * (l.window[i] * min(nDotL, 1.0)), uWindowDir[i]);
         }
     }
+    if (uRoomSun > 0.5) {
+        AddLocalLight(local, s, uLightColor * (l.visibility * max(dot(s.n, uLightDir), 0.0)), uLightDir);
+    }
     return local;
 }
 
+// In a room the sun's highlights come with the rest of its light (GatherLocalLight)
 vec3 SunSpecular(Surface s, Lighting l) {
-    if (uHasSun < 0.5) {
+    if (uHasSun < 0.5 || uRoomSun > 0.5) {
         return vec3(0.0);
     }
     return SpecularLobe(s.mapped, s.v, uLightDir, s.mat.alpha, s.mat.f0) * max(dot(s.mapped, uLightDir), 0.0) *
@@ -1224,7 +1232,8 @@ vec3 Subsurface(vec3 color, Material mat, Lighting l, vec3 v) {
         return vec3(0.0);
     }
     float behind = pow(max(dot(-v, uLightDir), 0.0), 3.0);
-    return color * uLightColor * mat.sss * (0.15 + 0.85 * behind) * mix(0.35, 1.0, l.visibility);
+    return color * uLightColor * mat.sss * (0.15 + 0.85 * behind) *
+           mix(uRoomSun > 0.5 ? 0.0 : 0.35, 1.0, l.visibility);
 }
 
 vec3 DebugView(vec3 result, Lighting l, LocalLight local, vec3 mapped, vec3 pos, Material mat) {
@@ -1419,10 +1428,10 @@ void main() {
     vec3 total = uAmbientColor + uLightColor + vec3(1e-3);
     vec3 ambientShare = clamp(uAmbientColor / total, 0.0, 1.0);
     vec3 shadowTint = mix(vec3(1.0), ambientShare, uShadowStrength);
-    vec3 lit = mix(shadowTint, vec3(1.0), l.visibility) * DarknessKept();
+    vec3 lit = mix(shadowTint, vec3(1.0), uRoomSun > 0.5 ? 1.0 : l.visibility) * DarknessKept();
 
     GBufferTexel g = GBufferAt(p);
-    bool windowLit = any(greaterThan(l.window, vec4(0.0)));
+    bool windowLit = any(greaterThan(l.window, vec4(0.0))) || (uRoomSun > 0.5 && l.visibility > 0.0);
     Surface s = SurfaceAt(p, pos, g, print, color, uPointCount > 0 || l.lightning > 0.0 || windowLit);
     PackGround(print, color, s.mat);
     vec3 dry = color;
@@ -1436,7 +1445,8 @@ void main() {
         // Ambient light comes mostly from the sky above, so bumps facing up catch more of it; direct sun follows its
         // direction instead
         float ambientShade = clamp((0.6 + 0.4 * s.mapped.y) / (0.6 + 0.4 * s.n.y), 0.5, 1.5);
-        float sunShare = uHasSun > 0.5 ? Luma(clamp(uLightColor / total, 0.0, 1.0)) * l.visibility : 0.0;
+        bool sunShades = uHasSun > 0.5 && uRoomSun < 0.5;
+        float sunShare = sunShades ? Luma(clamp(uLightColor / total, 0.0, 1.0)) * l.visibility : 0.0;
         float sunShade = uHasSun > 0.5 ? NormalMapShade(s.mapped, s.n, uLightDir) : 1.0;
         lit *= uRoomLightCount > 0 ? RoomShade(s, ambientShade) : mix(ambientShade, sunShade, sunShare);
     }

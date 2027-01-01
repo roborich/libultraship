@@ -228,6 +228,7 @@ uniform float uCornerPooling;  // ...how much more of it gathers at the foot of 
 uniform float uCornerReach;    // ...within this many world units of them
 uniform float uHalo;           // Glow around local lights
 uniform float uMistHalo;       // ...and how much more of it the mist around them adds
+uniform float uRoomShafts;     // How strongly the sun shows in the air of a room it shines into, 0 for not at all
 uniform float uHaze;           // How hazy the air is, which the sun lights into shafts: 0 for haze off
 uniform float uShafts;         // Under water, how brightly the sun shows in shafts through the waves, 0 for none
 
@@ -276,9 +277,18 @@ float SunShadowTap(vec3 p, float lift, float atlasTexel) {
     return FarCascadeTap(uShadowMap, p + uLightDir * uShadowTexel[1] * lift, atlasTexel);
 }
 
+// The sun reaching a point in the air of a room it shines into. The far cascade alone is sharp enough for the openings,
+// with a bias small enough that no light leaks through thin walls.
+float RoomSunTap(vec3 p, float atlasTexel) {
+    const float ROOM_BIAS = 0.0003;
+    vec3 uvz = ShadowCoord(1, p);
+    return CascadeEdge(uvz) > 0.0 ? AtlasTap(uShadowMap, 1, uvz.xy, uvz.z - ROOM_BIAS, atlasTexel) : 1.0;
+}
+
 // The sun reaching a point in the air past trees, buildings and clouds
 float AirSunVisibility(vec3 p, float atlasTexel) {
-    return SunShadowTap(p, 0.0, atlasTexel) * CloudShadow(p);
+    float lit = uRoomShafts > 0.0 ? RoomSunTap(p, atlasTexel) : SunShadowTap(p, 0.0, atlasTexel);
+    return lit > 0.0 ? lit * CloudShadow(p) : 0.0;
 }
 
 // Mist hugging the ground, thinning above it, the same everywhere: a look across it passes through so much of it that
@@ -746,6 +756,22 @@ vec4 InFront(vec4 a, vec4 b) {
     return vec4(b.rgb * a.a + a.rgb, a.a * b.a);
 }
 
+// The sun's shafts through the openings of a room, as the dust in its air shows them. A ray that leaves the room for the
+// sky has none, as the air out there is all in the sun.
+vec3 RoomSunShafts(ViewRay ray, float depth, float noise, float atlasTexel) {
+    const float ROOM_AIR = 1.0 / 400.0; // As WINDOW_AIR, thinner as these rooms are large
+    const int STEPS = 24;
+    if (IsSky(depth)) {
+        return vec3(0.0);
+    }
+    float stepLen = ray.dist / float(STEPS);
+    float lit = 0.0;
+    for (int k = 0; k < STEPS; k++) {
+        lit += AirSunVisibility(uEye + ray.dir * ((float(k) + noise) * stepLen), atlasTexel);
+    }
+    return uLightColor * (lit * stepLen * ROOM_AIR * ShaftPhase(ray.dir, uLightDir, 0.4) * uRoomShafts);
+}
+
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy) * 2;
     fragColor = vec4(0.0, 0.0, 0.0, 1.0);
@@ -784,6 +810,9 @@ void main() {
     }
     if (uWindowCount > 0) {
         fragColor.rgb += WindowShafts(ray.dir, ray.dist, noise);
+    }
+    if (uRoomShafts > 0.0) {
+        fragColor.rgb += RoomSunShafts(ray, depth, noise, atlasTexel);
     }
 }
 )";

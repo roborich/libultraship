@@ -181,14 +181,17 @@ float WaterFresnel(vec3 dir, vec3 n) {
     return 0.02 + 0.98 * FresnelWeight(dot(-dir, n));
 }
 
+// How brightly ripples facing n glint with a light in direction l
+float GlintToward(vec3 l, vec3 dir, vec3 n, float fresnel) {
+    float nh = max(dot(n, normalize(l - dir)), 0.0);
+    return pow(nh, 1200.0) * 4.0 * fresnel + pow(nh, 90.0) * 0.1;
+}
+
 vec3 SunGlint(vec3 dir, vec3 n, float fresnel, float sunVis) {
     if (uHasSun < 0.5 || uLightDir.y <= 0.0) {
         return vec3(0.0);
     }
-    vec3 h = normalize(uLightDir - dir);
-    float nh = max(dot(n, h), 0.0);
-    float spec = pow(nh, 1200.0) * 4.0 * fresnel + pow(nh, 90.0) * 0.1;
-    return uLightColor * spec * sunVis;
+    return uLightColor * GlintToward(uLightDir, dir, n, fresnel) * sunVis;
 }
 
 // The broad shine of the sun on running water
@@ -385,8 +388,8 @@ vec3 Reflection(vec3 hitPos, vec3 dir, vec3 n, float amount) {
 
 // The water's own color, scattered back from within it: lighter on slopes turned toward the light and toward the crests,
 // darker in the troughs, and lit through the crests by a sun ahead of the view. Without a sun the light falls from a
-// fixed side. Darkness dims it as it does the surfaces around it.
-vec3 WaterBody(vec3 n, float height, vec3 dir, float sunVis) {
+// fixed side. Darkness dims it as it does the surfaces around it, and local lights add to it.
+vec3 WaterBody(vec3 n, float height, vec3 dir, float sunVis, vec3 localLight) {
     vec2 side = uHasSun > 0.5 && length(uLightDir.xz) > 0.01 ? normalize(uLightDir.xz) : vec2(0.6, 0.8);
     vec3 l = normalize(vec3(side.x, 0.8, side.y));
     float crest = height / max(uCrest, 1e-3);
@@ -396,7 +399,33 @@ vec3 WaterBody(vec3 n, float height, vec3 dir, float sunVis) {
         float through = ahead * ahead * ahead * clamp(crest, 0.0, 1.0) * sunVis;
         body += WaterFilter() * Peak(WaterTint()) * uLightColor * through * CREST_LIGHT;
     }
-    return body;
+    return body + WaterTint() * localLight;
+}
+
+struct LocalLight {
+    vec3 diffuse;
+    vec3 glints;
+};
+
+// The local lights on the surface, as strong as on the ground around it (GatherLocalLight)
+LocalLight LocalLightOn(vec3 pos, vec3 dir, vec3 n, float fresnel, float noise) {
+    LocalLight local = LocalLight(vec3(0.0), vec3(0.0));
+    mat2 rot = Rotation(noise * 2.0 * PI);
+    for (int i = 0; i < uPointCount; i++) {
+        vec3 toLight = uPointPos[i] - pos;
+        float distSq = dot(toLight, toLight);
+        float falloff = PointFalloff(i, distSq);
+        vec3 l = toLight * inversesqrt(max(distSq, 1e-6));
+        float nDotL = dot(n, l);
+        if (falloff <= 0.0 || nDotL <= 0.0) {
+            continue;
+        }
+        float visibility = uPointSlot[i] >= 0 ? SamplePointShadow(i, pos, vec3(0.0, 1.0, 0.0), rot) : 1.0;
+        vec3 color = uPointColor[i] * uPointStrength;
+        local.diffuse += color * PointBoost(falloff * nDotL * visibility);
+        local.glints += color * PointBoost(falloff * visibility) * GlintToward(l, dir, n, fresnel);
+    }
+    return local;
 }
 
 // How each texture's coordinates on the drawn triangle change for each world unit across its plane, from how they
@@ -527,6 +556,9 @@ void main() {
                        ? SampleShadow(uShadowMap, hitPos, vec3(0.0, 1.0, 0.0), noise)
                        : 1.0;
 
+    float fresnel = WaterFresnel(dir, n);
+    LocalLight local = LocalLightOn(hitPos, dir, n, fresnel, noise);
+
     Beneath beneath = SeenBeneath(n, hitDist, groundDist, depth);
     float cover = WaterCover(beneath);
     float caustics = CausticsSeen(beneath, cover);
@@ -535,25 +567,25 @@ void main() {
     caustics *= 1.0 - max(uRapids, churn.air); // Rough water focuses no light
 #endif
     vec3 seen = Stained(beneath.color, WaterTint(), cover);
-    vec3 color = mix(seen, WaterBody(n, height, dir, sunVis), cover);
+    vec3 color = mix(seen, WaterBody(n, height, dir, sunVis, local.diffuse), cover);
     color *= max(1.0 + caustics, 0.0);
     if (uGameTexture > 0.0) {
         vec4 game = GameTexture(PlaneUvHere(), hitPos.xz);
-        color = mix(color, game.rgb * DarknessKept(), game.a * uGameTexture);
+        color = mix(color, game.rgb * (DarknessKept() + local.diffuse), game.a * uGameTexture);
     }
 
     float wet = 1.0; // White water breaks up what the water mirrors
 #ifdef CHURN
     if (running.white > 0.0) {
-        color = AddWhite(color, running, n, SoftSun(uShadowMap, hitPos, 34.0, 4, noise));
+        color = AddWhite(color, running, n, SoftSun(uShadowMap, hitPos, 34.0, 4, noise), local.diffuse);
         wet = mix(1.0, WHITE_MIRROR, running.white);
     }
 #endif
-    float fresnel = WaterFresnel(dir, n);
     float amount = clamp(uReflectivity * fresnel, 0.0, 1.0) * wet;
     if (amount > 0.0) {
         color = mix(color, Reflection(hitPos, dir, n, amount), amount);
     }
+    color += local.glints * wet;
     if (uShadowsValid > 0.5) {
         color += SunGlint(dir, n, fresnel, sunVis) * wet;
 #ifdef CHURN

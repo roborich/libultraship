@@ -117,9 +117,10 @@ class PostFxOGL final : public PostFxBackend {
         kAir = 1 << 10,
         kFloors = 1 << 11, // Needs kCore, kWater and kTerrain
         kTerrain = 1 << 12,
-        kTrace = 1 << 13,      // Needs kCore
-        kOutput = 1 << 14,     // Needs kCore
-        kCloudLight = 1 << 15, // Needs kCore
+        kTrace = 1 << 13,        // Needs kCore
+        kOutput = 1 << 14,       // Needs kCore
+        kCloudLight = 1 << 15,   // Needs kCore
+        kPointShadows = 1 << 16, // Needs kCore and kLights
     };
 
     struct Program {
@@ -292,6 +293,7 @@ class PostFxOGL final : public PostFxBackend {
     void SetShadowUniforms(Program& p, const PostFxFrame& frame);
     void SetGBufferUniforms(Program& p, const PostFxFrame& frame);
     void SetPointLightUniforms(Program& p, const PostFxFrame& frame);
+    void SetPointShadowUniforms(Program& p);
     void SetRoomLightUniforms(Program& p, const PostFxParams& params);
     void SetPlannedPointLights(Program& p, const PostFxFrame& frame, const PostFxOpaquePlan& plan);
     void SetPlannedWindows(Program& p, const PostFxFrame& frame, const PostFxOpaquePlan& plan);

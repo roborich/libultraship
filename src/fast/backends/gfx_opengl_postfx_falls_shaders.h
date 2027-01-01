@@ -668,12 +668,12 @@ float SoftSun(sampler2DShadow shadowMap, vec3 pos, float spread, int taps, float
 }
 
 // White water over the water's color
-vec3 AddWhite(vec3 color, Running water, vec3 n, float sunVis) {
+vec3 AddWhite(vec3 color, Running water, vec3 n, float sunVis, vec3 localLight) {
     vec3 light = uAmbientColor * AMBIENT_SCATTER;
     if (uHasSun > 0.5) {
         light += uLightColor * clamp(dot(n, uLightDir) * 0.75 + 0.25, 0.0, 1.0) * sunVis;
     }
-    return mix(color, WhiteColor(OnWhiteWater(light * DarknessKept()), water.body), water.white);
+    return mix(color, WhiteColor(OnWhiteWater(light * DarknessKept() + localLight), water.body), water.white);
 }
 )";
 

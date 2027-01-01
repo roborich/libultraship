@@ -419,6 +419,7 @@ typedef struct PostFxParams {
     float lightColor[3];
     float ambientColor[3];
     uint8_t hasSun;      // Outdoors with a sky light; gates shadows and the shafts in the haze
+    uint8_t roomSun;     // With hasSun: the sun shines into a room, adding to its light what openings let in
     float focusDistance; // World units from the eye to the focus point (DoF)
 
     int32_t numWaterPlanes;
