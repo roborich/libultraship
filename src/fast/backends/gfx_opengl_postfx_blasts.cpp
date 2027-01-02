@@ -32,12 +32,7 @@ const char* BlastFs() {
     return source.c_str();
 }
 
-// BLAST_REACH: how many times the fire's radius its billows stray at most
-const char* BlastShaderDefines() {
-    return "#define BLAST_REACH 1.7\n";
-}
-
-// Blended over what the game drew so far. It measures what hides it itself, as it has depth of its own.
+// Blended over what the game drew so far
 void PostFxOGL::DrawPostFxBlast(int fbId, const PostFxFrame& frame, const PostFxBlast& blast) {
     FramebufferOGL* target = Framebuffer(fbId);
     if (target == nullptr || frame.params == nullptr || blast.age >= blast.life) {
@@ -48,17 +43,13 @@ void PostFxOGL::DrawPostFxBlast(int fbId, const PostFxFrame& frame, const PostFx
         RestoreState(saved);
         return;
     }
-    mDevTools->BeginPass(PostFxDevTools::kFlamePass);
-    SetPassState();
-    glBindFramebuffer(GL_FRAMEBUFFER, target->fbo);
-    glViewport(frame.viewport[0], frame.viewport[1], frame.viewport[2], frame.viewport[3]);
-    glDisable(GL_DEPTH_TEST);
-    glDepthMask(GL_FALSE);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    ColorMasks masks = SaveColorMasks();
-    glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
-    glColorMaski(kTranslucentDepthBuffer, GL_TRUE, GL_FALSE, GL_FALSE, GL_FALSE);
+    mDevTools->BeginPass(PostFxDevTools::kBlastPass);
+    ColorMasks masks = BeginBlendedDraw(*target, frame, GL_ONE, false);
+    // The shader tells what hides the fire from the opaque world's depth, which it lies behind and before. Where the
+    // lighting kept none, the fire is tested as a flat card.
+    if (mKeptValid) {
+        glDisable(GL_DEPTH_TEST);
+    }
 
     Program& p = mBlastProgram;
     BindTexture(kUnitNoise, mNoise.id);
@@ -77,7 +68,7 @@ void PostFxOGL::DrawPostFxBlast(int fbId, const PostFxFrame& frame, const PostFx
     glDrawArrays(GL_TRIANGLES, 0, 6 * (1 + (int)(kSparks * std::clamp(blast.sparks, 0.0f, 1.0f))));
 
     RestoreColorMasks(masks);
-    mDevTools->EndPass(PostFxDevTools::kFlamePass);
+    mDevTools->EndPass(PostFxDevTools::kBlastPass);
     RestoreState(saved);
     KeepTranslucentDepthBlend(); // As after the water
 }

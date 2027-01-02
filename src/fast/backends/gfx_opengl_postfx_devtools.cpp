@@ -104,6 +104,8 @@ PostFxDevTools::TimerId PostFxDevTools::PassTimer(Pass pass) {
             return kFallTimer;
         case kFlamePass:
             return kFlameTimer;
+        case kBlastPass:
+            return kBlastTimer;
     }
     return kAirTimer;
 }
@@ -122,6 +124,8 @@ const char* PostFxDevTools::PassName(Pass pass) {
             return "falls";
         case kFlamePass:
             return "flames";
+        case kBlastPass:
+            return "explosions";
     }
     return "unknown";
 }
@@ -240,10 +244,11 @@ void PostFxDevTools::LogTimings() {
     auto now = std::chrono::steady_clock::now();
     double seconds = std::chrono::duration<double>(now - mLastReport).count();
     SPDLOG_INFO("PostFx: opaque stage {:.2f} ms, world stage {:.2f} ms, grass {:.2f} ms, ground map {:.2f} ms, "
-                "air {:.2f} ms, water {:.2f} ms, falls {:.2f} ms (GPU avg per frame over {} frames), {:.0f} fps",
+                "air {:.2f} ms, water {:.2f} ms, falls {:.2f} ms, flames {:.2f} ms, explosions {:.2f} ms (GPU avg per "
+                "frame over {} frames), {:.0f} fps",
                 AverageMs(kOpaqueTimer), AverageMs(kWorldTimer), AverageMs(kGrassTimer), AverageMs(kGroundMapTimer),
-                AverageMs(kAirTimer), AverageMs(kWaterTimer), AverageMs(kFallTimer), mTimers[kOpaqueTimer].samples,
-                mFramesSinceReport / std::max(seconds, 1e-6));
+                AverageMs(kAirTimer), AverageMs(kWaterTimer), AverageMs(kFallTimer), AverageMs(kFlameTimer),
+                AverageMs(kBlastTimer), mTimers[kOpaqueTimer].samples, mFramesSinceReport / std::max(seconds, 1e-6));
     mLastReport = now;
     mFramesSinceReport = 0;
     for (StageTimer& timer : mTimers) {

@@ -14,6 +14,10 @@ uniform float uBlastSmoke; // How much of it turns to smoke
 uniform float uBlastTall;  // Its height as a share of its width, 1 or more
 uniform float uBlastGlow;
 
+const float RAGGED = 1.45;      // How far its billows stray from round
+const float NOISE_REACH = 0.36; // How far from its middle the noise strays, but for specks too faint to see
+const float BLAST_REACH = 1.0 + NOISE_REACH * RAGGED; // How many times its radius any of it lies within
+
 // It bursts out at once and then barely grows
 float Grown() {
     return 1.0 - exp(-uBlastTime.x * 9.0);
@@ -47,14 +51,15 @@ vec4 FireCorner(vec2 corner) {
     vec3 off = middle - uEye;
     float away = length(off);
     if (away < reach * 1.15) {
-        return vec4(corner, 0.0, 1.0);
+        return vec4(corner, -1.0, 1.0);
     }
     vec3 dir = off / away;
     vec3 right = normalize(cross(dir, abs(dir.y) > 0.95 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0)));
     vec3 up = cross(right, dir);
     float wide = reach * away / sqrt(away * away - reach * reach); // As the eye sees the sphere's edge
     vec4 clip = uViewProj * vec4(middle + (right * corner.x + up * corner.y) * wide, 1.0);
-    return clip.w > 1.0 ? vec4(clip.xy, 0.0, clip.w) : vec4(corner, 0.0, 1.0);
+    // As far off as its middle, for when it is depth tested
+    return clip.w > 1.0 ? vec4(clip.xy, clamp(clip.z, -clip.w, clip.w), clip.w) : vec4(corner, -1.0, 1.0);
 }
 
 // Flung out, slowed by the air and pulled down
@@ -89,7 +94,7 @@ vec4 SparkCorner(float id, vec2 corner) {
     float cool = t / life;
     vSpark = mix(mix(uBlastCore, vec3(1.0), 0.4), uBlastEdge, cool) * (3.2 * (1.0 - cool) * min(pixels / SPARK_MIN_PIXELS, 1.0));
     vSparkDepth = head.w;
-    return vec4(at / halfView * head.w, 0.0, head.w);
+    return vec4(at / halfView * head.w, clamp(head.z, -head.w, head.w), head.w);
 }
 
 void main() {
@@ -121,8 +126,6 @@ layout(location = FRONT_DEPTH_OUT) out vec4 outFrontDepth;
 const int STEPS = 24;
 const float THICK = 7.0;         // How soon a radius of its fire hides what is behind
 const float SMOKE_THICK = 4.5;   // ...and of its smoke
-const float RAGGED = 1.45;       // How far its billows stray from round
-const float NOISE_REACH = 0.36;  // How far from its middle the noise strays, but for specks too faint to see
 
 // Each finer layer of billows lies turned from the last, which hides the grid they are made on
 const mat3 TURN = mat3(0.00, 0.80, 0.60, -0.80, 0.36, -0.48, -0.60, -0.48, 0.64);
@@ -144,7 +147,7 @@ vec3 BillowsAt(vec3 q) {
 // How thick it is at a point and how hot, from its middle in radii
 vec2 FireAt(vec3 q) {
     float t = uBlastTime.x, far = length(q);
-    if (1.0 - far + NOISE_REACH * RAGGED <= 0.0) {
+    if (far >= BLAST_REACH) {
         return vec2(0.0);
     }
     float n = Billows(BillowsAt(q));
@@ -200,12 +203,15 @@ void main() {
     }
 
     vec3 middle = FireMiddle();
-    float radius = FireRadius(), reach = radius * BLAST_REACH * uBlastTall;
+    float radius = FireRadius();
     vec3 dir = normalize(Unproject(gl_FragCoord.xy, 0.5) - uEye);
     float solid = behind < 1.0 ? length(Unproject(gl_FragCoord.xy, behind) - uEye) : 1e9;
-    vec3 off = middle - uEye;
-    float nearest = dot(off, dir);
-    float aside2 = dot(off, off) - nearest * nearest;
+    // The ray in radii from its middle, where a tall one is round too
+    vec3 squash = vec3(1.0, 1.0 / uBlastTall, 1.0) / radius;
+    vec3 eye = (uEye - middle) * squash, along = dir * squash;
+    float along2 = dot(along, along);
+    float nearest = -dot(eye, along) / along2;
+    float half2 = nearest * nearest - (dot(eye, eye) - BLAST_REACH * BLAST_REACH) / along2;
 
     // The flash, gone in an instant
     float flashAt = dot(uBlast.xyz - uEye, dir);
@@ -215,15 +221,13 @@ void main() {
     vec3 light = mix(uBlastCore, vec3(1.0), 0.6) * flash * uBlastGlow;
 
     float left = 1.0, front = 0.0;
-    float half2 = reach * reach - aside2;
     if (half2 > 0.0) {
         float from = max(nearest - sqrt(half2), 1.0), to = min(nearest + sqrt(half2), solid);
         float stride = (to - from) / float(STEPS);
         float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
         for (int i = 0; i < STEPS && stride > 0.0 && left > 0.03; i++) {
             float at = from + (float(i) + grain) * stride;
-            vec3 q = (uEye + dir * at - middle) / radius;
-            q.y /= uBlastTall;
+            vec3 q = eye + along * at;
             vec2 fire = FireAt(q);
             if (fire.x <= 0.001) {
                 continue;

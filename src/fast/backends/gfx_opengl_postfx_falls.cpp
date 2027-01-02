@@ -318,18 +318,9 @@ void PostFxOGL::DrawPostFxFalls(int fbId, const PostFxFrame& frame, const PostFx
     SavedState saved = SaveState();
     mDevTools->BeginPass(PostFxDevTools::kFallPass);
     if (CanDrawPostFxFalls() && BindBehindFalls(*target, run)) {
-        SetPassState();
-        glBindFramebuffer(GL_FRAMEBUFFER, target->fbo);
-        glViewport(frame.viewport[0], frame.viewport[1], frame.viewport[2], frame.viewport[3]);
-        glEnable(GL_DEPTH_TEST);
-        glDepthFunc(GL_LEQUAL);
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        ColorMasks masks = SaveColorMasks();
-        glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
         // The sheet writes no depth, so what is measured to the front of the world later finds it here, and what
         // is laid over the opaque world later finds how much of that still shows
-        glColorMaski(kTranslucentDepthBuffer, GL_TRUE, GL_TRUE, GL_FALSE, GL_FALSE);
+        ColorMasks masks = BeginBlendedDraw(*target, frame, GL_SRC_ALPHA, true);
         DrawFallBatches(frame, run);
         RestoreColorMasks(masks);
     }

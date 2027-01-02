@@ -95,11 +95,13 @@ void PostFxOGL::EnsureFlameBuffers() {
     }
 }
 
-// Compiles the program and makes the buffers the first time, putting back the game's GL state they bind over
+// Compiles the programs and makes the buffers the first time, putting back the game's GL state they bind over. The
+// explosions' too, or the first would stall the game as it goes off.
 bool PostFxOGL::CanDrawPostFxFlames() {
     if (!mFlameProgram.compiled || mFlameVao == 0) {
         SavedState saved = SaveState();
         Ready(mFlameProgram);
+        Ready(mBlastProgram);
         EnsureFlameBuffers();
         RestoreState(saved);
     }
@@ -115,17 +117,7 @@ void PostFxOGL::DrawPostFxFlames(int fbId, const PostFxFrame& frame, const PostF
     const PostFxSettings& s = frame.params->settings;
     SavedState saved = SaveState();
     mDevTools->BeginPass(PostFxDevTools::kFlamePass);
-    SetPassState();
-    glBindFramebuffer(GL_FRAMEBUFFER, target->fbo);
-    glViewport(frame.viewport[0], frame.viewport[1], frame.viewport[2], frame.viewport[3]);
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LEQUAL);
-    glDepthMask(GL_FALSE);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    ColorMasks masks = SaveColorMasks();
-    glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
-    glColorMaski(kTranslucentDepthBuffer, GL_TRUE, GL_FALSE, GL_FALSE, GL_FALSE);
+    ColorMasks masks = BeginBlendedDraw(*target, frame, GL_ONE, false);
 
     Program& p = mFlameProgram;
     BindTexture(kUnitNoise, mNoise.id);
@@ -158,7 +150,8 @@ bool PostFxOGL::FlamesHeatAir(const PostFxFrame& frame) {
 // The hot air over the nearest flames (kFlameShimmer)
 void PostFxOGL::SetFlameHeatUniforms(Program& p, const PostFxFrame& frame) {
     std::vector<const PostFxFlame*> nearest;
-    for (size_t i = 0; i < frame.flames.count; i++) {
+    const size_t flames = mFlamesHeatAir ? frame.flames.count : 0; // None without Flame Heat Shimmer
+    for (size_t i = 0; i < flames; i++) {
         const PostFxFlame& flame = frame.flames.flames[i];
         if (HeatsAir(flame, frame)) {
             nearest.push_back(&flame);

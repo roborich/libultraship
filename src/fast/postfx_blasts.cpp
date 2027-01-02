@@ -51,9 +51,11 @@ void PostFxBlastTracker::BeginWorld(float step) {
 PostFxBlast PostFxBlastTracker::Follow(const PostFxBlast& blast) {
     auto known = std::find_if(mKnown.begin(), mKnown.end(), [&](const Known& k) { return k.blast.key == blast.key; });
     PostFxBlast now = blast;
-    if (known != mKnown.end()) {
-        // Within the tick the game is in. One that went back in time is another, in the same place in memory.
+    // One that went back in time is another, in the same place in memory
+    if (known != mKnown.end() && known->blast.age < blast.age + 1.5f * kTick) {
+        // Within the tick the game is in
         now.age = std::clamp(known->blast.age + (known->seen ? 0.0f : mStep), blast.age, blast.age + kTick);
+        now.seed = known->blast.seed; // The game's follows its place, which moves
     }
     for (int i = 0; i < 3; i++) {
         now.pos[i] += blast.velocity[i] * (now.age - blast.age);

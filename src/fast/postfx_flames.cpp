@@ -212,6 +212,11 @@ void PostFxFlameCapture::ForgetUnseen() {
                  mKnown.end());
 }
 
+void PostFxFlameCapture::SortNearestFirst(std::vector<Glow>& glows, const float eye[3]) {
+    std::sort(glows.begin(), glows.end(),
+              [eye](const Glow& a, const Glow& b) { return Distance(a.pos, eye) < Distance(b.pos, eye); });
+}
+
 // The points the fires that have no light of their own shine from, nearest first
 std::vector<PostFxFlameCapture::Glow> PostFxFlameCapture::FindGlows(const PostFxParams& params,
                                                                     const float eye[3]) const {
@@ -251,8 +256,7 @@ std::vector<PostFxFlameCapture::Glow> PostFxFlameCapture::FindGlows(const PostFx
             glows.push_back(glow);
         }
     }
-    std::sort(glows.begin(), glows.end(),
-              [eye](const Glow& a, const Glow& b) { return Distance(a.pos, eye) < Distance(b.pos, eye); });
+    SortNearestFirst(glows, eye);
     glows.resize(std::min(glows.size(), (size_t)kMaxFlameLights));
     return glows;
 }
@@ -316,6 +320,7 @@ void PostFxFlameCapture::BeginWorld(const PostFxParams& params, const float eye[
     EaseDepths();
     ForgetUnseen();
     FollowGlows(FindGlows(params, eye));
+    SortNearestFirst(mGlows, eye); // The last of them go without where the frame has no room for all
     for (Known& k : mKnown) {
         k.seen = false;
     }

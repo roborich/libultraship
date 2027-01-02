@@ -222,7 +222,6 @@ const char* FlameShaderDefines();
 // Explosions (gfx_opengl_postfx_blasts.cpp)
 const char* BlastVs();
 const char* BlastFs();
-const char* BlastShaderDefines();
 const char* FogFs();
 // How much lights of a room stand out where the scene's own light is dim
 float PointGain(const PostFxParams& params);

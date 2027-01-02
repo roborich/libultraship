@@ -89,6 +89,7 @@ class PostFxFlameCapture {
     void ForgetUnseen();
     std::vector<Glow> FindGlows(const PostFxParams& params, const float eye[3]) const;
     void FollowGlows(const std::vector<Glow>& found);
+    static void SortNearestFirst(std::vector<Glow>& glows, const float eye[3]);
 
     bool mOn = false;
     std::string_view mTexture;

@@ -225,6 +225,8 @@ class PostFxOGL final : public PostFxBackend {
     };
     static ColorMasks SaveColorMasks();
     static void RestoreColorMasks(const ColorMasks& m);
+    static ColorMasks BeginBlendedDraw(const FramebufferOGL& target, const PostFxFrame& frame, GLenum sourceFactor,
+                                       bool writesShown);
 
     static SavedState SaveState();
     static void RestoreState(const SavedState& s);
@@ -595,10 +597,10 @@ class PostFxOGL final : public PostFxBackend {
     float mCloudDetailOffset[2] = {};
     float mCloudMovedAt = -1.0f;
     // How far the waves have moved, in seconds at their natural pace, and when they were last moved
-    float mLavaClock = 0.0f;
     float mWaveClock = 0.0f;
     float mWavesMovedAt = -1.0f;
-    float mFallClock = 0.0f; // ...and the falls
+    float mFallClock = 0.0f; // ...and the falls, lava and flames
+    float mLavaClock = 0.0f;
     float mFlameClock = 0.0f;
     // How far off each of the Sky Dome's rings pretends to be, far to near, in world units: a ring's elevation and how
     // fast the wind turns it around the sky both follow from it

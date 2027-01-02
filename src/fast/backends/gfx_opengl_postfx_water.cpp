@@ -264,6 +264,24 @@ void PostFxOGL::RestoreColorMasks(const ColorMasks& m) {
                  m.translucentDepth[3]);
 }
 
+// Blends over what the game drew so far, tested against its depth but writing none. writesShown: also to the
+// translucent depth target's g, how much of what lies behind still shows. Returns the masks to put back.
+PostFxOGL::ColorMasks PostFxOGL::BeginBlendedDraw(const FramebufferOGL& target, const PostFxFrame& frame,
+                                                  GLenum sourceFactor, bool writesShown) {
+    SetPassState();
+    glBindFramebuffer(GL_FRAMEBUFFER, target.fbo);
+    glViewport(frame.viewport[0], frame.viewport[1], frame.viewport[2], frame.viewport[3]);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LEQUAL);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_BLEND);
+    glBlendFunc(sourceFactor, GL_ONE_MINUS_SRC_ALPHA);
+    ColorMasks masks = SaveColorMasks();
+    glColorMaski(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+    glColorMaski(kTranslucentDepthBuffer, GL_TRUE, writesShown ? GL_TRUE : GL_FALSE, GL_FALSE, GL_FALSE);
+    return masks;
+}
+
 // Whether all of a run's triangles lie to one side of the view: past one of the clip volume's sides, or behind the eye
 // (w <= 0, which holds whatever the depth range). Corners lie stride floats apart.
 bool PostFxOutOfView(const PostFxFrame& frame, const float* firstWorld, size_t stride, size_t vertCount) {
