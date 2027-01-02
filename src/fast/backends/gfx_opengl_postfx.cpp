@@ -293,6 +293,8 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uOpaqueImage", kUnitOpaqueImage },
     { "uRunningWater", kUnitRunningWater },
     { "uFallMist", kUnitFallMist },
+    { "uFireHalf", kUnitBlastHalf },
+    { "uFireHalfDepth", kUnitBlastHalfDepth },
     { "uFootprints", kUnitFootprints },
     { "uFootprintShade", kUnitFootprintShade },
     { "uWaterTex0", kUnitWaterTex0 },
@@ -902,7 +904,8 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mShimmerFinalProgram{ "final_shimmer", PostFxShaders::kFullscreenVs, ShimmerFinalFs(), kCore | kOutput },
       mLavaEmbersProgram{ "lava_embers", LavaEmbersVs(), LavaEmbersFs(), kCore, LavaShaderDefines() },
       mFlameProgram{ "flame", FlameVs(), FlameFs(), kCore, FlameShaderDefines() },
-      mBlastProgram{ "blast", BlastVs(), BlastFs(), kCore }, // Keeps the list below on lines of its own
+      mBlastProgram{ "blast", BlastVs(), BlastFs(), kCore, BlastShaderDefines() },
+      mBlastHalfProgram{ "blast", BlastVs(), BlastFs(), kCore, BlastHalfShaderDefines() }, // Keeps the list below apart
       mPrograms{ &mShadowProgram,
                  &mShadowCutoutProgram,
                  &mShadowKeepProgram,
@@ -959,7 +962,8 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                  &mShimmerFinalProgram,
                  &mLavaEmbersProgram,
                  &mFlameProgram,
-                 &mBlastProgram },
+                 &mBlastProgram,
+                 &mBlastHalfProgram },
       mStartTime(std::chrono::steady_clock::now()), mDevTools(std::make_unique<PostFxDevTools>()) {
     static_assert(kUnitCount <= 27, "SavedState::boundTextures holds 27 units");
 }
@@ -1497,7 +1501,8 @@ void PostFxOGL::ReleaseIdleTargets() {
                        &mCornerMap,   &mMossClumpMap, &mLeafClaims,      &mLeafKeep,
                        &mOpaqueCopy,  &mGraded,       &mAntiAliased,     &mStir[0],
                        &mStir[1],     &mStirWork,     &mStirPressure[0], &mStirPressure[1],
-                       &mFrontDepth,  &mSplitOff,     &mWaterBehind,     &mPressed }) {
+                       &mFrontDepth,  &mSplitOff,     &mWaterBehind,     &mPressed,
+                       &mBlastHalf }) {
         release(*t);
     }
     for (Target& t : mBloomChain) {

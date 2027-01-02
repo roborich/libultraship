@@ -117,6 +117,9 @@ flat in float vSparkDepth;
 uniform sampler2D uOpaqueDepth;
 uniform float uSoftOn; // uOpaqueDepth holds the opaque world
 uniform float uFogOn;
+uniform float uFireHalfOn; // The fire is in these two, drawn with HALF_FIRE
+uniform sampler2D uFireHalf;
+uniform sampler2D uFireHalfDepth;
 
 layout(location = 0) out vec4 fragColor;
 #ifdef FRONT_DEPTH_OUT
@@ -190,8 +193,47 @@ void Write(vec3 light, float hides, float depth, vec3 at) {
 #endif
 }
 
+// How far off what hides the fire lies. Past all of the fire it doesn't matter.
+float SolidDepth(vec2 fragCoord, float behind) {
+    float past = length(FireMiddle() - uEye) + FireRadius() * BLAST_REACH * uBlastTall;
+    return behind < 1.0 ? min(LinearDepth(fragCoord, behind), past) : past;
+}
+
+// The fire from half resolution, cut off sharply by what lies before it. Averages 2 by 2 texels wherever it reads, in
+// which every grain HALF_FIRE starts its steps with lies once.
+void WriteFireHalf(ivec2 pixel, float behind) {
+    float z = SolidDepth(gl_FragCoord.xy, behind);
+    vec2 at = vec2(pixel) * 0.5 - 0.5, t = fract(at);
+    ivec2 base = ivec2(floor(at)), last = textureSize(uFireHalf, 0) - 1;
+    vec3 across = vec3(1.0 - t.x, 1.0, t.x) * 0.5, up = vec3(1.0 - t.y, 1.0, t.y) * 0.5;
+    vec4 fire = vec4(0.0);
+    float total = 0.0, front = 65504.0;
+    for (int y = 0; y < 3; y++) {
+        for (int x = 0; x < 3; x++) {
+            ivec2 q = clamp(base + ivec2(x, y), ivec2(0), last);
+            vec2 depths = texelFetch(uFireHalfDepth, q, 0).rg; // Its front, and what hides it
+            float weight = across[x] * up[y] * exp(-abs(depths.y - z) / max(z * 0.03, 1.0)) + 1e-5;
+            fire += texelFetch(uFireHalf, q, 0) * weight;
+            total += weight;
+            front = min(front, depths.x);
+        }
+    }
+    fire /= total;
+    if (max(fire.a, max(fire.r, fire.g)) < 0.004) {
+        discard;
+    }
+    fragColor = fire;
+#ifdef FRONT_DEPTH_OUT
+    outFrontDepth = vec4(fire.a > 0.3 ? front : 65504.0, 1.0, 0.0, 1.0);
+#endif
+}
+
 void main() {
     ivec2 pixel = ivec2(gl_FragCoord.xy);
+#ifdef HALF_FIRE
+    pixel = min(pixel * 2, ivec2(uTexSize) - 1);
+#endif
+    vec2 fragCoord = vec2(pixel) + 0.5;
     float behind = uSoftOn > 0.5 ? texelFetch(uOpaqueDepth, pixel, 0).r : 1.0;
     if (vSpark.r >= 0.0) {
         if (behind < 1.0 && LinearDepth(gl_FragCoord.xy, behind) < vSparkDepth) {
@@ -202,10 +244,15 @@ void main() {
         return;
     }
 
+    if (uFireHalfOn > 0.5) {
+        WriteFireHalf(pixel, behind);
+        return;
+    }
+
     vec3 middle = FireMiddle();
     float radius = FireRadius();
-    vec3 dir = normalize(Unproject(gl_FragCoord.xy, 0.5) - uEye);
-    float solid = behind < 1.0 ? length(Unproject(gl_FragCoord.xy, behind) - uEye) : 1e9;
+    vec3 dir = normalize(Unproject(fragCoord, 0.5) - uEye);
+    float solid = behind < 1.0 ? length(Unproject(fragCoord, behind) - uEye) : 1e9;
     // The ray in radii from its middle, where a tall one is round too
     vec3 squash = vec3(1.0, 1.0 / uBlastTall, 1.0) / radius;
     vec3 eye = (uEye - middle) * squash, along = dir * squash;
@@ -224,7 +271,12 @@ void main() {
     if (half2 > 0.0) {
         float from = max(nearest - sqrt(half2), 1.0), to = min(nearest + sqrt(half2), solid);
         float stride = (to - from) / float(STEPS);
+#ifdef HALF_FIRE
+        ivec2 odd = ivec2(gl_FragCoord.xy) & 1;
+        float grain = (float((odd.x ^ odd.y) * 2 + odd.y) + 0.5) * 0.25;
+#else
         float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+#endif
         for (int i = 0; i < STEPS && stride > 0.0 && left > 0.03; i++) {
             float at = from + (float(i) + grain) * stride;
             vec3 q = eye + along * at;
@@ -244,11 +296,16 @@ void main() {
         }
     }
     float hides = 1.0 - left;
+#ifndef HALF_FIRE
     if (hides < 0.004 && flash < 0.004) {
         discard;
     }
+#endif
     vec3 seen = uEye + dir * (front > 0.0 ? front : max(nearest, 1.0));
     Write(light, hides, (uViewProj * vec4(seen, 1.0)).w, seen);
+#ifdef HALF_FIRE
+    outFrontDepth.g = SolidDepth(fragCoord, behind);
+#endif
 }
 )";
 

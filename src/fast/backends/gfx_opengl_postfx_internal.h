@@ -141,6 +141,9 @@ enum PostFxTextureUnit {
     kUnitLavaShore = kUnitKept,
     kUnitLavaCells = kUnitBloom,
     kUnitLavaChips = kUnitFog,
+    // A large explosion's fire, drawn at half resolution, and its depth
+    kUnitBlastHalf = kUnitFog,
+    kUnitBlastHalfDepth = kUnitBloom,
 };
 
 // The draw buffer, and fragment output, the game shader writes the translucent world's view depth to
@@ -222,6 +225,8 @@ const char* FlameShaderDefines();
 // Explosions (gfx_opengl_postfx_blasts.cpp)
 const char* BlastVs();
 const char* BlastFs();
+const char* BlastShaderDefines();
+const char* BlastHalfShaderDefines();
 const char* FogFs();
 // How much lights of a room stand out where the scene's own light is dim
 float PointGain(const PostFxParams& params);

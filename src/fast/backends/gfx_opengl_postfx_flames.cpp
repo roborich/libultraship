@@ -102,6 +102,7 @@ bool PostFxOGL::CanDrawPostFxFlames() {
         SavedState saved = SaveState();
         Ready(mFlameProgram);
         Ready(mBlastProgram);
+        Ready(mBlastHalfProgram);
         EnsureFlameBuffers();
         RestoreState(saved);
     }
