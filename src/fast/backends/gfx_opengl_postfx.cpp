@@ -211,11 +211,7 @@ const char* FallMistFs() {
 const char* FallShaderDefines() {
     static const std::string defines = "#define PUFFS " + std::to_string(kFallPuffs) + "\n#define SIDE_PUFFS " +
                                        std::to_string(kFallSidePuffs) + "\n#define ALL_PUFFS " +
-                                       std::to_string(kFallAllPuffs) + "\n"
-#ifndef USE_OPENGLES
-                                       + "#define FRONT_DEPTH_OUT " + std::to_string(kTranslucentDepthBuffer) + "\n"
-#endif
-        ;
+                                       std::to_string(kFallAllPuffs) + "\n" + FrontDepthShaderDefines();
     return defines.c_str();
 }
 
@@ -293,8 +289,6 @@ constexpr SamplerUnit kSamplerUnits[] = {
     { "uOpaqueImage", kUnitOpaqueImage },
     { "uRunningWater", kUnitRunningWater },
     { "uFallMist", kUnitFallMist },
-    { "uFireHalf", kUnitBlastHalf },
-    { "uFireHalfDepth", kUnitBlastHalfDepth },
     { "uFootprints", kUnitFootprints },
     { "uFootprintShade", kUnitFootprintShade },
     { "uWaterTex0", kUnitWaterTex0 },
@@ -903,9 +897,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mLavaProgram{ "lava", PostFxShaders::kFullscreenVs, LavaFs(), kCore | kGBuffer, LavaShaderDefines() },
       mShimmerFinalProgram{ "final_shimmer", PostFxShaders::kFullscreenVs, ShimmerFinalFs(), kCore | kOutput },
       mLavaEmbersProgram{ "lava_embers", LavaEmbersVs(), LavaEmbersFs(), kCore, LavaShaderDefines() },
-      mFlameProgram{ "flame", FlameVs(), FlameFs(), kCore, FlameShaderDefines() },
-      mBlastProgram{ "blast", BlastVs(), BlastFs(), kCore, BlastShaderDefines() },
-      mBlastHalfProgram{ "blast", BlastVs(), BlastFs(), kCore, BlastHalfShaderDefines() }, // Keeps the list below apart
+      mFlameProgram{ "flame", FlameVs(), FlameFs(), kCore, FlameShaderDefines() }, // Keeps the list below apart
       mPrograms{ &mShadowProgram,
                  &mShadowCutoutProgram,
                  &mShadowKeepProgram,
@@ -961,9 +953,7 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                  &mLavaProgram,
                  &mShimmerFinalProgram,
                  &mLavaEmbersProgram,
-                 &mFlameProgram,
-                 &mBlastProgram,
-                 &mBlastHalfProgram },
+                 &mFlameProgram },
       mStartTime(std::chrono::steady_clock::now()), mDevTools(std::make_unique<PostFxDevTools>()) {
     static_assert(kUnitCount <= 27, "SavedState::boundTextures holds 27 units");
 }
@@ -1501,8 +1491,7 @@ void PostFxOGL::ReleaseIdleTargets() {
                        &mCornerMap,   &mMossClumpMap, &mLeafClaims,      &mLeafKeep,
                        &mOpaqueCopy,  &mGraded,       &mAntiAliased,     &mStir[0],
                        &mStir[1],     &mStirWork,     &mStirPressure[0], &mStirPressure[1],
-                       &mFrontDepth,  &mSplitOff,     &mWaterBehind,     &mPressed,
-                       &mBlastHalf }) {
+                       &mFrontDepth,  &mSplitOff,     &mWaterBehind,     &mPressed }) {
         release(*t);
     }
     for (Target& t : mBloomChain) {

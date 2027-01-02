@@ -68,7 +68,6 @@ class PostFxOGL final : public PostFxBackend {
     bool CanDrawPostFxFalls() override;
     void DrawPostFxFlames(int fbId, const PostFxFrame& frame, const PostFxFlameRun& run) override;
     bool CanDrawPostFxFlames() override;
-    void DrawPostFxBlast(int fbId, const PostFxFrame& frame, const PostFxBlast& blast) override;
     // Where the waterfalls nearest the eye land, nearest first
     struct FallImpacts {
         const PostFxFallImpact* nearest[kPostFxMaxFallImpacts];
@@ -274,9 +273,6 @@ class PostFxOGL final : public PostFxBackend {
     bool EnsureTranslucentDepth(int width, int height, uint32_t samples, bool withShown);
     void AttachTranslucentDepth(bool attach);
     void KeepTranslucentDepthBlend();
-    // Explosions, in gfx_opengl_postfx_blasts.cpp
-    void SetBlastUniforms(Program& p, const PostFxFrame& frame, const PostFxBlast& blast);
-    bool DrawBlastHalf(const PostFxFrame& frame, const PostFxBlast& blast);
     void DestroyTranslucentDepth();
     void MergeFrontDepth(const PostFxFrame& frame);
     GLuint FrontDepth() const;
@@ -589,9 +585,7 @@ class PostFxOGL final : public PostFxBackend {
     Program mShimmerFinalProgram;
     Program mLavaEmbersProgram;
     Program mFlameProgram;
-    Program mBlastProgram;
-    Program mBlastHalfProgram; // Its fire alone, into mBlastHalf
-    std::array<Program*, 58> mPrograms;
+    std::array<Program*, 56> mPrograms;
 
     GLuint mVao = 0;
     Texture mNoise;
@@ -638,7 +632,6 @@ class PostFxOGL final : public PostFxBackend {
     bool mCausticsHanded = false;
     bool mFloatLight = false;                 // The game framebuffer holds this frame's lit world, unclipped
     Target mFallMist;                         // Half resolution: the mist where waterfalls land, premultiplied
-    Target mBlastHalf;                        // Half resolution: a large explosion's fire, premultiplied, and its depth
     Target mPressed;                          // How this frame's footprints tilt and shade the ground (kFootprintFs)
     std::vector<PostFxFootprint> mFootprints; // Those in view
     bool mFootprintsValid = false;            // mPressed holds them

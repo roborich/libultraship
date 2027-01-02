@@ -215,26 +215,28 @@ vec3 BlueFoot(float heat, float y) {
     return vec3(0.02, 0.09, 0.3) * warm * smoothstep(0.02, 0.4, heat) * (1.0 - smoothstep(0.0, 0.16, y));
 }
 
-// Share of it that shows in front of what is close behind it
-float Soft() {
-    if (uSoftOn < 0.5) {
-        return 1.0;
-    }
-    float behind = LinearDepth(gl_FragCoord.xy, texelFetch(uOpaqueDepth, ivec2(gl_FragCoord.xy), 0).r);
-    return smoothstep(0.0, SOFT_DEPTH, behind - 1.0 / gl_FragCoord.w);
+// How far off the opaque world behind it lies
+float DepthBehind() {
+    return uSoftOn > 0.5 ? LinearDepth(gl_FragCoord.xy, texelFetch(uOpaqueDepth, ivec2(gl_FragCoord.xy), 0).r) : 65504.0;
 }
 
-void WriteFlame(vec3 light, float hides) {
+// The air is measured as far as the flame where it hides what is behind, and on to that where it is thin. In between
+// it is measured to between the two, or the glow of the air would end in an outline inside the flame.
+float AirDepth(float hides, float behind) {
+    return 1.0 / mix(1.0 / max(behind, 1.0), gl_FragCoord.w, smoothstep(0.1, 0.8, hides));
+}
+
+void WriteFlame(vec3 light, float hides, float behind) {
     light = uFogOn > 0.5 ? mix(light, uFogColor * hides, FogFactor(vWorld)) : light;
     fragColor = vec4(light, hides);
 #ifdef FRONT_DEPTH_OUT
-    outFrontDepth = vec4(hides > 0.3 ? 1.0 / gl_FragCoord.w : 65504.0, 1.0, 0.0, 1.0);
+    outFrontDepth = vec4(hides > 0.1 ? AirDepth(hides, behind) : 65504.0, 1.0, 0.0, 1.0);
 #endif
 }
 
 void main() {
     if (vEmber.r >= 0.0) {
-        WriteFlame(vEmber * (exp(-4.0 * dot(vAt, vAt)) * uFlameGlow), 0.0);
+        WriteFlame(vEmber * (exp(-4.0 * dot(vAt, vAt)) * uFlameGlow), 0.0, 0.0);
         return;
     }
     float time = uFlameTime * vSeedAlpha.w, seed = vSeedAlpha.x;
@@ -244,9 +246,10 @@ void main() {
     }
     // Thin and clear just over what burns, where little of it glows yet
     heat *= mix(0.62, 1.0, smoothstep(0.0, 0.26, vAt.y));
-    float shown = vSeedAlpha.y * Soft();
+    float behind = DepthBehind();
+    float shown = vSeedAlpha.y * smoothstep(0.0, SOFT_DEPTH, behind - 1.0 / gl_FragCoord.w);
     vec3 light = (FlameColor(heat) * uFlameGlow + BlueFoot(heat, vAt.y)) * shown;
-    WriteFlame(light, smoothstep(0.03, 0.8, heat) * 0.86 * shown);
+    WriteFlame(light, smoothstep(0.03, 0.8, heat) * 0.86 * shown, behind);
 }
 )";
 

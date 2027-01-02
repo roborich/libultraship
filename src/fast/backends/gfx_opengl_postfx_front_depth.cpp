@@ -6,6 +6,7 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <string>
 
 // The front depth: the game draws some surfaces that hide what is behind them (tree cards) in its translucent world,
 // without writing depth, so the scene's depth holds what lies behind them. While the translucent world draws, the
@@ -22,6 +23,16 @@ namespace {
 constexpr GLfloat kNoFrontSurface = 65504.0f;
 
 } // namespace
+
+// Lets a shader drawn in the translucent world write its view depth there, as the game's does
+const char* FrontDepthShaderDefines() {
+#ifndef USE_OPENGLES
+    static const std::string defines = "#define FRONT_DEPTH_OUT " + std::to_string(kTranslucentDepthBuffer) + "\n";
+    return defines.c_str();
+#else
+    return "";
+#endif
+}
 
 #ifndef USE_OPENGLES
 // True when the target was rebuilt. Only the texture drawn into is made: the multisampled one with MSAA, which the

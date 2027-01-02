@@ -75,7 +75,8 @@ const char* FlameShimmer() {
 }
 
 const char* FlameShaderDefines() {
-    static const std::string defines = "#define FLAME_EMBERS " + std::to_string(kEmbers) + "\n";
+    static const std::string defines =
+        "#define FLAME_EMBERS " + std::to_string(kEmbers) + "\n" + FrontDepthShaderDefines();
     return defines.c_str();
 }
 
@@ -95,14 +96,11 @@ void PostFxOGL::EnsureFlameBuffers() {
     }
 }
 
-// Compiles the programs and makes the buffers the first time, putting back the game's GL state they bind over. The
-// explosions' too, or the first would stall the game as it goes off.
+// Compiles the program and makes the buffers the first time, putting back the game's GL state they bind over
 bool PostFxOGL::CanDrawPostFxFlames() {
     if (!mFlameProgram.compiled || mFlameVao == 0) {
         SavedState saved = SaveState();
         Ready(mFlameProgram);
-        Ready(mBlastProgram);
-        Ready(mBlastHalfProgram);
         EnsureFlameBuffers();
         RestoreState(saved);
     }

@@ -8,7 +8,6 @@
 #include "fast/material_maps.h"
 #include "fast/postfx_capture.h"
 #include "fast/postfx_falls.h"
-#include "fast/postfx_blasts.h"
 #include "fast/postfx_flames.h"
 #include "fast/postfx_point_shadows.h"
 #include "fast/postfx_flowers.h"
@@ -238,7 +237,6 @@ class InterpreterPostFx {
     void DrawFalls();
     bool TakeFlame(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3);
     void DrawFlames();
-    void DrawBlast(const PostFxBlast& blast);
     bool DrawsFallTexture() const;
     void TexelsOf(const LoadedVertex& v, float out[2]) const;
     bool LoadedTexturesGrow(uint8_t plants) const;
@@ -284,7 +282,6 @@ class InterpreterPostFx {
     PostFxDrawState mWaterRunState; // ...and the fog and viewport the run was drawn with
     PostFxFallCapture mFalls;
     PostFxFlameCapture mFlames;
-    PostFxBlastTracker mBlasts;
     PostFxPointShadowPicker mPointShadows;
     PostFxDrawState mFlameState;                // ...and the flames held back
     PostFxDrawState mFallState;                 // The fog and viewport the falls held back were drawn with

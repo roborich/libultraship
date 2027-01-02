@@ -29,8 +29,6 @@ class PostFxBackend {
     virtual void DrawPostFxFlames(int fbId, const PostFxFrame& frame, const PostFxFlameRun& run) = 0;
     // Whether DrawPostFxFlames can draw, so the game's flames may be left to it
     virtual bool CanDrawPostFxFlames() = 0;
-    // Draws an explosion over what the game drew so far
-    virtual void DrawPostFxBlast(int fbId, const PostFxFrame& frame, const PostFxBlast& blast) = 0;
     // Extra render targets the opaque world draws lit models' normals and texture packs' material maps into, read by
     // the post-fx stages. The material map targets are only drawn when materialMaps is set, and the one actors' motion
     // is drawn into only when motion is. parallaxDepth is how deep normal map heights cut into surfaces, in texture
