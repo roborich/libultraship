@@ -223,6 +223,10 @@ void InterpreterPostFx::Run(int stage, const void* data) {
         mActorWater = stage == POSTFX_STAGE_ACTOR_WATER_BEGIN;
         return;
     }
+    if (stage == POSTFX_STAGE_BLAST) {
+        DrawBlast(*(const PostFxBlast*)data);
+        return;
+    }
     mActorWater = false;
     const PostFxParams* params = (const PostFxParams*)data;
     if (!mCaps.effects || params == nullptr) {
@@ -366,6 +370,7 @@ void InterpreterPostFx::ChoosePointShadows(const PostFxParams& params, const flo
     PostFxPointLight lights[POSTFX_MAX_POINT_LIGHTS];
     int count = std::clamp(params.numPointLights, 0, POSTFX_MAX_POINT_LIGHTS);
     std::copy(params.pointLights, params.pointLights + count, lights);
+    mBlasts.AddLights(lights, count);
     mFlames.AddLights(lights, count);
     mPointShadows.BeginWorld(lights, count, eye, params.playerPos, mFlames.Step());
 }
@@ -385,6 +390,7 @@ void InterpreterPostFx::BeginWorld(const PostFxParams* params) {
     mWater.BeginWorld(*params, eye, mCaps.effects && mBackend->CanDrawPostFxWater());
     mFalls.BeginWorld(*params, eye, mCaps.effects && PostFxWantsFalls(*params) && mBackend->CanDrawPostFxFalls());
     mFlames.BeginWorld(*params, eye, mCaps.effects && PostFxWantsFlames(*params) && mBackend->CanDrawPostFxFlames());
+    mBlasts.BeginWorld(mFlames.Step());
     ChoosePointShadows(*params, eye);
     mWorldParams = params;
     mGameFog = GameFogShows(*params);
@@ -516,6 +522,7 @@ bool InterpreterPostFx::BuildFrame(int stage, const PostFxParams* params, const 
     frame.flames = mFlames.Seen();
     frame.flowers = mFlowers.Atlas();
     PostFxInterpolatePointLights(frame, *params, mGfx.mInterpolationT);
+    mBlasts.AddLights(frame.pointLights, frame.numPointLights);
     mFlames.AddLights(frame.pointLights, frame.numPointLights);
     mPointShadows.Mark(frame.pointLights, frame.numPointLights);
     PostFxInterpolateBeams(frame, *params, mGfx.mInterpolationT);
@@ -722,6 +729,18 @@ void InterpreterPostFx::DrawFlames() {
         mBackend->DrawPostFxFlames(GameFb(), frame, mFlames.Run());
     }
     mFlames.ClearRun();
+}
+
+void InterpreterPostFx::DrawBlast(const PostFxBlast& blast) {
+    if (mWorldParams == nullptr) {
+        return;
+    }
+    mGfx.Flush();
+    DrawHeldWater();
+    PostFxFrame frame{};
+    if (BuildFrame(POSTFX_STAGE_WORLD_END, mWorldParams, CurrentDrawState(), frame)) {
+        mBackend->DrawPostFxBlast(GameFb(), frame, mBlasts.Follow(blast));
+    }
 }
 
 void InterpreterPostFx::AddWater(const PostFxTriangle& tri, const bool usedTextures[2],

@@ -99,6 +99,17 @@ float LatticeNoise(vec2 p) {
     f = f * f * (3.0 - 2.0 * f);
     return textureLod(uNoiseTex, (i + f + 0.5) / NOISE_SIZE, 0.0).r;
 }
+
+// LatticeNoise with height: slices of it, each far from the last on the texture
+float LatticeNoise3(vec3 p) {
+    const vec2 SLICE = vec2(37.0, 17.0);
+    float i = floor(p.y);
+    float f = p.y - i;
+    f = f * f * (3.0 - 2.0 * f);
+    // Wrapped, as the texture is, so that the slices never lie too far along it to tell apart
+    vec2 at = p.xz + mod(SLICE * i, 256.0);
+    return mix(LatticeNoise(at), LatticeNoise(at + SLICE), f);
+}
 )";
 
 // What the ground cover lies on and how the air moves it, for the fog pass. Needs kFloors, kAir and
@@ -415,17 +426,6 @@ const int COVER_STEPS = 10;
 // ground. Like a small cloud, a bank instead looks no thicker than it does from this steep a look (the sine of the
 // angle between the ray and the ground), however shallow the look across it.
 const float COVER_SHALLOWEST = 0.35;
-
-// LatticeNoise with height: slices of it, each far from the last on the texture
-float LatticeNoise3(vec3 p) {
-    const vec2 SLICE = vec2(37.0, 17.0);
-    float i = floor(p.y);
-    float f = p.y - i;
-    f = f * f * (3.0 - 2.0 * f);
-    // Wrapped, as the texture is, so that the slices never lie too far along it to tell apart
-    vec2 at = p.xz + mod(SLICE * i, 256.0);
-    return mix(LatticeNoise(at), LatticeNoise(at + SLICE), f);
-}
 
 // How much lower ground at p lies than the land around it, as a rise in the cover's pattern. The land around is the
 // highest floors', so ground under a higher floor, as under a balcony, has none.

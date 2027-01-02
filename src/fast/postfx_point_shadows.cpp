@@ -81,12 +81,18 @@ void PostFxPointShadowPicker::BeginWorld(const PostFxPointLight* lights, int cou
     mPlaces.erase(
         std::remove_if(mPlaces.begin(), mPlaces.end(), [](const Place& p) { return !p.wanted && p.shown <= 0.0f; }),
         mPlaces.end());
-    // A scene's first lights cast theirs at once
-    const float first = mPlaces.empty() ? 1.0f : 0.0f;
+    // A scene's first lights cast theirs at once, and so does a sudden one, which blinds too much to show another's go
+    const bool first = mPlaces.empty();
     for (const auto& [weight, i] : ranked) {
-        if (mPlaces.size() < POSTFX_MAX_POINT_SHADOWS && PlaceOf(i) < 0) {
+        if (PlaceOf(i) >= 0) {
+            continue;
+        }
+        if (lights[i].sudden && mPlaces.size() == POSTFX_MAX_POINT_SHADOWS) {
+            mPlaces.erase(std::find_if(mPlaces.begin(), mPlaces.end(), [](const Place& p) { return !p.wanted; }));
+        }
+        if (mPlaces.size() < POSTFX_MAX_POINT_SHADOWS) {
             const float* pos = lights[i].pos;
-            mPlaces.push_back({ i, { pos[0], pos[1], pos[2] }, first, true });
+            mPlaces.push_back({ i, { pos[0], pos[1], pos[2] }, first || lights[i].sudden ? 1.0f : 0.0f, true });
         }
     }
 }

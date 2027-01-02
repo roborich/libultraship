@@ -22,6 +22,8 @@
 // box's surface are water, even opaque ones
 #define POSTFX_STAGE_ACTOR_WATER_BEGIN 10
 #define POSTFX_STAGE_ACTOR_WATER_END 11
+// Where an explosion draws, among the translucent world: params is a PostFxBlast
+#define POSTFX_STAGE_BLAST 12
 
 #define POSTFX_MAX_WATER_PLANES 16
 #define POSTFX_MAX_POINT_LIGHTS 16
@@ -102,7 +104,27 @@ typedef struct PostFxPointLight {
     float lampRadius; // World units around it within which bright surfaces glow, as the lamp it shines from; 0 for none
     float shadowNear; // Its own pointShadowNear, 0 for the setting's
     uint8_t ofFlame;  // It may be a flame's own, so flames burning within it add no light
+    uint8_t sudden;   // It goes on at once, and so do its shadows
 } PostFxPointLight;
+
+// An explosion, or the puff of flame an enemy dies in
+typedef struct PostFxBlast {
+    const void* key;   // Tells it from others
+    float pos[3];      // Where it went off
+    float velocity[3]; // World units a second
+    float radius;      // World units its fire reaches
+    float age;         // Seconds since it went off, as of this game tick
+    float life;        // Seconds it lasts
+    float seed;        // Tells its billows from others'
+    float core[3];     // Its color where it is hottest, and along its edges
+    float edge[3];
+    float smoke;      // How much of it turns to smoke, 0 to 1
+    float sparks;     // Share of the sparks it may throw, 0 to 1
+    float rise;       // How fast it rises, 1 as an explosion does
+    float tall;       // Its height as a share of its width
+    float light;      // How brightly it lights what is around it, 0 for not at all
+    float lightRange; // How many times its light's radius it reaches
+} PostFxBlast;
 
 // One of the two directional lights the game lights a scene's actors with
 typedef struct PostFxRoomLight {

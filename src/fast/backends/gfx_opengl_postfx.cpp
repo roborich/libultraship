@@ -901,7 +901,8 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mLavaProgram{ "lava", PostFxShaders::kFullscreenVs, LavaFs(), kCore | kGBuffer, LavaShaderDefines() },
       mShimmerFinalProgram{ "final_shimmer", PostFxShaders::kFullscreenVs, ShimmerFinalFs(), kCore | kOutput },
       mLavaEmbersProgram{ "lava_embers", LavaEmbersVs(), LavaEmbersFs(), kCore, LavaShaderDefines() },
-      mFlameProgram{ "flame", FlameVs(), FlameFs(), kCore, FlameShaderDefines() }, mPrograms{ &mShadowProgram,
+      mFlameProgram{ "flame", FlameVs(), FlameFs(), kCore, FlameShaderDefines() },
+      mBlastProgram{ "blast", BlastVs(), BlastFs(), kCore, BlastShaderDefines() }, mPrograms{ &mShadowProgram,
                                                                                               &mShadowCutoutProgram,
                                                                                               &mShadowKeepProgram,
                                                                                               &mShadowCutoutKeepProgram,
@@ -956,7 +957,8 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
                                                                                               &mLavaProgram,
                                                                                               &mShimmerFinalProgram,
                                                                                               &mLavaEmbersProgram,
-                                                                                              &mFlameProgram },
+                                                                                              &mFlameProgram,
+                                                                                              &mBlastProgram },
       mStartTime(std::chrono::steady_clock::now()), mDevTools(std::make_unique<PostFxDevTools>()) {
     static_assert(kUnitCount <= 27, "SavedState::boundTextures holds 27 units");
 }

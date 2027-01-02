@@ -68,6 +68,7 @@ class PostFxOGL final : public PostFxBackend {
     bool CanDrawPostFxFalls() override;
     void DrawPostFxFlames(int fbId, const PostFxFrame& frame, const PostFxFlameRun& run) override;
     bool CanDrawPostFxFlames() override;
+    void DrawPostFxBlast(int fbId, const PostFxFrame& frame, const PostFxBlast& blast) override;
     // Where the waterfalls nearest the eye land, nearest first
     struct FallImpacts {
         const PostFxFallImpact* nearest[kPostFxMaxFallImpacts];
@@ -583,7 +584,8 @@ class PostFxOGL final : public PostFxBackend {
     Program mShimmerFinalProgram;
     Program mLavaEmbersProgram;
     Program mFlameProgram;
-    std::array<Program*, 56> mPrograms;
+    Program mBlastProgram;
+    std::array<Program*, 57> mPrograms;
 
     GLuint mVao = 0;
     Texture mNoise;
