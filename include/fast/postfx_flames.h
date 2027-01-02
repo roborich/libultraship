@@ -55,7 +55,11 @@ class PostFxFlameCapture {
         return { mSeen.data(), mSeen.size() };
     }
     // Adds the light of the flames last seen to the frame's, where none of its own lights shines from them
-    void AddLights(PostFxFrame& frame) const;
+    void AddLights(PostFxPointLight lights[POSTFX_MAX_POINT_LIGHTS], int& count) const;
+    // Seconds since the world before this one
+    float Step() const {
+        return mStep;
+    }
 
   private:
     // A flame from one world to the next
@@ -63,17 +67,18 @@ class PostFxFlameCapture {
         PostFxFlame flame;
         float depth = 1.0f; // PostFxFlame::depth, eased
         float velocity[3];  // World units a second, eased
-        float lit;          // Share of its light that shows, which eases in and out as it comes and goes
+        float unseen;       // Seconds since a world last drew it
         bool seen;          // This world has drawn it
     };
-    // Flames burning close together, which share a light
-    struct Cluster {
+    // A point a fire's light shines from
+    struct Glow {
         float pos[3];
         float color[3];
-        float size;
-        float lit;
+        float size; // The height of its tallest flame
         float seed;
-        float weight;
+        float spread;     // 1 for a fire that shines from a few points, 0 from one alone, eased between
+        float shadowNear; // PostFxPointLight::shadowNear
+        float lit;        // Share of it that shows, which eases in and out as it comes and goes
     };
 
     Known& Recognize(const PostFxFlame& flame);
@@ -81,8 +86,9 @@ class PostFxFlameCapture {
     void Lean(const Known& known, PostFxFlame& flame) const;
     void AdvanceClock();
     void EaseDepths();
-    void EaseLights(const PostFxParams& params);
-    void FindClusters(const float eye[3]);
+    void ForgetUnseen();
+    std::vector<Glow> FindGlows(const PostFxParams& params, const float eye[3]) const;
+    void FollowGlows(const std::vector<Glow>& found);
 
     bool mOn = false;
     std::string_view mTexture;
@@ -96,7 +102,7 @@ class PostFxFlameCapture {
     std::vector<Known> mKnown;
     std::vector<PostFxFlame> mRun;
     std::vector<PostFxFlame> mSeen;
-    std::vector<Cluster> mClusters; // Nearest first
+    std::vector<Glow> mGlows; // Nearest first
 };
 
 } // namespace Fast

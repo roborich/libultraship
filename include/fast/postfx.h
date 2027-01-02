@@ -96,7 +96,8 @@ typedef struct PostFxPointLight {
     float prevPos[3];
     float prevColor[3];
     float prevRadius;
-    uint8_t castsShadow; // At most POSTFX_MAX_POINT_SHADOWS lights per frame
+    uint8_t castsShadow; // It may: the POSTFX_MAX_POINT_SHADOWS of those that matter most do
+    float shadowShown;   // How much of its shadow shows, set by the renderer
     float halo;          // How strongly the air around it glows, 1 as a torch's does, 0 for not at all
     float lampRadius; // World units around it within which bright surfaces glow, as the lamp it shines from; 0 for none
     float shadowNear; // Its own pointShadowNear, 0 for the setting's
@@ -419,7 +420,7 @@ typedef struct PostFxParams {
     // The texture of the card the game draws its flames on, kept likewise
     const char* flameTexture;
     float flameLightRange; // How many times its radius the light of a flame without one of its own reaches
-    float playerPos[3];    // Where blades of grass bend away from
+    float playerPos[3];    // Where blades of grass bend away from, and whose surroundings local shadows are for
     PostFxStir stir;
     // Oldest first. Kept where it is until the next world.
     const PostFxFootprint* footprints;

@@ -353,6 +353,7 @@ constexpr int kPointFaceSize = 512;
 // Faces are slightly wider than 90 degrees so filtering near a face's edge stays inside it
 constexpr float kPointFaceTanHalfFov = 1.1f;
 constexpr float kMinPointShadowFar = 100.0f;
+constexpr float kMaxOwnShadowNear = 90.0f; // For a light with a shadowNear of its own
 // Depth bias of a point shadow lookup with its near plane this far from the light
 constexpr float kPointShadowBias = 0.0002f;
 constexpr float kPointShadowBiasNear = 30.0f;
@@ -458,8 +459,8 @@ void CubeFaceViewProj(Vec3 eye, int face, float tanHalfFov, float zNear, float z
 }
 
 float PointShadowNear(const PostFxSettings& s, float ownNear = 0.0f) {
-    return std::clamp(ownNear > 0.0f ? ownNear : s.pointShadowNear, POSTFX_MIN_POINT_SHADOW_NEAR,
-                      POSTFX_MAX_POINT_SHADOW_NEAR);
+    return ownNear > 0.0f ? std::clamp(ownNear, POSTFX_MIN_POINT_SHADOW_NEAR, kMaxOwnShadowNear)
+                          : std::clamp(s.pointShadowNear, POSTFX_MIN_POINT_SHADOW_NEAR, POSTFX_MAX_POINT_SHADOW_NEAR);
 }
 
 // The depth bias that spans the same world distance kPointShadowBias does at kPointShadowBiasNear. Perspective depth
@@ -1723,6 +1724,7 @@ void PostFxOGL::RenderPointShadowMaps(const PostFxFrame& frame) {
             DrawCasters(frame, { .viewProj = m, .pointLight = true });
         }
         mPointShadowBias[slot] = PointShadowBias(zNear, zFar);
+        mPointShadowShown[slot] = light.shadowShown;
         mPointShadowSlot[i] = slot++;
     }
     EndDepthPass();
@@ -2113,6 +2115,7 @@ void PostFxOGL::SetPointShadowUniforms(Program& p) {
     glUniformMatrix4fv(p.Loc("uPointFaceViewProj"), POSTFX_MAX_POINT_SHADOWS * kCubeFaces, GL_FALSE,
                        &mPointFaceViewProj[0][0]);
     glUniform1fv(p.Loc("uPointShadowBias"), POSTFX_MAX_POINT_SHADOWS, mPointShadowBias);
+    glUniform1fv(p.Loc("uPointShadowShown"), POSTFX_MAX_POINT_SHADOWS, mPointShadowShown);
 }
 
 // The game's directional lights, for the maps where no sky lights the scene

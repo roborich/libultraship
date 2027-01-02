@@ -626,6 +626,7 @@ uniform int uPointSlot[MAX_POINT_LIGHTS]; // Shadow atlas row, -1 without a shad
 uniform mat4 uPointFaceViewProj[MAX_POINT_SHADOWS * 6];
 uniform sampler2DShadow uPointShadowMap;
 uniform float uPointShadowBias[MAX_POINT_SHADOWS]; // Depth bias per atlas row
+uniform float uPointShadowShown[MAX_POINT_SHADOWS]; // How much of each shadow shows
 
 // The cube face looking along the major axis of the light-to-point direction
 int CubeFace(vec3 d) {
@@ -661,7 +662,7 @@ float SamplePointShadow(int light, vec3 pos, vec3 n, mat2 rot) {
         vec2 atlasUv = (vec2(float(face), float(slot)) + uv) * tile;
         lit += textureLod(uPointShadowMap, vec3(atlasUv, uvz.z - bias), 0.0);
     }
-    return lit / 8.0;
+    return mix(1.0, lit / 8.0, uPointShadowShown[slot]);
 }
 )";
 

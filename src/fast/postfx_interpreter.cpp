@@ -361,6 +361,15 @@ static bool GameFogShows(const PostFxParams& params) {
     return params.settings.gameFog && !PostFxWantsUnderwater(params);
 }
 
+// Among the lights every frame of this world has, in the order BuildFrame gives them
+void InterpreterPostFx::ChoosePointShadows(const PostFxParams& params, const float eye[3]) {
+    PostFxPointLight lights[POSTFX_MAX_POINT_LIGHTS];
+    int count = std::clamp(params.numPointLights, 0, POSTFX_MAX_POINT_LIGHTS);
+    std::copy(params.pointLights, params.pointLights + count, lights);
+    mFlames.AddLights(lights, count);
+    mPointShadows.BeginWorld(lights, count, eye, params.playerPos, mFlames.Step());
+}
+
 void InterpreterPostFx::BeginWorld(const PostFxParams* params) {
     EndGBuffer();
     EndTranslucentDepth();
@@ -376,6 +385,7 @@ void InterpreterPostFx::BeginWorld(const PostFxParams* params) {
     mWater.BeginWorld(*params, eye, mCaps.effects && mBackend->CanDrawPostFxWater());
     mFalls.BeginWorld(*params, eye, mCaps.effects && PostFxWantsFalls(*params) && mBackend->CanDrawPostFxFalls());
     mFlames.BeginWorld(*params, eye, mCaps.effects && PostFxWantsFlames(*params) && mBackend->CanDrawPostFxFlames());
+    ChoosePointShadows(*params, eye);
     mWorldParams = params;
     mGameFog = GameFogShows(*params);
     mSceneFogMul = mGfx.mRsp->fog_mul;
@@ -506,7 +516,8 @@ bool InterpreterPostFx::BuildFrame(int stage, const PostFxParams* params, const 
     frame.flames = mFlames.Seen();
     frame.flowers = mFlowers.Atlas();
     PostFxInterpolatePointLights(frame, *params, mGfx.mInterpolationT);
-    mFlames.AddLights(frame);
+    mFlames.AddLights(frame.pointLights, frame.numPointLights);
+    mPointShadows.Mark(frame.pointLights, frame.numPointLights);
     PostFxInterpolateBeams(frame, *params, mGfx.mInterpolationT);
     return true;
 }

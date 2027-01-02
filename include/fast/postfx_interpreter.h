@@ -9,6 +9,7 @@
 #include "fast/postfx_capture.h"
 #include "fast/postfx_falls.h"
 #include "fast/postfx_flames.h"
+#include "fast/postfx_point_shadows.h"
 #include "fast/postfx_flowers.h"
 #include "fast/postfx_motion.h"
 #include "fast/postfx_pick.h"
@@ -267,6 +268,7 @@ class InterpreterPostFx {
     bool BuildFrame(int stage, const PostFxParams* params, PostFxFrame& frame) const;
     bool BuildFrame(int stage, const PostFxParams* params, const PostFxDrawState& state, PostFxFrame& frame) const;
     void BeginJitter(const PostFxParams* params);
+    void ChoosePointShadows(const PostFxParams& params, const float eye[3]);
     PostFxJitter ViewportJitter() const;
     void JitterClip(int width, int height, float out[2]) const;
     void RememberSplit(const PostFxParams* params, const PostFxFrame* frame);
@@ -280,6 +282,7 @@ class InterpreterPostFx {
     PostFxDrawState mWaterRunState; // ...and the fog and viewport the run was drawn with
     PostFxFallCapture mFalls;
     PostFxFlameCapture mFlames;
+    PostFxPointShadowPicker mPointShadows;
     PostFxDrawState mFlameState;                // ...and the flames held back
     PostFxDrawState mFallState;                 // The fog and viewport the falls held back were drawn with
     bool mActorWater = false;                   // Between an actor's water markers

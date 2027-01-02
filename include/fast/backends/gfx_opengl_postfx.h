@@ -697,8 +697,9 @@ class PostFxOGL final : public PostFxBackend {
     // Cube faces of up to POSTFX_MAX_POINT_SHADOWS lights in one atlas: a column per face, a row per light
     DepthAtlas mPointShadowAtlas;
     float mPointFaceViewProj[POSTFX_MAX_POINT_SHADOWS * 6][16] = {};
-    int mPointShadowSlot[POSTFX_MAX_POINT_LIGHTS] = {};    // Atlas row per light, -1 without a shadow
-    float mPointShadowBias[POSTFX_MAX_POINT_SHADOWS] = {}; // Depth bias per atlas row, for its near and far planes
+    int mPointShadowSlot[POSTFX_MAX_POINT_LIGHTS] = {};     // Atlas row per light, -1 without a shadow
+    float mPointShadowShown[POSTFX_MAX_POINT_SHADOWS] = {}; // PostFxPointLight::shadowShown per atlas row
+    float mPointShadowBias[POSTFX_MAX_POINT_SHADOWS] = {};  // Depth bias per atlas row, for its near and far planes
 
     // Two orthographic depth views side by side: [0] straight down, for where rain and snow reach, and [1] from the
     // current lightning strike
