@@ -318,6 +318,9 @@ vec2 HotAir(vec3 dir, vec2 stretch) {
 
 // Where a pixel is seen through the hot air
 vec2 ThroughHeat(vec2 fragCoord) {
+    if (uLavaShimmer <= 0.0) {
+        return fragCoord;
+    }
     // Most of the view misses it, which the direction alone tells
     vec3 dir = RayThrough(fragCoord, 0.5).dir;
     vec2 stretch = HotStretch(dir);

@@ -294,6 +294,7 @@ void PostFxOGL::AdvanceWaves(const PostFxFrame& frame) {
     mWavesMovedAt = mTime;
     mWaveClock += step * std::max(frame.params->settings.waveSpeed, 0.0f);
     mLavaClock += step * std::max(frame.params->settings.lavaSpeed, 0.0f);
+    mFlameClock += step * std::max(frame.params->settings.flameSpeed, 0.0f);
     mFallClock += step * std::max(frame.params->settings.fallSpeed, 0.0f);
 }
 

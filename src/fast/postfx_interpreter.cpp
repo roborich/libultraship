@@ -166,6 +166,8 @@ void InterpreterPostFx::ResetFrame() {
     mWater.EndWorld();
     mFalls.EndWorld();
     mFalls.ClearRun();
+    mFlames.EndWorld();
+    mFlames.ClearRun();
     mWater.ClearRun();
     mWaterRun = false;
     mActorWater = false;
@@ -285,6 +287,7 @@ void InterpreterPostFx::EndWorld(const PostFxParams* params) {
     mSway.EndWorld();
     mWater.EndWorld();
     mFalls.EndWorld();
+    mFlames.EndWorld();
     mWorldParams = nullptr;
     mJitterOn = false;
     mGameFog = true;
@@ -372,6 +375,7 @@ void InterpreterPostFx::BeginWorld(const PostFxParams* params) {
     mSway.BeginWorld(*params, mBackend->PostFxCurrentWind());
     mWater.BeginWorld(*params, eye, mCaps.effects && mBackend->CanDrawPostFxWater());
     mFalls.BeginWorld(*params, eye, mCaps.effects && PostFxWantsFalls(*params) && mBackend->CanDrawPostFxFalls());
+    mFlames.BeginWorld(*params, eye, mCaps.effects && PostFxWantsFlames(*params) && mBackend->CanDrawPostFxFlames());
     mWorldParams = params;
     mGameFog = GameFogShows(*params);
     mSceneFogMul = mGfx.mRsp->fog_mul;
@@ -499,8 +503,10 @@ bool InterpreterPostFx::BuildFrame(int stage, const PostFxParams* params, const 
     mCapture.FillFrame(frame);
     frame.fallImpacts = mFalls.Impacts().data();
     frame.fallImpactCount = mFalls.Impacts().size();
+    frame.flames = mFlames.Seen();
     frame.flowers = mFlowers.Atlas();
     PostFxInterpolatePointLights(frame, *params, mGfx.mInterpolationT);
+    mFlames.AddLights(frame);
     PostFxInterpolateBeams(frame, *params, mGfx.mInterpolationT);
     return true;
 }
@@ -518,6 +524,11 @@ PostFxTriangle InterpreterPostFx::ClassifyTriangle(const LoadedVertex* v1, const
                                                    const LoadedVertex* v3) {
     CasterKind caster = ClassifyCaster(mGfx.mRsp->geometry_mode, mGfx.mRdp->other_mode_l);
     PostFxTriangle tri;
+    tri.flame = TakeFlame(v1, v2, v3);
+    if (tri.flame) {
+        return tri;
+    }
+    DrawFlames();
     tri.fall = InsideFountain(v1, v2, v3) || TakeFall(v1, v2, v3);
     if (tri.fall) {
         BreakWaterRun();
@@ -662,6 +673,44 @@ void InterpreterPostFx::DrawFalls() {
         mBackend->DrawPostFxFalls(GameFb(), frame, run);
     }
     mFalls.ClearRun();
+}
+
+// Takes a triangle of the card the game draws a flame on
+bool InterpreterPostFx::TakeFlame(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3) {
+    const RDP& rdp = *mGfx.mRdp;
+    if (!mFlames.On() || mCapture.InOpaqueWorld() ||
+        !rdp.loaded_texture[rdp.texture_tile[rdp.first_tile_index].tmem_index].flame) {
+        return false;
+    }
+    if (!mFlames.Pending()) {
+        BreakWaterRun();
+        DrawFalls();
+        mFlameState = CurrentDrawState();
+    }
+    const LoadedVertex* v[3] = { v1, v2, v3 };
+    PostFxFlameCorner tri[3];
+    for (int i = 0; i < 3; i++) {
+        std::copy(v[i]->world, v[i]->world + 3, tri[i].world);
+        TexelsOf(*v[i], tri[i].texel);
+    }
+    const RGBA &core = rdp.prim_color, &edge = rdp.env_color;
+    mFlames.Add(tri, { .core = { core.r / 255.0f, core.g / 255.0f, core.b / 255.0f },
+                       .edge = { edge.r / 255.0f, edge.g / 255.0f, edge.b / 255.0f },
+                       .alpha = core.a / 255.0f });
+    return true;
+}
+
+// Draws the flames held back, over what the game has drawn so far
+void InterpreterPostFx::DrawFlames() {
+    if (!mFlames.Pending()) {
+        return;
+    }
+    mGfx.Flush();
+    PostFxFrame frame{};
+    if (mWorldParams != nullptr && BuildFrame(POSTFX_STAGE_WORLD_END, mWorldParams, mFlameState, frame)) {
+        mBackend->DrawPostFxFlames(GameFb(), frame, mFlames.Run());
+    }
+    mFlames.ClearRun();
 }
 
 void InterpreterPostFx::AddWater(const PostFxTriangle& tri, const bool usedTextures[2],

@@ -214,6 +214,11 @@ const char* ShimmerFinalFs(); // The final pass, seen through the hot air
 const char* LavaEmbersVs();
 const char* LavaEmbersFs();
 const char* LavaShaderDefines();
+// Flames, and the hot air over them for the final pass (gfx_opengl_postfx_flames.cpp)
+const char* FlameVs();
+const char* FlameFs();
+const char* FlameShimmer();
+const char* FlameShaderDefines();
 const char* FogFs();
 // How much lights of a room stand out where the scene's own light is dim
 float PointGain(const PostFxParams& params);

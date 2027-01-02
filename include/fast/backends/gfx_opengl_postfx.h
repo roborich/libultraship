@@ -66,6 +66,8 @@ class PostFxOGL final : public PostFxBackend {
     bool CanDrawPostFxWater() override;
     void DrawPostFxFalls(int fbId, const PostFxFrame& frame, const PostFxFallRun& run) override;
     bool CanDrawPostFxFalls() override;
+    void DrawPostFxFlames(int fbId, const PostFxFrame& frame, const PostFxFlameRun& run) override;
+    bool CanDrawPostFxFlames() override;
     // Where the waterfalls nearest the eye land, nearest first
     struct FallImpacts {
         const PostFxFallImpact* nearest[kPostFxMaxFallImpacts];
@@ -383,6 +385,10 @@ class PostFxOGL final : public PostFxBackend {
     GLuint DrawEmbers(const PostFxFrame& frame, GLuint image, GLuint fog);
     void SetShimmerUniforms(Program& p, const PostFxFrame& frame);
     void CopyToPing(GLuint image);
+    // Flames, in gfx_opengl_postfx_flames.cpp
+    void EnsureFlameBuffers();
+    static bool FlamesHeatAir(const PostFxFrame& frame);
+    void SetFlameHeatUniforms(Program& p, const PostFxFrame& frame);
     // Footprints, in gfx_opengl_postfx_footprints.cpp
     void SelectFootprints(const PostFxFrame& frame);
     void EnsureFootprintBuffers();
@@ -576,7 +582,8 @@ class PostFxOGL final : public PostFxBackend {
     Program mLavaProgram;
     Program mShimmerFinalProgram;
     Program mLavaEmbersProgram;
-    std::array<Program*, 55> mPrograms;
+    Program mFlameProgram;
+    std::array<Program*, 56> mPrograms;
 
     GLuint mVao = 0;
     Texture mNoise;
@@ -590,6 +597,7 @@ class PostFxOGL final : public PostFxBackend {
     float mWaveClock = 0.0f;
     float mWavesMovedAt = -1.0f;
     float mFallClock = 0.0f; // ...and the falls
+    float mFlameClock = 0.0f;
     // How far off each of the Sky Dome's rings pretends to be, far to near, in world units: a ring's elevation and how
     // fast the wind turns it around the sky both follow from it
     static constexpr float kCloudRingDistance[] = { 12900.0f, 3820.0f, 1850.0f };
@@ -664,6 +672,9 @@ class PostFxOGL final : public PostFxBackend {
     Target mWaterBehind;
     GLuint mWaterVao = 0;
     GLuint mWaterVbo = 0;
+    GLuint mFlameVao = 0;
+    GLuint mFlameVbo = 0;
+    bool mFlamesHeatAir = false; // The last world drawn held flames whose air wavers
     GLuint mFallVao = 0;
     GLuint mFallVbo = 0;
     GLuint mFallIbo = 0;                            // Of the mesh each of the game's triangles is split into

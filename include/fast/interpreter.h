@@ -326,6 +326,7 @@ struct RDP {
         const Fast::Texture* growth_map;   // Where plants grow on it, null without one
         bool sway;                         // A plant's texture, whose upright cards sway in the wind
         bool fall;                         // A waterfall's texture
+        bool flame;                        // A flame's
     } loaded_texture[2];
     struct {
         uint8_t fmt;

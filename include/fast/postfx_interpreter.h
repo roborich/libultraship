@@ -8,6 +8,7 @@
 #include "fast/material_maps.h"
 #include "fast/postfx_capture.h"
 #include "fast/postfx_falls.h"
+#include "fast/postfx_flames.h"
 #include "fast/postfx_flowers.h"
 #include "fast/postfx_motion.h"
 #include "fast/postfx_pick.h"
@@ -40,6 +41,7 @@ struct PostFxTriangle {
     bool worldSurface = false;  // Not a rectangle or drawn offscreen, so it lies somewhere in the world
     bool water = false;         // A water surface the game draws, which post-fx draws in its place
     bool fall = false;          // A waterfall's, taken from the game's draws whole
+    bool flame = false;         // A flame's, likewise
     float waveScale = 1.0f;     // ...its water box's (PostFxWaveScale)
     float lodFrac = 0.0f;       // ...and what the combiner's LOD fraction reads for it
 };
@@ -124,7 +126,7 @@ class InterpreterPostFx {
     // Shadow casters, the ground, the G-buffer's surfaces and swaying plants need world positions and normals
     bool WantsWorldPositions() const {
         return mCapture.CapturingCasters() || mCapture.CapturingGround() || mGBufferFb >= 0 || mSway.On() ||
-               mWater.On() || mFalls.On() || mPick.On();
+               mWater.On() || mFalls.On() || mFlames.On() || mPick.On();
     }
     // Finds the shading color of what the next world shows along a ray
     PostFxShadePick& ShadePick() {
@@ -165,6 +167,9 @@ class InterpreterPostFx {
     bool IsFallTexture(std::string_view texPath) const {
         return mFalls.IsFallTexture(texPath);
     }
+    bool IsFlameTexture(std::string_view texPath) const {
+        return mFlames.IsFlameTexture(texPath);
+    }
     const MaterialMaps* FindMaterialMaps(std::string_view texPath);
     const Fast::Texture* FindGrowthMap(std::string_view texPath);
     void ClearMaterialMaps();
@@ -177,7 +182,7 @@ class InterpreterPostFx {
                                  bool offscreenTarget) {
         PostFxTriangle tri;
         if (!offscreenTarget && (mCapture.CapturingCasters() || mCapture.InOpaqueWorld() ||
-                                 mCapture.CapturingGround() || mWater.On() || mFalls.On())) {
+                                 mCapture.CapturingGround() || mWater.On() || mFalls.On() || mFlames.On())) {
             tri = ClassifyTriangle(v1, v2, v3);
             if (mPick.On() && tri.opaqueSurface) {
                 PickTriangle(v1, v2, v3);
@@ -188,10 +193,12 @@ class InterpreterPostFx {
         tri.worldSurface = !offscreenTarget;
         return tri;
     }
-    // Draws the water and waterfalls held back from the game framebuffer before the game draws elsewhere or copies it
+    // Draws the water, waterfalls and flames held back from the game framebuffer before the game draws elsewhere or
+    // copies it
     void DrawHeldWater() {
         BreakWaterRun();
         DrawFalls();
+        DrawFlames();
     }
     void AddCutout(uint32_t textureId, bool billboard, const PostFxCutoutVertex tri[3]) {
         mCapture.AddCutout(textureId, billboard, tri);
@@ -227,6 +234,8 @@ class InterpreterPostFx {
     bool TakeFall(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3);
     bool InsideFountain(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3) const;
     void DrawFalls();
+    bool TakeFlame(const LoadedVertex* v1, const LoadedVertex* v2, const LoadedVertex* v3);
+    void DrawFlames();
     bool DrawsFallTexture() const;
     void TexelsOf(const LoadedVertex& v, float out[2]) const;
     bool LoadedTexturesGrow(uint8_t plants) const;
@@ -270,6 +279,8 @@ class InterpreterPostFx {
     bool mWaterRun = false;         // The triangles drawn since the last other one are water, held back from drawing
     PostFxDrawState mWaterRunState; // ...and the fog and viewport the run was drawn with
     PostFxFallCapture mFalls;
+    PostFxFlameCapture mFlames;
+    PostFxDrawState mFlameState;                // ...and the flames held back
     PostFxDrawState mFallState;                 // The fog and viewport the falls held back were drawn with
     bool mActorWater = false;                   // Between an actor's water markers
     const PostFxParams* mWorldParams = nullptr; // The open world's, which water runs draw with

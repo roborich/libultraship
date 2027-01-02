@@ -695,7 +695,7 @@ struct PostFxWorldPlan {
     float snow;        // How thickly snow falls, 0 for none
     bool dust;         // Dust floats indoors, with something to light it
     bool embers;       // Over lava
-    bool shimmer;      // Of the hot air over it
+    bool shimmer;      // Of the hot air over it, and over flames
     float mist;        // 0 when too faint to draw
     bool fallMist;     // Mist where waterfalls land
     float cover;       // Ground cover's density, 0 when there is too little of it to draw
@@ -717,9 +717,10 @@ struct PostFxWorldPlan {
 };
 
 // wetValid: the opaque stage kept how wet its surfaces are
+// flamesHeatAir: the air over some flame wavers
 // floatLight: the game framebuffer holds the lit world, brighter than white where the light is
 static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsValid, bool windowMapsValid, bool mapsValid,
-                                      bool wetValid, bool floatLight, bool lavaAirInView) {
+                                      bool wetValid, bool floatLight, bool lavaAirInView, bool flamesHeatAir) {
     const PostFxParams& params = *frame.params;
     const PostFxSettings& s = params.settings;
     bool localLights = s.pointLights && frame.numPointLights > 0;
@@ -751,7 +752,7 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
     bool lampsInView = localLights && AnyPointLightInView(frame);
     plan.dust = particles && PostFxWantsDust(params) && (lampsInView || plan.windowShafts);
     plan.embers = particles && lavaAirInView && s.lavaEmbers > 0.0f;
-    plan.shimmer = particles && lavaAirInView && s.lavaShimmer > 0.0f;
+    plan.shimmer = particles && ((lavaAirInView && s.lavaShimmer > 0.0f) || flamesHeatAir);
     bool airLight = !underwater && (plan.mist > 0.0f || plan.cover > 0.0f || plan.haze || plan.beams ||
                                     plan.windowShafts || plan.roomShafts);
     plan.fogPass = airLight || plan.waterShafts > 0.0f || s.debugView == POSTFX_DEBUG_FOG;
@@ -776,8 +777,8 @@ static PostFxWorldPlan PlanWorldStage(const PostFxFrame& frame, bool shadowsVali
 
 // The fog and depth of field measure to the front depth (gfx_opengl_postfx_front_depth.cpp)
 bool PostFxOGL::WorldStageReadsFrontDepth(const PostFxFrame& frame) const {
-    PostFxWorldPlan plan =
-        PlanWorldStage(frame, mShadowsValid, mWindowMapsValid, mMapsValid, mWetValid, mFloatLight, mLavaAirShown);
+    PostFxWorldPlan plan = PlanWorldStage(frame, mShadowsValid, mWindowMapsValid, mMapsValid, mWetValid, mFloatLight,
+                                          mLavaAirShown, mFlamesHeatAir);
     const bool surfacesBehindFalls = (plan.wet || plan.materials) && PostFxHasWaterfalls(frame);
     return plan.fogPass || plan.depthOfField || plan.specks > 0.0f || plan.snow > 0.0f || plan.dust || plan.embers ||
            plan.shimmer || plan.fallMist || surfacesBehindFalls;
@@ -899,61 +900,62 @@ PostFxOGL::PostFxOGL(std::vector<FramebufferOGL>& framebuffers)
       mLavaProgram{ "lava", PostFxShaders::kFullscreenVs, LavaFs(), kCore | kGBuffer, LavaShaderDefines() },
       mShimmerFinalProgram{ "final_shimmer", PostFxShaders::kFullscreenVs, ShimmerFinalFs(), kCore | kOutput },
       mLavaEmbersProgram{ "lava_embers", LavaEmbersVs(), LavaEmbersFs(), kCore, LavaShaderDefines() },
-      mPrograms{ &mShadowProgram,
-                 &mShadowCutoutProgram,
-                 &mShadowKeepProgram,
-                 &mShadowCutoutKeepProgram,
-                 &mGBufferResolveProgram,
-                 &mFrontDepthProgram,
-                 &mFrontDepthMsProgram,
-                 &mLightingProgram,
-                 &mOpaqueCompositeProgram,
-                 &mLightSourcesProgram,
-                 &mFogProgram,
-                 &mMistMapProgram,
-                 &mAirMapProgram,
-                 &mStirAdvectProgram,
-                 &mStirPressureProgram,
-                 &mStirProjectProgram,
-                 &mWorldProgram,
-                 &mDofProgram,
-                 &mBloomPrefilterProgram,
-                 &mBloomDownProgram,
-                 &mBloomUpProgram,
-                 &mFinalProgram,
-                 &mCopyProgram,
-                 &mGroundMapProgram,
-                 &mGrassProgram,
-                 &mGroundMossProgram,
-                 &mWallMossProgram,
-                 &mWallVinesProgram,
-                 &mWallGrassProgram,
-                 &mFlowerProgram,
-                 &mIceProgram,
-                 &mLeafClaimsProgram,
-                 &mLeafKeepProgram,
-                 &mFloorProgram,
-                 &mMossClumpMapProgram,
-                 &mGrassCornerProgram,
-                 &mSkyProgram,
-                 &mCloudSeaProgram,
-                 &mSmoothLightingProgram,
-                 &mSmoothFogProgram,
-                 &mTaaProgram,
-                 &mFxaaProgram,
-                 &mSharpenProgram,
-                 &mWaterProgram,
-                 &mWaterBelowProgram,
-                 &mSpecksProgram,
-                 &mSnowProgram,
-                 &mDustProgram,
-                 &mWaterChurnProgram,
-                 &mFallProgram,
-                 &mFallMistProgram,
-                 &mFootprintProgram,
-                 &mLavaProgram,
-                 &mShimmerFinalProgram,
-                 &mLavaEmbersProgram },
+      mFlameProgram{ "flame", FlameVs(), FlameFs(), kCore, FlameShaderDefines() }, mPrograms{ &mShadowProgram,
+                                                                                              &mShadowCutoutProgram,
+                                                                                              &mShadowKeepProgram,
+                                                                                              &mShadowCutoutKeepProgram,
+                                                                                              &mGBufferResolveProgram,
+                                                                                              &mFrontDepthProgram,
+                                                                                              &mFrontDepthMsProgram,
+                                                                                              &mLightingProgram,
+                                                                                              &mOpaqueCompositeProgram,
+                                                                                              &mLightSourcesProgram,
+                                                                                              &mFogProgram,
+                                                                                              &mMistMapProgram,
+                                                                                              &mAirMapProgram,
+                                                                                              &mStirAdvectProgram,
+                                                                                              &mStirPressureProgram,
+                                                                                              &mStirProjectProgram,
+                                                                                              &mWorldProgram,
+                                                                                              &mDofProgram,
+                                                                                              &mBloomPrefilterProgram,
+                                                                                              &mBloomDownProgram,
+                                                                                              &mBloomUpProgram,
+                                                                                              &mFinalProgram,
+                                                                                              &mCopyProgram,
+                                                                                              &mGroundMapProgram,
+                                                                                              &mGrassProgram,
+                                                                                              &mGroundMossProgram,
+                                                                                              &mWallMossProgram,
+                                                                                              &mWallVinesProgram,
+                                                                                              &mWallGrassProgram,
+                                                                                              &mFlowerProgram,
+                                                                                              &mIceProgram,
+                                                                                              &mLeafClaimsProgram,
+                                                                                              &mLeafKeepProgram,
+                                                                                              &mFloorProgram,
+                                                                                              &mMossClumpMapProgram,
+                                                                                              &mGrassCornerProgram,
+                                                                                              &mSkyProgram,
+                                                                                              &mCloudSeaProgram,
+                                                                                              &mSmoothLightingProgram,
+                                                                                              &mSmoothFogProgram,
+                                                                                              &mTaaProgram,
+                                                                                              &mFxaaProgram,
+                                                                                              &mSharpenProgram,
+                                                                                              &mWaterProgram,
+                                                                                              &mWaterBelowProgram,
+                                                                                              &mSpecksProgram,
+                                                                                              &mSnowProgram,
+                                                                                              &mDustProgram,
+                                                                                              &mWaterChurnProgram,
+                                                                                              &mFallProgram,
+                                                                                              &mFallMistProgram,
+                                                                                              &mFootprintProgram,
+                                                                                              &mLavaProgram,
+                                                                                              &mShimmerFinalProgram,
+                                                                                              &mLavaEmbersProgram,
+                                                                                              &mFlameProgram },
       mStartTime(std::chrono::steady_clock::now()), mDevTools(std::make_unique<PostFxDevTools>()) {
     static_assert(kUnitCount <= 27, "SavedState::boundTextures holds 27 units");
 }
@@ -2758,9 +2760,10 @@ void PostFxOGL::Apply(const FramebufferOGL& target, const PostFxFrame& frame) {
             EndStage(target, frame, saved);
         }
     } else if (frame.stage == POSTFX_STAGE_WORLD_END) {
+        mFlamesHeatAir = FlamesHeatAir(frame);
         // Light brighter than white is only shown by the final pass, so a frame with float light always runs it
-        PostFxWorldPlan plan =
-            PlanWorldStage(frame, mShadowsValid, mWindowMapsValid, mMapsValid, mWetValid, mFloatLight, mLavaAirShown);
+        PostFxWorldPlan plan = PlanWorldStage(frame, mShadowsValid, mWindowMapsValid, mMapsValid, mWetValid,
+                                              mFloatLight, mLavaAirShown, mFlamesHeatAir);
         if (plan.run) {
             SavedState saved = BeginStage(frame);
             RunWorldStage(target, frame, plan);

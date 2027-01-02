@@ -68,7 +68,8 @@ const char* LavaFs() {
 
 const char* ShimmerFinalFs() {
     static const std::string source = std::string("#define HEAT_SHIMMER 1\n") + PostFxShaders::kLatticeNoise +
-                                      PostFxShaders::kLavaShore + PostFxShaders::kLavaShimmer + PostFxShaders::kFinalFs;
+                                      PostFxShaders::kLavaShore + PostFxShaders::kLavaShimmer + FlameShimmer() +
+                                      PostFxShaders::kFinalFs;
     return source.c_str();
 }
 
@@ -234,7 +235,8 @@ void PostFxOGL::SetShimmerUniforms(Program& p, const PostFxFrame& frame) {
     BindTexture(kUnitFrontDepth, FrontDepth());
     BindTexture(kUnitNoise, mNoise.id);
     SetLavaShoreUniforms(p, frame);
-    glUniform1f(p.Loc("uLavaShimmer"), frame.params->settings.lavaShimmer);
+    glUniform1f(p.Loc("uLavaShimmer"), mLavaAirShown ? frame.params->settings.lavaShimmer : 0.0f);
+    SetFlameHeatUniforms(p, frame);
 }
 
 } // namespace Fast

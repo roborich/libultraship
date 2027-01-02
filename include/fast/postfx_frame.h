@@ -230,6 +230,28 @@ struct PostFxFallRun {
     size_t batchCount;
 };
 
+// A flame as the game draws it, on a card
+struct PostFxFlame {
+    float base[3]; // The middle of the card's foot
+    float seed;    // Tells its pattern from other flames'
+    float up[3];   // The card's whole height
+    float alpha;
+    float right[3]; // Half its width
+    float depth;    // How much of its second sheet shows, which many flames over one another go without
+    float core[3];  // The game's colors for its middle and its edges
+    float pad1;
+    float edge[3];
+    float pad2;
+    float lean[3]; // How far its tip trails from straight up the card
+    float pad3;
+};
+static_assert(sizeof(PostFxFlame) == 24 * sizeof(float), "PostFxFlame is uploaded as packed floats");
+
+struct PostFxFlameRun {
+    const PostFxFlame* flames;
+    size_t count;
+};
+
 // Where a waterfall lands: a line across the water, or the ground. Or the lip where it runs over the edge of the water
 // above, which only whitens that.
 struct PostFxFallImpact {
@@ -282,6 +304,7 @@ struct PostFxFrame {
     size_t wallBatchCount;
     const PostFxFallImpact* fallImpacts; // Where the scene's waterfalls land, as last drawn
     size_t fallImpactCount;
+    PostFxFlameRun flames;            // Those the world has drawn so far
     const PostFxFlowerAtlas* flowers; // Null until the flowers' images load, and where none do
     // params' point lights at this rendered frame's point between game ticks
     int numPointLights;
@@ -346,6 +369,10 @@ inline float PostFxFallChurn(const PostFxParams& p, bool rapids) {
 // Whether they wet what lies around them
 inline bool PostFxWantsFallDamp(const PostFxParams& p) {
     return PostFxWantsFalls(p) && p.settings.wetSurfaces && PostFxFallDamp(p) > 0.0f;
+}
+
+inline bool PostFxWantsFlames(const PostFxParams& p) {
+    return p.settings.flames && p.flameTexture != nullptr;
 }
 
 inline bool PostFxWantsLava(const PostFxParams& p) {

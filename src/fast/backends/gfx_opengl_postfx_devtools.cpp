@@ -102,6 +102,8 @@ PostFxDevTools::TimerId PostFxDevTools::PassTimer(Pass pass) {
             return kWaterTimer;
         case kFallPass:
             return kFallTimer;
+        case kFlamePass:
+            return kFlameTimer;
     }
     return kAirTimer;
 }
@@ -118,6 +120,8 @@ const char* PostFxDevTools::PassName(Pass pass) {
             return "water";
         case kFallPass:
             return "falls";
+        case kFlamePass:
+            return "flames";
     }
     return "unknown";
 }

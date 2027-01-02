@@ -2314,7 +2314,7 @@ void main() {
         return;
     }
 #ifdef HEAT_SHIMMER
-    c = textureLod(uSceneColor, ThroughHeat(gl_FragCoord.xy) / uTexSize, 0.0).rgb;
+    c = textureLod(uSceneColor, ThroughHeat(ThroughFlameHeat(gl_FragCoord.xy)) / uTexSize, 0.0).rgb;
 #endif
     vec2 uv = (gl_FragCoord.xy - uViewport.xy) / uViewport.zw;
 

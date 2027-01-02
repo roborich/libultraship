@@ -100,6 +100,7 @@ typedef struct PostFxPointLight {
     float halo;          // How strongly the air around it glows, 1 as a torch's does, 0 for not at all
     float lampRadius; // World units around it within which bright surfaces glow, as the lamp it shines from; 0 for none
     float shadowNear; // Its own pointShadowNear, 0 for the setting's
+    uint8_t ofFlame;  // It may be a flame's own, so flames burning within it add no light
 } PostFxPointLight;
 
 // One of the two directional lights the game lights a scene's actors with
@@ -180,6 +181,12 @@ typedef struct PostFxSettings {
     float lavaRange;            // World units its light reaches
     float lavaEmbers;           // How many embers rise from it, 0 for none to 1
     float lavaShimmer;          // How much the hot air over it wavers what is behind, 0 for none
+    uint8_t flames;             // The game's flames drawn by post-fx instead
+    float flameGlow;            // How brightly they burn, 1 as tuned
+    float flameSpeed;           // How fast they flicker, 1 as tuned, 0 for still
+    float flameEmbers;          // How many embers rise from the larger ones, 0 for none to 1
+    float flameShimmer;         // How much the hot air over them wavers what is behind, 0 for none
+    float flameLight;           // How strongly those without a light of their own light what is around them
     float hazeStrength;
     float dofStrength;
     float dofFocusRange; // World units around the focus distance kept sharp
@@ -409,7 +416,10 @@ typedef struct PostFxParams {
     // where it is for as long as the game runs.
     const char* const* fallTextures;
     int32_t numFallTextures;
-    float playerPos[3]; // Where blades of grass bend away from
+    // The texture of the card the game draws its flames on, kept likewise
+    const char* flameTexture;
+    float flameLightRange; // How many times its radius the light of a flame without one of its own reaches
+    float playerPos[3];    // Where blades of grass bend away from
     PostFxStir stir;
     // Oldest first. Kept where it is until the next world.
     const PostFxFootprint* footprints;

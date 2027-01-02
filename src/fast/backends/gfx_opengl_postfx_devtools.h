@@ -26,8 +26,8 @@ class PostFxDevTools {
     void BeginStage(int stage);
     void EndStage(PostFxOGL& fx, const FramebufferOGL& target, const PostFxFrame& frame);
     // Passes run apart from the stages: grass before the opaque one, its ground map and the air after the world one,
-    // and water surfaces and waterfalls where the game draws its own
-    enum Pass { kGrassPass, kGroundMapPass, kAirPass, kWaterPass, kFallPass };
+    // and water surfaces, waterfalls and flames where the game draws its own
+    enum Pass { kGrassPass, kGroundMapPass, kAirPass, kWaterPass, kFallPass, kFlamePass };
     void BeginPass(Pass pass);
     void EndPass(Pass pass);
     // The Shaders Off | On view, once its frame is drawn: captured beside the world image it was captured with
@@ -42,6 +42,7 @@ class PostFxDevTools {
         kAirTimer,
         kWaterTimer,
         kFallTimer,
+        kFlameTimer,
         kTimerCount
     };
     static TimerId PassTimer(Pass pass);
